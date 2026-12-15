@@ -1,0 +1,76 @@
+:root,
+[data-theme='light'] {
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f7f7f7;
+  --bg-surface: #f2f2f2;
+  --bg-surface-hover: #e8e8e8;
+  --bg-elevated: #ffffff;
+  --border-subtle: #e5e5e5;
+  --border-strong: #cccccc;
+  --text-primary: #111111;
+  --text-secondary: #666666;
+  --text-muted: #8e8e8e;
+  --accent: #171717;
+  --accent-hover: #000000;
+  --accent-foreground: #ffffff;
+  --accent-soft: rgba(0, 0, 0, 0.06);
+  --accent-border: rgba(0, 0, 0, 0.18);
+  --status-success: #262626;
+  --status-success-soft: rgba(0, 0, 0, 0.06);
+  --status-warning: #525252;
+  --status-warning-soft: rgba(0, 0, 0, 0.07);
+  --status-danger: #171717;
+  --status-danger-soft: rgba(0, 0, 0, 0.08);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.14), 0 4px 12px rgba(0, 0, 0, 0.06);
+  --code-bg: #f7f7f7;
+  --code-header-bg: #efefef;
+  --diff-add-bg: rgba(0, 0, 0, 0.045);
+  --diff-add-text: #111111;
+  --diff-del-bg: rgba(0, 0, 0, 0.085);
+  --diff-del-text: #555555;
+  --slider-track: rgba(0, 0, 0, 0.1);
+  --slider-fill: #0084ff;
+  --slider-label: #0070f3;
+  --slider-dot-inactive: rgba(0, 0, 0, 0.22);
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --bg-canvas: #0d0d0d;
+  --bg-sidebar: #141414;
+  --bg-surface: #1c1c1c;
+  --bg-surface-hover: #252525;
+  --bg-elevated: #202020;
+  --border-subtle: #2a2a2a;
+  --border-strong: #3d3d3d;
+  --text-primary: #f5f5f5;
+  --text-secondary: #a3a3a3;
+  --text-muted: #737373;
+  --accent: #f5f5f5;
+  --accent-hover: #ffffff;
+  --accent-foreground: #0d0d0d;
+  --accent-soft: rgba(255, 255, 255, 0.09);
+  --accent-border: rgba(255, 255, 255, 0.22);
+  --status-success: #e5e5e5;
+  --status-success-soft: rgba(255, 255, 255, 0.08);
+  --status-warning: #a3a3a3;
+  --status-warning-soft: rgba(255, 255, 255, 0.1);
+  --status-danger: #e5e5e5;
+  --status-danger-soft: rgba(255, 255, 255, 0.11);
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 24px 64px rgba(0, 0, 0, 0.65), 0 6px 16px rgba(0, 0, 0, 0.42);
+  --code-bg: #131313;
+  --code-header-bg: #1a1a1a;
+  --diff-add-bg: rgba(255, 255, 255, 0.08);
+  --diff-add-text: #f5f5f5;
+  --diff-del-bg: rgba(255, 255, 255, 0.035);
+  --diff-del-text: #8c8c8c;
+  --slider-track: rgba(255, 255, 255, 0.13);
+  --slider-fill: #0084ff;
+  --slider-label: #74b9ff;
+  --slider-dot-inactive: rgba(255, 255, 255, 0.26);
+  color-scheme: dark;
+}

@@ -1,0 +1,250 @@
+@import "tailwindcss";
+@import "./tokens.css";
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    overflow: hidden;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC",
+      "Microsoft YaHei UI", "Segoe UI", Roboto, sans-serif;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-mono {
+    font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco,
+      Consolas, monospace;
+  }
+
+  button,
+  [role="button"],
+  a,
+  select {
+    cursor: pointer;
+  }
+
+  button:disabled {
+    cursor: not-allowed;
+  }
+
+  *:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+}
+
+/* Font size preference scale */
+[data-font-size='sm'] {
+  --chat-font-size: 13.5px;
+  --chat-line-height: 1.62;
+}
+[data-font-size='md'] {
+  --chat-font-size: 14.5px;
+  --chat-line-height: 1.68;
+}
+[data-font-size='lg'] {
+  --chat-font-size: 16px;
+  --chat-line-height: 1.72;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text-muted) 32%, transparent);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--text-secondary) 55%, transparent);
+}
+
+/* Markdown prose styles */
+.pi-markdown {
+  font-size: var(--chat-font-size, 14.5px);
+  line-height: var(--chat-line-height, 1.68);
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.pi-markdown > *:first-child {
+  margin-top: 0;
+}
+
+.pi-markdown > *:last-child {
+  margin-bottom: 0;
+}
+
+.pi-markdown p {
+  margin: 0.65em 0;
+}
+
+.pi-markdown h1,
+.pi-markdown h2,
+.pi-markdown h3,
+.pi-markdown h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--text-primary);
+  margin: 1.15em 0 0.45em;
+  line-height: 1.35;
+}
+
+.pi-markdown h1 {
+  font-size: 1.35em;
+}
+.pi-markdown h2 {
+  font-size: 1.18em;
+}
+.pi-markdown h3 {
+  font-size: 1.05em;
+}
+
+.pi-markdown ul,
+.pi-markdown ol {
+  margin: 0.55em 0;
+  padding-left: 1.45em;
+}
+
+.pi-markdown ul {
+  list-style-type: disc;
+}
+
+.pi-markdown ol {
+  list-style-type: decimal;
+}
+
+.pi-markdown li {
+  margin: 0.25em 0;
+}
+
+.pi-markdown li > input[type='checkbox'] {
+  margin-right: 0.45em;
+  accent-color: var(--accent);
+}
+
+.pi-markdown blockquote {
+  border-left: 3px solid var(--accent-border);
+  background: var(--bg-surface);
+  padding: 0.5em 0.85em;
+  margin: 0.75em 0;
+  border-radius: 0 8px 8px 0;
+  color: var(--text-secondary);
+}
+
+.pi-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.pi-markdown hr {
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.1em 0;
+}
+
+.pi-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85em 0;
+  font-size: 0.92em;
+  overflow: hidden;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+}
+
+.pi-markdown th,
+.pi-markdown td {
+  padding: 0.5em 0.75em;
+  border-bottom: 1px solid var(--border-subtle);
+  text-align: left;
+}
+
+.pi-markdown th {
+  background: var(--bg-surface);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pi-markdown tr:last-child td {
+  border-bottom: 0;
+}
+
+.pi-markdown :not(pre) > code {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 0.1em 0.38em;
+  font-size: 0.87em;
+  color: var(--text-primary);
+}
+
+/* Shiki code container resets */
+.shiki-wrap pre {
+  margin: 0 !important;
+  padding: 0.85rem 1rem !important;
+  background: transparent !important;
+  overflow-x: auto;
+  font-size: 12.75px;
+  line-height: 1.6;
+}
+
+.shiki-wrap code {
+  font-family: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Smooth micro animations */
+@keyframes pulse-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+.animate-pulse-dot {
+  animation: pulse-dot 1.5s ease-in-out infinite;
+}
+
+@keyframes fade-in-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in-up {
+  animation: fade-in-up 180ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

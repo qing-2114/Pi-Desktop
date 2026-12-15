@@ -1,0 +1,13 @@
+# Dependencies & Build
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Sensitive isolated model credentials, cache & local sessions
+models/auth.json
+models/models-store.json
+sessions/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

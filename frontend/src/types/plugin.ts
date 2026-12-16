@@ -43,7 +43,8 @@ export interface SlashCommandDefinition {
   name: string
   description: string
   usage?: string
-  source?: 'builtin' | 'plugin'
+  argumentHint?: string
+  source?: 'builtin' | 'plugin' | 'extension' | 'prompt' | 'skill'
   pluginName?: string
   run(args: string, ctx: RendererPluginContext): void | Promise<void>
 }

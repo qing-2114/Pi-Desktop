@@ -7,7 +7,9 @@ const api: PiDesktopAPI = {
     getSettings: () => ipcRenderer.invoke('pi-desktop:app:getSettings'),
     updateSettings: (patch) =>
       ipcRenderer.invoke('pi-desktop:app:updateSettings', patch),
-    restartWorker: () => ipcRenderer.invoke('pi-desktop:app:restartWorker')
+    restartWorker: () => ipcRenderer.invoke('pi-desktop:app:restartWorker'),
+    getChangelog: () => ipcRenderer.invoke('pi-desktop:app:getChangelog'),
+    quit: () => ipcRenderer.invoke('pi-desktop:app:quit')
   },
 
   workspace: {
@@ -54,8 +56,34 @@ const api: PiDesktopAPI = {
       ipcRenderer.invoke('pi-desktop:session:setModel', sessionId, provider, modelId),
     setThinking: (sessionId, level) =>
       ipcRenderer.invoke('pi-desktop:session:setThinking', sessionId, level),
-    compact: (sessionId) =>
-      ipcRenderer.invoke('pi-desktop:session:compact', sessionId)
+    compact: (sessionId, customInstructions) =>
+      ipcRenderer.invoke('pi-desktop:session:compact', sessionId, customInstructions),
+    getStats: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:getStats', sessionId),
+    getForkMessages: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:getForkMessages', sessionId),
+    fork: (sessionId, entryId) =>
+      ipcRenderer.invoke('pi-desktop:session:fork', sessionId, entryId),
+    clone: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:clone', sessionId),
+    getTree: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:getTree', sessionId),
+    navigateTree: (req) =>
+      ipcRenderer.invoke('pi-desktop:session:navigateTree', req),
+    setEntryLabel: (sessionId, entryId, label) =>
+      ipcRenderer.invoke('pi-desktop:session:setEntryLabel', sessionId, entryId, label),
+    pickExportPath: (defaultName) =>
+      ipcRenderer.invoke('pi-desktop:session:pickExportPath', defaultName),
+    export: (sessionId, outputPath, theme) =>
+      ipcRenderer.invoke('pi-desktop:session:export', sessionId, outputPath, theme),
+    pickImportPath: () =>
+      ipcRenderer.invoke('pi-desktop:session:pickImportPath'),
+    import: (inputPath, workspaceId) =>
+      ipcRenderer.invoke('pi-desktop:session:import', inputPath, workspaceId),
+    getCommands: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:getCommands', sessionId),
+    reload: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:reload', sessionId)
   },
 
   model: {

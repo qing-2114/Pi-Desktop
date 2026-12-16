@@ -181,6 +181,8 @@ export interface SystemNoticeMessage {
   id: string
   role: 'system'
   kind: 'compaction' | 'info' | 'warning'
+  title?: string
+  markdown?: boolean
   content: string
   createdAt: number
 }

@@ -465,7 +465,7 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
 }
 \`\`\`
 
-如果你想继续测试更多 MVP 交互，可以试试在输入框直接键入 \`/\` 唤起斜杠命令（如 \`/confirm\`、\`/editor\`、\`/compact\`）！`,
+如果你想继续测试更多交互，可以试试在输入框直接键入 \`/\` 唤起斜杠命令（如 \`/session\`、\`/model\`、\`/thinking\`、\`/tree\`、\`/compact\`、\`/hotkeys\`）！`,
           run,
           6,
           16

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -12,7 +13,8 @@ import {
   writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
+import { SessionManager } from '@earendil-works/pi-coding-agent'
 import type {
   AppSettings,
   ChatMessage,
@@ -30,14 +32,25 @@ import type {
 import type {
   AppEvent,
   AppEventPayload,
+  ChangelogResult,
   CreateSessionRequest,
+  ExportSessionResult,
+  ForkCandidateMessage,
+  ForkSessionResult,
   GlobalInstructionsData,
-  SendPromptRequest
+  NavigateTreeRequest,
+  NavigateTreeResult,
+  PiDynamicSlashCommand,
+  ReloadResourcesResult,
+  SendPromptRequest,
+  SessionStatsSnapshot,
+  SessionTreeSnapshot
 } from '../shared/protocol'
 import {
   loadPersistedSessionSnapshot,
   PiModelRuntimeAdapter,
-  PiSessionHandle
+  PiSessionHandle,
+  readPiChangelog
 } from './adapters/pi-adapter'
 import type { IsolatedAppPaths } from './paths'
 import type { WorkerPluginHost } from './plugin-host'
@@ -709,10 +722,330 @@ export class SessionHub {
     runtime?.handle.setThinkingLevel(level)
   }
 
-  async compact(sessionId: string): Promise<void> {
+  async compact(sessionId: string, customInstructions?: string): Promise<void> {
     const runtime = await this.ensureSessionRuntime(sessionId)
-    await runtime.handle.compact()
+    await runtime.handle.compact(customInstructions)
     this.syncSessionFileMeta(sessionId, runtime.handle)
+  }
+
+  getChangelog(): ChangelogResult {
+    return readPiChangelog()
+  }
+
+  async getSessionStats(sessionId: string): Promise<SessionStatsSnapshot> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${sessionId}`)
+    }
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    return runtime.handle.getStats(meta.cwd)
+  }
+
+  async getForkMessages(sessionId: string): Promise<ForkCandidateMessage[]> {
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    return runtime.handle.getUserMessagesForForking()
+  }
+
+  async forkSession(sessionId: string, entryId: string): Promise<ForkSessionResult> {
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta) {
+      throw new Error(`未找到可分叉的持久化会话：${sessionId}`)
+    }
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    const selectedEntry = runtime.handle.getEntry(entryId)
+    if (
+      !selectedEntry ||
+      selectedEntry.type !== 'message' ||
+      (selectedEntry.message as unknown as Record<string, unknown>).role !== 'user'
+    ) {
+      throw new Error('所选节点不是有效的用户消息，无法分叉。')
+    }
+
+    const extractUserText = (content: unknown): string => {
+      if (typeof content === 'string') return content
+      if (!Array.isArray(content)) return ''
+      return content
+        .map((item) => {
+          if (typeof item === 'string') return item
+          if (item && typeof item === 'object') {
+            const rec = item as Record<string, unknown>
+            if (rec.type === 'text' && typeof rec.text === 'string') return rec.text
+          }
+          return ''
+        })
+        .filter(Boolean)
+        .join('\n')
+    }
+
+    const selectedText = extractUserText(
+      (selectedEntry.message as unknown as Record<string, unknown>).content
+    )
+    const targetLeafId = selectedEntry.parentId
+    const sessionDir = this.getSessionDirForWorkspace(meta.workspaceId)
+    const cwd = this.resolveCwd(meta.cwd)
+    const currentSessionFile = runtime.handle.sessionFile ?? meta.sessionFile
+    const now = Date.now()
+    const baseTitle = meta.title.replace(/\s*\(Fork\)$/i, '').trim() || '新会话'
+    const newTitle = `${baseTitle} (Fork)`
+
+    let newId: string = randomUUID()
+    let forkedSessionFile: string | undefined
+
+    if (targetLeafId) {
+      if (!currentSessionFile || !existsSync(currentSessionFile)) {
+        throw new Error('当前会话尚未写入历史文件，无法从该节点分叉。')
+      }
+      const sm = SessionManager.open(currentSessionFile, sessionDir, cwd)
+      const createdPath = sm.createBranchedSession(targetLeafId)
+      if (!createdPath) {
+        throw new Error('创建分叉会话文件失败。')
+      }
+      sm.appendSessionInfo(newTitle)
+      forkedSessionFile = createdPath
+      const branchedId = sm.getSessionId()
+      if (branchedId && !this.stateStore.getSessionMeta(branchedId)) {
+        newId = branchedId
+      }
+    }
+
+    while (this.stateStore.getSessionMeta(newId)) {
+      newId = randomUUID()
+    }
+
+    const newMeta: PersistedSessionMeta = {
+      id: newId,
+      workspaceId: meta.workspaceId,
+      cwd: meta.cwd,
+      title: newTitle,
+      sessionFile: forkedSessionFile,
+      model: meta.model ? { ...meta.model } : undefined,
+      thinkingLevel: meta.thinkingLevel,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.stateStore.upsertSessionMeta(newMeta)
+    return {
+      session: this.buildSessionDetail(newMeta),
+      selectedText
+    }
+  }
+
+  async cloneSession(sessionId: string): Promise<SessionDetail> {
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta) {
+      throw new Error(`未找到可克隆的持久化会话：${sessionId}`)
+    }
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    const leafId = runtime.handle.getLeafId()
+    const currentSessionFile = runtime.handle.sessionFile ?? meta.sessionFile
+    if (!leafId || !currentSessionFile || !existsSync(currentSessionFile)) {
+      throw new Error('当前会话还没有可克隆的对话内容，请先发送一条消息。')
+    }
+
+    const sessionDir = this.getSessionDirForWorkspace(meta.workspaceId)
+    const cwd = this.resolveCwd(meta.cwd)
+    const baseTitle = meta.title.replace(/\s*\(Clone\)$/i, '').trim() || '新会话'
+    const newTitle = `${baseTitle} (Clone)`
+
+    const sm = SessionManager.open(currentSessionFile, sessionDir, cwd)
+    const clonedPath = sm.createBranchedSession(leafId)
+    if (!clonedPath) {
+      throw new Error('克隆会话文件失败。')
+    }
+    sm.appendSessionInfo(newTitle)
+
+    let newId = sm.getSessionId() || randomUUID()
+    while (this.stateStore.getSessionMeta(newId)) {
+      newId = randomUUID()
+    }
+
+    const now = Date.now()
+    const newMeta: PersistedSessionMeta = {
+      id: newId,
+      workspaceId: meta.workspaceId,
+      cwd: meta.cwd,
+      title: newTitle,
+      sessionFile: clonedPath,
+      model: meta.model ? { ...meta.model } : undefined,
+      thinkingLevel: meta.thinkingLevel,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.stateStore.upsertSessionMeta(newMeta)
+    return this.buildSessionDetail(newMeta)
+  }
+
+  async getSessionTree(sessionId: string): Promise<SessionTreeSnapshot> {
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    return runtime.handle.getTreeSnapshot()
+  }
+
+  async navigateTree(req: NavigateTreeRequest): Promise<NavigateTreeResult> {
+    const meta = this.getSessionMetaAny(req.sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${req.sessionId}`)
+    }
+    const runtime = await this.ensureSessionRuntime(req.sessionId)
+    if (runtime.handle.isStreaming) {
+      await runtime.handle.abort()
+    }
+    const result = await runtime.handle.navigateTree(req.targetId, {
+      summarize: req.summarize,
+      customInstructions: req.customInstructions
+    })
+    if (!this.ephemeralMetas.has(req.sessionId)) {
+      this.syncSessionFileMeta(req.sessionId, runtime.handle)
+    }
+    const usage = runtime.handle.getUsage()
+    runtime.lastUsage = usage
+    this.emit({
+      type: 'session.usage',
+      sessionId: req.sessionId,
+      usage
+    })
+    return {
+      session: this.buildSessionDetail(meta),
+      editorText: result.editorText,
+      cancelled: result.cancelled,
+      aborted: result.aborted
+    }
+  }
+
+  async setEntryLabel(sessionId: string, entryId: string, label?: string): Promise<void> {
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    runtime.handle.setEntryLabel(entryId, label)
+  }
+
+  async exportSession(
+    sessionId: string,
+    outputPath?: string,
+    theme?: 'light' | 'dark'
+  ): Promise<ExportSessionResult> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${sessionId}`)
+    }
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    const cwd = this.resolveCwd(meta.cwd)
+    let resolvedOut: string | undefined
+    if (outputPath && outputPath.trim()) {
+      const clean = outputPath.trim()
+      resolvedOut = isAbsolute(clean) ? clean : resolve(cwd, clean)
+    } else {
+      const safeTitle = (meta.title || 'pi-session')
+        .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+        .slice(0, 40)
+      const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      resolvedOut = join(cwd, `${safeTitle}-${ts}.html`)
+    }
+    return runtime.handle.exportSession(resolvedOut, theme ?? 'dark')
+  }
+
+  async importSession(inputPath: string, workspaceId?: string): Promise<SessionDetail> {
+    const cleanInput = inputPath.trim()
+    if (!cleanInput) {
+      throw new Error('请指定要导入的 .jsonl 会话文件路径。')
+    }
+    const ws = workspaceId ? this.stateStore.getWorkspace(workspaceId) : undefined
+    const resolvedWsId = ws ? ws.id : ''
+    const resolvedCwd = this.resolveCwd(ws?.path)
+    const sourcePath = isAbsolute(cleanInput) ? cleanInput : resolve(resolvedCwd, cleanInput)
+    if (!existsSync(sourcePath)) {
+      throw new Error(`找不到要导入的会话文件：${sourcePath}`)
+    }
+
+    const sessionDir = this.getSessionDirForWorkspace(resolvedWsId)
+    let destPath = join(sessionDir, basename(sourcePath))
+    const normalizedSrc = sourcePath.replace(/\\/g, '/').toLowerCase()
+    const normalizedDest = destPath.replace(/\\/g, '/').toLowerCase()
+    if (normalizedSrc !== normalizedDest) {
+      const parsed = parse(destPath)
+      let idx = 1
+      while (existsSync(destPath)) {
+        destPath = join(sessionDir, `${parsed.name}-${idx++}${parsed.ext || '.jsonl'}`)
+      }
+      copyFileSync(sourcePath, destPath)
+    }
+
+    let sm: SessionManager
+    try {
+      sm = SessionManager.open(destPath, sessionDir, resolvedCwd)
+    } catch (err) {
+      if (normalizedSrc !== normalizedDest && existsSync(destPath)) {
+        try {
+          unlinkSync(destPath)
+        } catch {
+          // ignore
+        }
+      }
+      throw new Error(
+        `无效的 Pi JSONL 会话文件：${err instanceof Error ? err.message : String(err)}`
+      )
+    }
+
+    const snap = loadPersistedSessionSnapshot(destPath, sessionDir, resolvedCwd, (p, m) =>
+      this.providerService.resolveModelDisplay(p, m)
+    )
+
+    let newId = sm.getSessionId() || randomUUID()
+    while (this.stateStore.getSessionMeta(newId)) {
+      newId = randomUUID()
+    }
+
+    const firstUser = snap?.messages.find((m) => m.role === 'user')
+    const fallbackTitle =
+      firstUser && firstUser.role === 'user' && firstUser.content.trim()
+        ? firstUser.content.replace(/\s+/g, ' ').trim().slice(0, 24)
+        : parse(sourcePath).name || '导入的会话'
+
+    let modelMeta: PersistedSessionMeta['model'] | undefined
+    if (snap?.model) {
+      const providerId = this.providerService.resolveProviderId(snap.model.provider)
+      modelMeta = {
+        provider: snap.model.provider,
+        providerId,
+        id: snap.model.id,
+        name: snap.model.name
+      }
+    }
+
+    const now = Date.now()
+    const newMeta: PersistedSessionMeta = {
+      id: newId,
+      workspaceId: resolvedWsId,
+      cwd: resolvedCwd,
+      title: snap?.title || fallbackTitle,
+      sessionFile: destPath,
+      model: modelMeta,
+      thinkingLevel:
+        snap?.thinkingLevel ?? this.stateStore.getSettings().defaultThinkingLevel,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.stateStore.upsertSessionMeta(newMeta)
+    return this.buildSessionDetail(newMeta)
+  }
+
+  async getSessionCommands(sessionId: string): Promise<PiDynamicSlashCommand[]> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) return []
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    return runtime.handle.getDynamicCommands()
+  }
+
+  async reloadSession(sessionId: string): Promise<ReloadResourcesResult> {
+    const models = await this.providerService.refreshModels()
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    if (runtime.handle.isStreaming) {
+      throw new Error('请等待当前回答完成后再执行 /reload。')
+    }
+    await runtime.handle.reload()
+    const commands = runtime.handle.getDynamicCommands()
+    return {
+      commands,
+      modelsCount: models.length,
+      message: `已重载扩展、Skills、Prompt 模板、AGENTS.md 与模型目录（${commands.length} 条动态命令，${models.length} 个模型）`
+    }
   }
 
   // ============================================================================
@@ -967,7 +1300,6 @@ export class SessionHub {
       }
     }
 
-    const globalInstructions = this.getGlobalInstructions()
     const systemPromptAdditions = [...this.pluginHost.getSystemPromptSections(cwd)]
 
     if (ephemeral) {
@@ -1007,9 +1339,12 @@ export class SessionHub {
       thinkingLevel: meta.thinkingLevel,
       customTools: this.pluginHost.getActiveTools(),
       systemPromptAdditions,
-      globalAgentsFile: {
-        path: globalInstructions.path,
-        content: globalInstructions.content
+      getGlobalAgentsFile: () => {
+        const latest = this.getGlobalInstructions()
+        return {
+          path: latest.path,
+          content: latest.content
+        }
       },
       callbacks: {
         onEvent: (ev) => {

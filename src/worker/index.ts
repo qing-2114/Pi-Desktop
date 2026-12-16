@@ -8,6 +8,7 @@ import type {
   AppEvent,
   CreateSessionRequest,
   FetchModelsRequest,
+  NavigateTreeRequest,
   SendPromptRequest,
   WorkerInboundMessage,
   WorkerOutboundMessage
@@ -85,6 +86,8 @@ async function bootstrap(): Promise<void> {
         return hub.getSettings()
       case 'app.updateSettings':
         return hub.updateSettings(p.patch as Partial<AppSettings>)
+      case 'app.getChangelog':
+        return hub.getChangelog()
       case 'app.disposeAll':
         await hub.disposeAll()
         return { ok: true }
@@ -146,8 +149,45 @@ async function bootstrap(): Promise<void> {
         )
         return { ok: true }
       case 'session.compact':
-        await hub.compact(String(p.sessionId ?? ''))
+        await hub.compact(
+          String(p.sessionId ?? ''),
+          p.customInstructions as string | undefined
+        )
         return { ok: true }
+      case 'session.getStats':
+        return hub.getSessionStats(String(p.sessionId ?? ''))
+      case 'session.getForkMessages':
+        return hub.getForkMessages(String(p.sessionId ?? ''))
+      case 'session.fork':
+        return hub.forkSession(String(p.sessionId ?? ''), String(p.entryId ?? ''))
+      case 'session.clone':
+        return hub.cloneSession(String(p.sessionId ?? ''))
+      case 'session.getTree':
+        return hub.getSessionTree(String(p.sessionId ?? ''))
+      case 'session.navigateTree':
+        return hub.navigateTree(p as unknown as NavigateTreeRequest)
+      case 'session.setEntryLabel':
+        await hub.setEntryLabel(
+          String(p.sessionId ?? ''),
+          String(p.entryId ?? ''),
+          p.label as string | undefined
+        )
+        return { ok: true }
+      case 'session.export':
+        return hub.exportSession(
+          String(p.sessionId ?? ''),
+          p.outputPath as string | undefined,
+          p.theme as 'light' | 'dark' | undefined
+        )
+      case 'session.import':
+        return hub.importSession(
+          String(p.inputPath ?? ''),
+          p.workspaceId as string | undefined
+        )
+      case 'session.getCommands':
+        return hub.getSessionCommands(String(p.sessionId ?? ''))
+      case 'session.reload':
+        return hub.reloadSession(String(p.sessionId ?? ''))
 
       // Models & Providers
       case 'model.list':

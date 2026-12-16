@@ -259,14 +259,17 @@ export async function abortSession(sessionId: string): Promise<void> {
   }
 }
 
-export async function compactSession(sessionId: string): Promise<void> {
+export async function compactSession(
+  sessionId: string,
+  customInstructions?: string
+): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
     await mockSimulator.compactSession(sessionId)
     return
   }
   try {
-    await api.session.compact(sessionId)
+    await api.session.compact(sessionId, customInstructions)
   } catch (err) {
     useAppStore
       .getState()

@@ -287,6 +287,30 @@ const SystemNoticeView = memo(function SystemNoticeView({
 }: {
   msg: SystemNoticeMessage
 }) {
+  if (msg.markdown || (msg.title && msg.content.includes('\n'))) {
+    return (
+      <div className="py-1">
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 text-xs text-[var(--text-secondary)]">
+          {msg.title && (
+            <div className="mb-2 flex items-center gap-2 border-b border-[var(--border-subtle)] pb-2 text-xs font-semibold text-[var(--text-primary)]">
+              {msg.kind === 'compaction' ? (
+                <Layers className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              ) : msg.kind === 'warning' ? (
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[var(--status-warning)]" />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              )}
+              <span>{msg.title}</span>
+            </div>
+          )}
+          <div className="max-h-[420px] overflow-y-auto pr-1 text-[13px] text-[var(--text-primary)]">
+            <MarkdownRenderer content={msg.content} />
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="flex justify-center py-1">
       <div className="inline-flex max-w-[90%] items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs text-[var(--text-secondary)]">

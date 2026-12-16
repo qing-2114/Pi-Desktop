@@ -128,7 +128,7 @@ export function ExtensionUIModal() {
           )}
 
           {payload.kind === 'select' && (
-            <div className="space-y-2">
+            <div className="max-h-[55vh] space-y-2 overflow-y-auto pr-0.5">
               {payload.options.map((opt) => {
                 const active = selectedVal === opt.value
                 return (

@@ -162,6 +162,96 @@ export interface GlobalInstructionsData {
   updatedAt?: number
 }
 
+export interface SessionStatsSnapshot {
+  sessionId: string
+  sessionFile?: string
+  sessionName?: string
+  cwd: string
+  model?: { provider: string; id: string; name: string }
+  thinkingLevel: ThinkingLevel
+  userMessages: number
+  assistantMessages: number
+  toolCalls: number
+  toolResults: number
+  totalMessages: number
+  tokens: {
+    input: number
+    output: number
+    cacheRead: number
+    cacheWrite: number
+    total: number
+  }
+  costUsd: number
+  contextUsed: number
+  contextWindow: number
+}
+
+export interface ForkCandidateMessage {
+  entryId: string
+  text: string
+}
+
+export interface ForkSessionResult {
+  session: SessionDetail
+  selectedText?: string
+}
+
+export interface SessionTreeNodeItem {
+  id: string
+  parentId: string | null
+  type: string
+  role?: string
+  preview: string
+  timestamp: string
+  label?: string
+  isActiveLeaf: boolean
+  isOnActiveBranch: boolean
+  children: SessionTreeNodeItem[]
+}
+
+export interface SessionTreeSnapshot {
+  sessionId: string
+  leafId: string | null
+  roots: SessionTreeNodeItem[]
+}
+
+export interface NavigateTreeRequest {
+  sessionId: string
+  targetId: string
+  summarize?: boolean
+  customInstructions?: string
+}
+
+export interface NavigateTreeResult {
+  session: SessionDetail
+  editorText?: string
+  cancelled?: boolean
+  aborted?: boolean
+}
+
+export interface ExportSessionResult {
+  filePath: string
+  format: 'html' | 'jsonl'
+}
+
+export interface PiDynamicSlashCommand {
+  name: string
+  description: string
+  argumentHint?: string
+  source: 'extension' | 'prompt' | 'skill'
+}
+
+export interface ReloadResourcesResult {
+  commands: PiDynamicSlashCommand[]
+  modelsCount: number
+  message: string
+}
+
+export interface ChangelogResult {
+  version: string
+  markdown: string
+}
+
 // ============================================================================
 // 2.5 Right Sidebar: Workspace FS, Git, Terminal 类型
 // ============================================================================
@@ -244,6 +334,8 @@ export interface PiDesktopAPI {
     getSettings(): Promise<AppSettings>
     updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
     restartWorker(): Promise<void>
+    getChangelog(): Promise<ChangelogResult>
+    quit(): Promise<void>
   }
 
   workspace: {
@@ -272,7 +364,24 @@ export interface PiDesktopAPI {
     abort(sessionId: string): Promise<void>
     setModel(sessionId: string, provider: string, modelId: string): Promise<void>
     setThinking(sessionId: string, level: ThinkingLevel): Promise<void>
-    compact(sessionId: string): Promise<void>
+    compact(sessionId: string, customInstructions?: string): Promise<void>
+    getStats(sessionId: string): Promise<SessionStatsSnapshot>
+    getForkMessages(sessionId: string): Promise<ForkCandidateMessage[]>
+    fork(sessionId: string, entryId: string): Promise<ForkSessionResult>
+    clone(sessionId: string): Promise<SessionDetail>
+    getTree(sessionId: string): Promise<SessionTreeSnapshot>
+    navigateTree(req: NavigateTreeRequest): Promise<NavigateTreeResult>
+    setEntryLabel(sessionId: string, entryId: string, label?: string): Promise<void>
+    pickExportPath(defaultName?: string): Promise<string | null>
+    export(
+      sessionId: string,
+      outputPath?: string,
+      theme?: 'light' | 'dark'
+    ): Promise<ExportSessionResult>
+    pickImportPath(): Promise<string | null>
+    import(inputPath: string, workspaceId?: string): Promise<SessionDetail>
+    getCommands(sessionId: string): Promise<PiDynamicSlashCommand[]>
+    reload(sessionId: string): Promise<ReloadResourcesResult>
   }
 
   model: {

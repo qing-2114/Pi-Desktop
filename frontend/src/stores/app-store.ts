@@ -1,5 +1,9 @@
 import { create } from 'zustand'
-import type { AppEvent, SessionSummary } from '@shared/protocol'
+import type {
+  AppEvent,
+  PiDynamicSlashCommand,
+  SessionSummary
+} from '@shared/protocol'
 import type {
   AppSettings,
   AppTheme,
@@ -188,6 +192,10 @@ interface AppState {
   settingsOpen: boolean
   settingsTab: SettingsTabId
   addWorkspaceOpen: boolean
+  sessionTreeModalOpen: boolean
+  inlinePickerMode: 'model' | 'thinking' | null
+  inlinePickerQuery: string
+  piDynamicCommands: Record<string, PiDynamicSlashCommand[]>
   toasts: ToastNotice[]
   composerDraft: string
   composerAutoSubmitNonce: number
@@ -226,6 +234,11 @@ interface AppState {
   openRightPanel: (tabId: string) => void
   setSettingsOpen: (open: boolean, tab?: SettingsTabId) => void
   setAddWorkspaceOpen: (open: boolean) => void
+  setSessionTreeModalOpen: (open: boolean) => void
+  openInlinePicker: (mode: 'model' | 'thinking' | null, initialQuery?: string) => void
+  setPiDynamicCommands: (sessionId: string, commands: PiDynamicSlashCommand[]) => void
+  upsertAndSelectSession: (detail: SessionDetail, activate?: boolean) => void
+  refreshModelsFromBackend: () => Promise<ModelInfo[]>
   setComposerDraft: (text: string) => void
   insertComposerPrompt: (text: string, autoSubmit?: boolean) => void
   setStreamingDeliveryMode: (mode: 'steer' | 'follow_up') => void
@@ -330,6 +343,10 @@ export const useAppStore = create<AppState>((set, get) => ({
   settingsOpen: false,
   settingsTab: 'general',
   addWorkspaceOpen: false,
+  sessionTreeModalOpen: false,
+  inlinePickerMode: null,
+  inlinePickerQuery: '',
+  piDynamicCommands: {},
   toasts: [],
   composerDraft: '',
   composerAutoSubmitNonce: 0,
@@ -1780,6 +1797,51 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
     }),
+
+  setSessionTreeModalOpen: (open) => set({ sessionTreeModalOpen: open }),
+
+  openInlinePicker: (mode, initialQuery = '') =>
+    set({
+      inlinePickerMode: mode,
+      inlinePickerQuery: mode ? initialQuery : ''
+    }),
+
+  setPiDynamicCommands: (sessionId, commands) =>
+    set((s) => ({
+      piDynamicCommands: {
+        ...s.piDynamicCommands,
+        [sessionId]: commands
+      }
+    })),
+
+  upsertAndSelectSession: (detail, activate = true) =>
+    set((s) => ({
+      sessions: {
+        ...s.sessions,
+        [detail.id]: detail
+      },
+      loadedSessionIds: {
+        ...s.loadedSessionIds,
+        [detail.id]: true
+      },
+      ...(activate
+        ? {
+            activeSessionId: detail.id,
+            activeWorkspaceId: detail.workspaceId || s.activeWorkspaceId
+          }
+        : {})
+    })),
+
+  refreshModelsFromBackend: async () => {
+    const api = getDesktopAPI()
+    if (!api) return get().models
+    const [providers, models] = await Promise.all([
+      api.provider.list(),
+      api.model.refresh()
+    ])
+    set({ providers, models })
+    return models
+  },
 
   enqueueFollowUp: (sessionId, text) =>
     set((s) => ({

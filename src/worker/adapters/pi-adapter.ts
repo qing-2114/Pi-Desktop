@@ -1,7 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   createAgentSession,
   DefaultResourceLoader,
+  getPackageDir,
+  initTheme,
   ModelRuntime,
   SessionManager,
   SettingsManager,
@@ -11,6 +14,7 @@ import {
   type ExtensionUIContext,
   type ExtensionUIDialogOptions,
   type SessionEntry,
+  type SessionTreeNode,
   type ToolDefinition
 } from '@earendil-works/pi-coding-agent'
 import type {
@@ -26,9 +30,61 @@ import type {
   UserMessage
 } from '../../shared/models'
 import type { AppToolDefinition } from '../../shared/plugin-types'
-import type { SessionEventPayload } from '../../shared/protocol'
+import type {
+  ChangelogResult,
+  ExportSessionResult,
+  ForkCandidateMessage,
+  PiDynamicSlashCommand,
+  SessionEventPayload,
+  SessionStatsSnapshot,
+  SessionTreeNodeItem,
+  SessionTreeSnapshot
+} from '../../shared/protocol'
 
 export const PI_VERSION: string = PI_SDK_VERSION
+
+export function readPiChangelog(maxEntries = 8): ChangelogResult {
+  try {
+    const pkgDir = getPackageDir()
+    const changelogPath = join(pkgDir, 'CHANGELOG.md')
+    if (!existsSync(changelogPath)) {
+      return {
+        version: PI_VERSION,
+        markdown: `当前 Pi SDK 版本：**v${PI_VERSION}**（未找到 CHANGELOG.md 文件）。`
+      }
+    }
+    const raw = readFileSync(changelogPath, 'utf-8')
+    const sections: string[] = []
+    let current: string[] = []
+    for (const line of raw.split(/\r?\n/)) {
+      if (line.startsWith('## ')) {
+        if (current.length > 0) {
+          sections.push(current.join('\n').trim())
+          if (sections.length >= maxEntries) break
+        }
+        current = [line]
+      } else if (current.length > 0) {
+        current.push(line)
+      }
+    }
+    if (current.length > 0 && sections.length < maxEntries) {
+      sections.push(current.join('\n').trim())
+    }
+    const markdown =
+      sections.length > 0
+        ? sections.join('\n\n---\n\n')
+        : raw.slice(0, 4000).trim() || '暂无更新日志。'
+    return {
+      version: PI_VERSION,
+      markdown
+    }
+  } catch (err) {
+    return {
+      version: PI_VERSION,
+      markdown: `读取更新日志失败：${err instanceof Error ? err.message : String(err)}`
+    }
+  }
+}
 
 export interface PiModelRuntimeConfig {
   modelsPath: string
@@ -107,7 +163,7 @@ export interface CreatePiSessionParams {
   thinkingLevel?: ThinkingLevel
   customTools?: AppToolDefinition[]
   systemPromptAdditions?: string[]
-  globalAgentsFile?: { path: string; content: string }
+  getGlobalAgentsFile?: () => { path: string; content: string }
   callbacks: PiSessionCallbacks
 }
 
@@ -357,6 +413,22 @@ export function reconstructMessagesFromEntries(
       continue
     }
 
+    if (entry.type === 'branch_summary') {
+      flushAssistant()
+      const notice: SystemNoticeMessage = {
+        id: `sys-br-${entry.id}`,
+        role: 'system',
+        kind: 'compaction',
+        title: '分支摘要',
+        content: entry.summary
+          ? `分支摘要：${entry.summary.slice(0, 260)}${entry.summary.length > 260 ? '…' : ''}`
+          : '已切换会话分支。',
+        createdAt: Date.parse(entry.timestamp) || Date.now()
+      }
+      messages.push(notice)
+      continue
+    }
+
     if (entry.type !== 'message') continue
     const msg = entry.message as unknown as Record<string, unknown>
     const role = msg.role
@@ -588,20 +660,21 @@ export class PiSessionHandle {
       appendSystemPrompt: params.systemPromptAdditions?.length
         ? params.systemPromptAdditions
         : undefined,
-      agentsFilesOverride: params.globalAgentsFile
+      agentsFilesOverride: params.getGlobalAgentsFile
         ? (current) => {
-            const globalPath = params.globalAgentsFile!.path
+            const globalAgentsFile = params.getGlobalAgentsFile!()
+            const globalPath = globalAgentsFile.path
             const globalKey = normalizePathKey(globalPath)
             const filtered = current.agentsFiles.filter(
               (f) => normalizePathKey(f.path) !== globalKey
             )
-            const trimmed = params.globalAgentsFile!.content.trim()
+            const trimmed = globalAgentsFile.content.trim()
             if (!trimmed) {
               return { agentsFiles: filtered }
             }
             return {
               agentsFiles: [
-                { path: globalPath, content: params.globalAgentsFile!.content },
+                { path: globalPath, content: globalAgentsFile.content },
                 ...filtered
               ]
             }
@@ -729,12 +802,259 @@ export class PiSessionHandle {
     this.session.setThinkingLevel(level, { persist: false })
   }
 
-  async compact(): Promise<void> {
-    await this.session.compact()
+  async compact(customInstructions?: string): Promise<void> {
+    await this.session.compact(customInstructions?.trim() || undefined)
   }
 
   rename(title: string): void {
     this.session.setSessionName(title)
+  }
+
+  getStats(cwd: string): SessionStatsSnapshot {
+    const stats = this.session.getSessionStats()
+    const ctxUsage = this.session.getContextUsage()
+    const contextWindow =
+      ctxUsage?.contextWindow ?? this.session.model?.contextWindow ?? 200000
+    const contextUsed = ctxUsage?.tokens ?? stats.tokens.total ?? 0
+    return {
+      sessionId: this.id,
+      sessionFile: stats.sessionFile,
+      sessionName: this.session.sessionManager.getSessionName(),
+      cwd,
+      model: this.currentModel,
+      thinkingLevel: this.thinkingLevel,
+      userMessages: stats.userMessages,
+      assistantMessages: stats.assistantMessages,
+      toolCalls: stats.toolCalls,
+      toolResults: stats.toolResults,
+      totalMessages: stats.totalMessages,
+      tokens: {
+        input: stats.tokens.input,
+        output: stats.tokens.output,
+        cacheRead: stats.tokens.cacheRead,
+        cacheWrite: stats.tokens.cacheWrite,
+        total: stats.tokens.total
+      },
+      costUsd: Number(stats.cost.toFixed(6)),
+      contextUsed,
+      contextWindow
+    }
+  }
+
+  getUserMessagesForForking(): ForkCandidateMessage[] {
+    return this.session.getUserMessagesForForking()
+  }
+
+  getLeafId(): string | null {
+    return this.session.sessionManager.getLeafId()
+  }
+
+  getEntry(entryId: string): SessionEntry | undefined {
+    return this.session.sessionManager.getEntry(entryId)
+  }
+
+  getTreeSnapshot(): SessionTreeSnapshot {
+    const sm = this.session.sessionManager
+    const realLeafId = sm.getLeafId()
+    const branchEntries = sm.getBranch()
+    const activeBranchIds = new Set(branchEntries.map((e) => e.id))
+
+    const isDisplayableEntry = (entry: SessionEntry): boolean => {
+      if (entry.type === 'compaction' || entry.type === 'branch_summary') return true
+      if (entry.type === 'custom_message') return Boolean(entry.display)
+      if (entry.type === 'message') {
+        const msg = entry.message as unknown as Record<string, unknown>
+        return msg.role === 'user' || msg.role === 'assistant'
+      }
+      return false
+    }
+
+    // Find the deepest displayable entry along the active branch to mark as active leaf
+    let effectiveLeafId: string | null = realLeafId
+    if (realLeafId) {
+      const realEntry = sm.getEntry(realLeafId)
+      if (!realEntry || !isDisplayableEntry(realEntry)) {
+        for (let i = branchEntries.length - 1; i >= 0; i--) {
+          if (isDisplayableEntry(branchEntries[i])) {
+            effectiveLeafId = branchEntries[i].id
+            break
+          }
+        }
+      }
+    }
+
+    const summarizeEntry = (entry: SessionEntry): { role?: string; preview: string } => {
+      if (entry.type === 'compaction') {
+        return {
+          role: 'compaction',
+          preview: entry.summary
+            ? `上下文压缩：${entry.summary.replace(/\s+/g, ' ').slice(0, 120)}`
+            : '上下文压缩节点'
+        }
+      }
+      if (entry.type === 'branch_summary') {
+        return {
+          role: 'branch_summary',
+          preview: entry.summary
+            ? `分支摘要：${entry.summary.replace(/\s+/g, ' ').slice(0, 120)}`
+            : '分支摘要节点'
+        }
+      }
+      if (entry.type === 'custom_message') {
+        const text = extractTextFromContent(entry.content).replace(/\s+/g, ' ').trim()
+        return {
+          role: 'custom',
+          preview: text.slice(0, 120) || `[${entry.customType}]`
+        }
+      }
+      if (entry.type === 'message') {
+        const msg = entry.message as unknown as Record<string, unknown>
+        const role = String(msg.role ?? '')
+        if (role === 'user') {
+          const text = extractTextFromContent(msg.content).replace(/\s+/g, ' ').trim()
+          return { role: 'user', preview: text.slice(0, 140) || '(空消息)' }
+        }
+        if (role === 'assistant') {
+          const content = Array.isArray(msg.content) ? msg.content : []
+          const texts: string[] = []
+          const tools: string[] = []
+          for (const item of content) {
+            if (!item || typeof item !== 'object') continue
+            const rec = item as Record<string, unknown>
+            if (rec.type === 'text' && typeof rec.text === 'string' && rec.text.trim()) {
+              texts.push(rec.text.trim())
+            } else if (rec.type === 'toolCall' && typeof rec.name === 'string') {
+              tools.push(rec.name)
+            }
+          }
+          const combined = texts.join(' ').replace(/\s+/g, ' ').trim()
+          if (combined) {
+            return { role: 'assistant', preview: combined.slice(0, 140) }
+          }
+          if (tools.length > 0) {
+            return { role: 'assistant', preview: `调用工具：${tools.join(', ')}` }
+          }
+          return { role: 'assistant', preview: '(助手回复)' }
+        }
+      }
+      return { preview: entry.type }
+    }
+
+    const convertNodes = (nodes: SessionTreeNode[]): SessionTreeNodeItem[] => {
+      const result: SessionTreeNodeItem[] = []
+      for (const node of nodes) {
+        const childItems = convertNodes(node.children)
+        if (!isDisplayableEntry(node.entry)) {
+          result.push(...childItems)
+          continue
+        }
+        const { role, preview } = summarizeEntry(node.entry)
+        result.push({
+          id: node.entry.id,
+          parentId: node.entry.parentId,
+          type: node.entry.type,
+          role,
+          preview,
+          timestamp: node.entry.timestamp,
+          label: node.label,
+          isActiveLeaf: node.entry.id === effectiveLeafId,
+          isOnActiveBranch: activeBranchIds.has(node.entry.id),
+          children: childItems
+        })
+      }
+      return result
+    }
+
+    return {
+      sessionId: this.id,
+      leafId: effectiveLeafId,
+      roots: convertNodes(sm.getTree())
+    }
+  }
+
+  async navigateTree(
+    targetId: string,
+    options?: { summarize?: boolean; customInstructions?: string }
+  ): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean }> {
+    const res = await this.session.navigateTree(targetId, {
+      summarize: options?.summarize,
+      customInstructions: options?.customInstructions?.trim() || undefined
+    })
+    return {
+      editorText: res.editorText,
+      cancelled: res.cancelled,
+      aborted: res.aborted
+    }
+  }
+
+  setEntryLabel(entryId: string, label?: string): void {
+    this.session.sessionManager.appendLabelChange(
+      entryId,
+      label?.trim() ? label.trim() : undefined
+    )
+  }
+
+  async exportSession(
+    outputPath?: string,
+    themeName: 'light' | 'dark' = 'dark'
+  ): Promise<ExportSessionResult> {
+    if (outputPath && outputPath.toLowerCase().endsWith('.jsonl')) {
+      const filePath = this.session.exportToJsonl(outputPath)
+      return { filePath, format: 'jsonl' }
+    }
+    try {
+      initTheme(themeName, false)
+    } catch {
+      // ignore if theme init falls back to default
+    }
+    const filePath = await this.session.exportToHtml(outputPath, { themeName })
+    return { filePath, format: 'html' }
+  }
+
+  getDynamicCommands(): PiDynamicSlashCommand[] {
+    const commands: PiDynamicSlashCommand[] = []
+    const seen = new Set<string>()
+
+    for (const cmd of this.session.extensionRunner.getRegisteredCommands()) {
+      const key = cmd.invocationName.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      commands.push({
+        name: cmd.invocationName,
+        description: cmd.description || 'Pi Extension 命令',
+        source: 'extension'
+      })
+    }
+
+    for (const tpl of this.session.promptTemplates) {
+      const key = tpl.name.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      commands.push({
+        name: tpl.name,
+        description: tpl.description || 'Pi Prompt 模板',
+        argumentHint: (tpl as { argumentHint?: string }).argumentHint,
+        source: 'prompt'
+      })
+    }
+
+    for (const skill of this.session.resourceLoader.getSkills().skills) {
+      const name = `skill:${skill.name}`
+      const key = name.toLowerCase()
+      if (seen.has(key)) continue
+      seen.add(key)
+      commands.push({
+        name,
+        description: skill.description || `调用 Skill：${skill.name}`,
+        source: 'skill'
+      })
+    }
+
+    return commands
+  }
+
+  async reload(): Promise<void> {
+    await this.session.reload()
   }
 
   dispose(): void {

@@ -9,6 +9,7 @@ import { ChatView } from '@/components/ChatView/ChatView'
 import { Composer } from '@/components/Composer/Composer'
 import { RightSidebar } from '@/components/RightSidebar/RightSidebar'
 import { ExtensionUIModal } from '@/components/ExtensionUI/ExtensionUIModal'
+import { SessionTreeModal } from '@/components/SessionTree/SessionTreeModal'
 import { ToastStack } from '@/components/ExtensionUI/ToastStack'
 import { SettingsModal } from '@/components/Settings/SettingsModal'
 import { FileContextMenuHost } from '@/components/common/FileContextMenu'
@@ -92,8 +93,9 @@ export function App() {
         </div>
       </div>
 
-      {/* Overlays: Extension UI Modal, Settings, Add Workspace, Context Menu, Toast Stack */}
+      {/* Overlays: Extension UI Modal, Session Tree, Settings, Add Workspace, Context Menu, Toast Stack */}
       <ExtensionUIModal />
+      <SessionTreeModal />
       <SettingsModal />
       <AddWorkspaceModal />
       <FileContextMenuHost />

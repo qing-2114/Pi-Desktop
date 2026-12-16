@@ -13,6 +13,7 @@ import type {
 import type {
   CreateSessionRequest,
   FetchModelsRequest,
+  NavigateTreeRequest,
   SendPromptRequest
 } from '../shared/protocol'
 import {
@@ -73,6 +74,16 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle('pi-desktop:app:restartWorker', () => workerHost.restart())
+
+  ipcMain.handle('pi-desktop:app:getChangelog', () =>
+    workerHost.call('app.getChangelog')
+  )
+
+  ipcMain.handle('pi-desktop:app:quit', () => {
+    setImmediate(() => {
+      app.quit()
+    })
+  })
 
   // ============================================================================
   // workspace.*
@@ -250,8 +261,98 @@ export function registerIpcHandlers(
       workerHost.call('session.setThinking', { sessionId, level })
   )
 
-  ipcMain.handle('pi-desktop:session:compact', (_e, sessionId: string) =>
-    workerHost.call('session.compact', { sessionId }, 120000)
+  ipcMain.handle(
+    'pi-desktop:session:compact',
+    (_e, sessionId: string, customInstructions?: string) =>
+      workerHost.call('session.compact', { sessionId, customInstructions }, 120000)
+  )
+
+  ipcMain.handle('pi-desktop:session:getStats', (_e, sessionId: string) =>
+    workerHost.call('session.getStats', { sessionId })
+  )
+
+  ipcMain.handle('pi-desktop:session:getForkMessages', (_e, sessionId: string) =>
+    workerHost.call('session.getForkMessages', { sessionId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:fork',
+    (_e, sessionId: string, entryId: string) =>
+      workerHost.call('session.fork', { sessionId, entryId })
+  )
+
+  ipcMain.handle('pi-desktop:session:clone', (_e, sessionId: string) =>
+    workerHost.call('session.clone', { sessionId })
+  )
+
+  ipcMain.handle('pi-desktop:session:getTree', (_e, sessionId: string) =>
+    workerHost.call('session.getTree', { sessionId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:navigateTree',
+    (_e, req: NavigateTreeRequest) =>
+      workerHost.call('session.navigateTree', req, 120000)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:setEntryLabel',
+    (_e, sessionId: string, entryId: string, label?: string) =>
+      workerHost.call('session.setEntryLabel', { sessionId, entryId, label })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:pickExportPath',
+    async (_e, defaultName?: string) => {
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      const opts = {
+        title: '导出会话',
+        defaultPath: defaultName || 'pi-session.html',
+        filters: [
+          { name: 'HTML 交互式报告 (*.html)', extensions: ['html'] },
+          { name: 'Pi JSONL 会话 (*.jsonl)', extensions: ['jsonl'] }
+        ]
+      }
+      const result = win
+        ? await dialog.showSaveDialog(win, opts)
+        : await dialog.showSaveDialog(opts)
+      if (result.canceled || !result.filePath) return null
+      return result.filePath
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:export',
+    (_e, sessionId: string, outputPath?: string, theme?: 'light' | 'dark') =>
+      workerHost.call('session.export', { sessionId, outputPath, theme }, 60000)
+  )
+
+  ipcMain.handle('pi-desktop:session:pickImportPath', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const opts = {
+      title: '导入 Pi JSONL 会话',
+      filters: [{ name: 'Pi 会话文件 (*.jsonl)', extensions: ['jsonl'] }],
+      properties: ['openFile' as const]
+    }
+    const result = win
+      ? await dialog.showOpenDialog(win, opts)
+      : await dialog.showOpenDialog(opts)
+    if (result.canceled || result.filePaths.length === 0) return null
+    return result.filePaths[0]
+  })
+
+  ipcMain.handle(
+    'pi-desktop:session:import',
+    (_e, inputPath: string, workspaceId?: string) =>
+      workerHost.call('session.import', { inputPath, workspaceId })
+  )
+
+  ipcMain.handle('pi-desktop:session:getCommands', (_e, sessionId: string) =>
+    workerHost.call('session.getCommands', { sessionId })
+  )
+
+  ipcMain.handle('pi-desktop:session:reload', (_e, sessionId: string) =>
+    workerHost.call('session.reload', { sessionId }, 30000)
   )
 
   // ============================================================================

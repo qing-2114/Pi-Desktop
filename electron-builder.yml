@@ -38,6 +38,11 @@ win:
     - target: nsis
       arch:
         - x64
+publish:
+  provider: github
+  owner: qing-2114
+  repo: Pi-Desktop
+  releaseType: release
 nsis:
   oneClick: false
   perMachine: false

@@ -1,8 +1,11 @@
 import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import {
+  AlertCircle,
   Archive,
   CheckCircle2,
   Cpu,
+  Download,
+  ExternalLink,
   FileText,
   Info,
   Loader2,
@@ -10,12 +13,15 @@ import {
   Moon,
   Puzzle,
   RefreshCw,
+  RotateCcw,
   Sliders,
   Sun,
   Trash2,
   X
 } from 'lucide-react'
+import type { AppUpdateState } from '@shared/protocol'
 import type { AppTheme, ThinkingLevel } from '@/types/models'
+import { getDesktopAPI } from '@/services/desktop-client'
 import {
   resolveDefaultModel,
   useAppStore,
@@ -112,11 +118,10 @@ export function SettingsModal() {
     }
   }
   const [confirmDeletePluginId, setConfirmDeletePluginId] = useState<string | null>(null)
-  const [updateState, setUpdateState] = useState<
-    | { status: 'idle' }
-    | { status: 'checking' }
-    | { status: 'latest'; checkedAt: string }
-  >({ status: 'idle' })
+  const [updateState, setUpdateState] = useState<AppUpdateState>({
+    status: 'idle',
+    currentVersion: runtimeInfo.appVersion
+  })
 
   const enabledPluginSettingsTabs = useMemo(() => {
     const deletedSet = new Set(settings.deletedPlugins ?? [])
@@ -158,18 +163,70 @@ export function SettingsModal() {
     }
   }, [settingsTab, activePluginForTab, setSettingsOpen])
 
-  const handleCheckUpdate = () => {
-    if (updateState.status === 'checking') return
-    setUpdateState({ status: 'checking' })
-    window.setTimeout(() => {
-      const checkedAt = new Date().toLocaleTimeString('zh-CN', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit'
+  useEffect(() => {
+    const api = getDesktopAPI()
+    if (!api) return
+    let active = true
+    void api.app
+      .getUpdateState()
+      .then((st) => {
+        if (active && st) setUpdateState(st)
       })
-      setUpdateState({ status: 'latest', checkedAt })
-      pushToast(`当前已是最新版本（v${runtimeInfo.appVersion}）`, 'success')
-    }, 550)
+      .catch(() => {})
+    const unsub = api.app.subscribeUpdate((st) => {
+      if (active) setUpdateState(st)
+    })
+    return () => {
+      active = false
+      unsub()
+    }
+  }, [])
+
+  const handleCheckUpdate = async () => {
+    if (updateState.status === 'checking' || updateState.status === 'downloading') return
+    const api = getDesktopAPI()
+    if (!api) {
+      pushToast('当前为浏览器预览模式，不支持自动更新', 'info')
+      return
+    }
+    setUpdateState((prev) => ({
+      ...prev,
+      status: 'checking',
+      message: '正在连接 GitHub Releases 检查更新…'
+    }))
+    try {
+      const next = await api.app.checkForUpdates()
+      setUpdateState(next)
+      if (next.status === 'not-available') {
+        pushToast(`当前已是最新版本（v${next.currentVersion}）`, 'success')
+      } else if (next.status === 'available' && next.latestVersion) {
+        pushToast(`发现新版本 v${next.latestVersion}，点击即可下载安装`, 'info')
+      } else if (next.status === 'error') {
+        pushToast(next.message || '检查更新失败', 'error')
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '检查更新失败'
+      setUpdateState((prev) => ({ ...prev, status: 'error', message: msg }))
+      pushToast(msg, 'error')
+    }
+  }
+
+  const handleDownloadUpdate = async () => {
+    const api = getDesktopAPI()
+    if (!api) return
+    try {
+      await api.app.downloadUpdate()
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '下载更新失败'
+      setUpdateState((prev) => ({ ...prev, status: 'error', message: msg }))
+      pushToast(msg, 'error')
+    }
+  }
+
+  const handleInstallUpdate = async () => {
+    const api = getDesktopAPI()
+    if (!api) return
+    await api.app.quitAndInstallUpdate()
   }
 
   useEffect(() => {
@@ -534,11 +591,15 @@ export function SettingsModal() {
 
                     <button
                       type="button"
-                      disabled={updateState.status === 'checking'}
-                      onClick={handleCheckUpdate}
+                      disabled={
+                        updateState.status === 'checking' ||
+                        updateState.status === 'downloading'
+                      }
+                      onClick={() => void handleCheckUpdate()}
                       className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-medium text-[var(--accent-foreground)] transition-opacity hover:opacity-90 disabled:opacity-60"
                     >
-                      {updateState.status === 'checking' ? (
+                      {updateState.status === 'checking' ||
+                      updateState.status === 'downloading' ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />
                       ) : (
                         <RefreshCw className="h-3.5 w-3.5" />
@@ -546,22 +607,139 @@ export function SettingsModal() {
                       <span>
                         {updateState.status === 'checking'
                           ? '正在检查...'
-                          : '检查更新'}
+                          : updateState.status === 'downloading'
+                            ? '正在下载...'
+                            : '检查更新'}
                       </span>
                     </button>
                   </div>
 
-                  {updateState.status === 'latest' && (
+                  {updateState.status === 'not-available' && (
                     <div className="mt-4 flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs animate-fade-in-up">
-                      <div className="flex items-center gap-2 text-[var(--text-primary)]">
-                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-                        <span>当前已是最新版本（v{runtimeInfo.appVersion}）</span>
+                      <div className="flex items-center gap-2 text-[var(--status-success)]">
+                        <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {updateState.message ||
+                            `当前已是最新版本（v${runtimeInfo.appVersion}）`}
+                        </span>
                       </div>
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        {updateState.checkedAt}
-                      </span>
+                      {updateState.checkedAt && (
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {updateState.checkedAt}
+                        </span>
+                      )}
                     </div>
                   )}
+
+                  {updateState.status === 'available' && (
+                    <div className="mt-4 space-y-2.5 rounded-lg border border-[var(--accent-border)] bg-[var(--accent-soft)]/50 p-3 text-xs animate-fade-in-up">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="font-semibold text-[var(--text-primary)]">
+                          发现新版本 v{updateState.latestVersion}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => void handleDownloadUpdate()}
+                          className="inline-flex h-7 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-[11.5px] font-medium text-[var(--accent-foreground)] hover:opacity-90"
+                        >
+                          <Download className="h-3.5 w-3.5" />
+                          <span>立即下载更新</span>
+                        </button>
+                      </div>
+                      {updateState.releaseNotes && (
+                        <p className="whitespace-pre-wrap text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                          {updateState.releaseNotes}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {updateState.status === 'downloading' && (
+                    <div className="mt-4 space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs animate-fade-in-up">
+                      <div className="flex items-center justify-between text-[11.5px]">
+                        <span className="text-[var(--text-primary)]">
+                          正在下载 v{updateState.latestVersion ?? '新版本'}…
+                        </span>
+                        <span className="font-mono text-[var(--accent)]">
+                          {Math.round(updateState.progress?.percent ?? 0)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--accent)] transition-all duration-200"
+                          style={{
+                            width: `${Math.max(2, Math.min(100, updateState.progress?.percent ?? 0))}%`
+                          }}
+                        />
+                      </div>
+                      {updateState.progress && updateState.progress.total > 0 && (
+                        <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--text-muted)]">
+                          <span>
+                            {(updateState.progress.transferred / 1024 / 1024).toFixed(1)} MB /{' '}
+                            {(updateState.progress.total / 1024 / 1024).toFixed(1)} MB
+                          </span>
+                          {updateState.progress.bytesPerSecond > 0 && (
+                            <span>
+                              {(updateState.progress.bytesPerSecond / 1024 / 1024).toFixed(2)} MB/s
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {updateState.status === 'downloaded' && (
+                    <div className="mt-4 flex items-center justify-between gap-3 rounded-lg border border-[var(--status-success)]/35 bg-[var(--status-success)]/10 p-3 text-xs animate-fade-in-up">
+                      <div className="flex items-center gap-2 text-[var(--status-success)]">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        <span className="font-medium">
+                          v{updateState.latestVersion} 已下载完成，重启即可自动覆盖更新
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleInstallUpdate()}
+                        className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3 text-[11.5px] font-medium text-[var(--accent-foreground)] hover:opacity-90"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>重启并安装</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {(updateState.status === 'error' ||
+                    updateState.status === 'unsupported') && (
+                    <div
+                      className={`mt-4 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs animate-fade-in-up ${
+                        updateState.status === 'error'
+                          ? 'border-[var(--status-danger)]/35 bg-[var(--status-danger-soft)] text-[var(--status-danger)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      <span className="break-words">{updateState.message}</span>
+                    </div>
+                  )}
+
+                  <div className="mt-3 flex items-center justify-between border-t border-[var(--border-subtle)] pt-3 text-[11px] text-[var(--text-muted)]">
+                    <span>更新通道：GitHub Releases (qing-2114/Pi-Desktop)</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const url = 'https://github.com/qing-2114/Pi-Desktop/releases'
+                        const api = getDesktopAPI()
+                        if (api) {
+                          void api.workspace.openExternal(url)
+                        } else {
+                          window.open(url, '_blank', 'noopener,noreferrer')
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline"
+                    >
+                      <span>查看发布页</span>
+                      <ExternalLink className="h-3 w-3" />
+                    </button>
+                  </div>
                 </section>
 
                 {/* Runtime & Environment Info */}

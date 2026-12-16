@@ -10,8 +10,10 @@ import type {
 import { demoChecklistPlugin } from './_demo-checklist'
 import { piBotPlugin } from './pi-bot'
 import { piImPlugin } from './pi-im'
+import { piImageGenPlugin } from './pi-image-gen'
 import { piMemoryPlugin } from './pi-memory'
 import { piSubagentPlugin } from './pi-subagent'
+import { piWebSearchPlugin } from './pi-web-search'
 
 const gitDiffLensPlugin: RendererPlugin = {
   manifest: {
@@ -57,6 +59,8 @@ export const ALL_PLUGINS: RendererPlugin[] = [
   piMemoryPlugin,
   piSubagentPlugin,
   piImPlugin,
+  piImageGenPlugin,
+  piWebSearchPlugin,
   demoChecklistPlugin,
   gitDiffLensPlugin,
   promptSnippetsPlugin

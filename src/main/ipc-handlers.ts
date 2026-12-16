@@ -25,6 +25,7 @@ import {
   getGitStatus
 } from './git-service'
 import { terminalService } from './terminal-service'
+import { updaterService } from './updater-service'
 import {
   listDirectoryEntries,
   listWorkspaceTree,
@@ -93,6 +94,14 @@ export function registerIpcHandlers(
       app.quit()
     })
   })
+
+  ipcMain.handle('pi-desktop:update:getState', () => updaterService.getState())
+
+  ipcMain.handle('pi-desktop:update:check', () => updaterService.checkForUpdates())
+
+  ipcMain.handle('pi-desktop:update:download', () => updaterService.downloadUpdate())
+
+  ipcMain.handle('pi-desktop:update:install', () => updaterService.quitAndInstall())
 
   // ============================================================================
   // workspace.*

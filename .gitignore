@@ -11,6 +11,7 @@ models/models-store.json
 models/models.json
 models/meta.json
 sessions/
+research/
 /plugins/*
 !/plugins/.gitkeep
 

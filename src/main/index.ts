@@ -1,17 +1,29 @@
 import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { app, BrowserWindow, nativeImage, nativeTheme, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  shell,
+  Tray
+} from 'electron'
 import type { AppSettings, AppTheme } from '../shared/models'
 import { registerIpcHandlers } from './ipc-handlers'
 import { terminalService } from './terminal-service'
+import { updaterService } from './updater-service'
 import { WorkerHost } from './worker-host'
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const workerHost = new WorkerHost()
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
 let isQuitting = false
+let cleanupDone = false
+let cleanupPromise: Promise<void> | null = null
 let currentTheme: AppTheme = 'dark'
 
 function getTitleBarColors(theme: AppTheme): {
@@ -52,7 +64,7 @@ nativeTheme.on('updated', () => {
   }
 })
 
-function resolveWindowIcon() {
+function resolveIconPath(): string | undefined {
   const candidates = app.isPackaged
     ? [
         join(process.resourcesPath, 'icon.ico'),
@@ -60,15 +72,122 @@ function resolveWindowIcon() {
       ]
     : [
         join(process.cwd(), 'build', 'icon.ico'),
-        join(process.cwd(), 'build', 'icon.png')
+        join(process.cwd(), 'build', 'icon.png'),
+        join(currentDir, '../../build/icon.ico'),
+        join(currentDir, '../../build/icon.png')
       ]
   for (const p of candidates) {
     if (existsSync(p)) {
-      const img = nativeImage.createFromPath(p)
-      if (!img.isEmpty()) return img
+      return p
     }
   }
   return undefined
+}
+
+function resolveWindowIcon() {
+  const iconPath = resolveIconPath()
+  if (!iconPath) return undefined
+  const img = nativeImage.createFromPath(iconPath)
+  return img.isEmpty() ? undefined : img
+}
+
+function resolveTrayIcon(): string | Electron.NativeImage {
+  const iconPath = resolveIconPath()
+  if (!iconPath) return nativeImage.createEmpty()
+  if (process.platform === 'win32' && iconPath.toLowerCase().endsWith('.ico')) {
+    return iconPath
+  }
+  const img = nativeImage.createFromPath(iconPath)
+  if (img.isEmpty()) return nativeImage.createEmpty()
+  return process.platform === 'darwin'
+    ? img.resize({ width: 18, height: 18 })
+    : img
+}
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createWindow(currentTheme)
+    updateTrayMenu()
+    return
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore()
+  }
+  if (!mainWindow.isVisible()) {
+    mainWindow.show()
+  }
+  mainWindow.focus()
+  updateTrayMenu()
+}
+
+function hideMainWindow(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.hide()
+  }
+}
+
+function runQuitCleanup(): Promise<void> {
+  isQuitting = true
+  if (cleanupDone) return Promise.resolve()
+  if (!cleanupPromise) {
+    cleanupPromise = Promise.allSettled([
+      terminalService.disposeAll(),
+      workerHost.shutdown()
+    ]).then(() => {
+      cleanupDone = true
+      if (tray) {
+        tray.destroy()
+        tray = null
+      }
+    })
+  }
+  return cleanupPromise
+}
+
+function quitApp(): void {
+  isQuitting = true
+  app.quit()
+}
+
+function updateTrayMenu(): void {
+  if (!tray) return
+  const isVisible = Boolean(
+    mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()
+  )
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: '显示主窗口',
+      click: () => showMainWindow()
+    },
+    {
+      label: '隐藏到托盘',
+      enabled: isVisible,
+      click: () => hideMainWindow()
+    },
+    { type: 'separator' },
+    {
+      label: '退出 Pi Desktop',
+      click: () => quitApp()
+    }
+  ])
+  tray.setContextMenu(contextMenu)
+}
+
+function createTray(): Tray {
+  if (tray) return tray
+  tray = new Tray(resolveTrayIcon())
+  tray.setToolTip('Pi Desktop')
+  updateTrayMenu()
+
+  tray.on('click', () => {
+    showMainWindow()
+  })
+
+  tray.on('double-click', () => {
+    showMainWindow()
+  })
+
+  return tray
 }
 
 function createWindow(initialTheme: AppTheme): BrowserWindow {
@@ -105,6 +224,21 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
     win.show()
   })
 
+  win.on('show', () => {
+    updateTrayMenu()
+  })
+
+  win.on('hide', () => {
+    updateTrayMenu()
+  })
+
+  win.on('close', (event) => {
+    if (!isQuitting) {
+      event.preventDefault()
+      win.hide()
+    }
+  })
+
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith('http://') || url.startsWith('https://')) {
       void shell.openExternal(url)
@@ -133,6 +267,7 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
     if (mainWindow === win) {
       mainWindow = null
     }
+    updateTrayMenu()
   })
 
   return win
@@ -142,45 +277,60 @@ if (process.platform === 'win32') {
   app.setAppUserModelId('com.piapp.desktop')
 }
 
-app.whenReady().then(async () => {
-  registerIpcHandlers(workerHost, {
-    onThemeChange: (theme) => syncWindowTheme(theme)
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    showMainWindow()
   })
 
-  let initialTheme: AppTheme = 'dark'
-  try {
-    await workerHost.start()
-    const saved = await workerHost.call<AppSettings>('app.getSettings')
-    if (saved?.theme) {
-      initialTheme = saved.theme
+  app.whenReady().then(async () => {
+    registerIpcHandlers(workerHost, {
+      onThemeChange: (theme) => syncWindowTheme(theme)
+    })
+
+    updaterService.init({
+      onBeforeInstall: async () => {
+        await runQuitCleanup()
+      }
+    })
+
+    createTray()
+
+    let initialTheme: AppTheme = 'dark'
+    try {
+      await workerHost.start()
+      const saved = await workerHost.call<AppSettings>('app.getSettings')
+      if (saved?.theme) {
+        initialTheme = saved.theme
+      }
+    } catch (err) {
+      console.error('[pi-main] Failed to start worker on boot:', err)
     }
-  } catch (err) {
-    console.error('[pi-main] Failed to start worker on boot:', err)
-  }
 
-  mainWindow = createWindow(initialTheme)
+    mainWindow = createWindow(initialTheme)
+    updateTrayMenu()
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      mainWindow = createWindow(currentTheme)
+    app.on('activate', () => {
+      showMainWindow()
+    })
+  })
+
+  app.on('before-quit', (event) => {
+    isQuitting = true
+    if (cleanupDone) return
+    event.preventDefault()
+    void runQuitCleanup().then(() => {
+      app.quit()
+    })
+  })
+
+  app.on('window-all-closed', () => {
+    // Keep running in system tray until explicitly quit.
+    if (isQuitting) {
+      app.quit()
     }
   })
-})
-
-app.on('before-quit', (event) => {
-  if (isQuitting) return
-  event.preventDefault()
-  isQuitting = true
-  void Promise.allSettled([
-    terminalService.disposeAll(),
-    workerHost.shutdown()
-  ]).finally(() => {
-    app.quit()
-  })
-})
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit()
-  }
-})
+}

@@ -359,6 +359,34 @@ export type TerminalEvent =
   | { type: 'terminal.data'; terminalId: string; data: string }
   | { type: 'terminal.exit'; terminalId: string; code: number | null }
 
+export type AppUpdateStatus =
+  | 'idle'
+  | 'unsupported'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface AppUpdateProgress {
+  percent: number
+  transferred: number
+  total: number
+  bytesPerSecond: number
+}
+
+export interface AppUpdateState {
+  status: AppUpdateStatus
+  currentVersion: string
+  latestVersion?: string
+  releaseDate?: string
+  releaseNotes?: string
+  progress?: AppUpdateProgress
+  checkedAt?: string
+  message?: string
+}
+
 // ============================================================================
 // 3. Preload 暴露给 Renderer 的总契约（window.piDesktop）
 // ============================================================================
@@ -372,6 +400,11 @@ export interface PiDesktopAPI {
     getChangelog(): Promise<ChangelogResult>
     notifyDesktop(payload: DesktopNotificationPayload): Promise<void>
     quit(): Promise<void>
+    getUpdateState(): Promise<AppUpdateState>
+    checkForUpdates(): Promise<AppUpdateState>
+    downloadUpdate(): Promise<void>
+    quitAndInstallUpdate(): Promise<void>
+    subscribeUpdate(listener: (state: AppUpdateState) => void): () => void
   }
 
   workspace: {

@@ -1,5 +1,10 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { AppEvent, PiDesktopAPI, TerminalEvent } from '../shared/protocol'
+import type {
+  AppEvent,
+  AppUpdateState,
+  PiDesktopAPI,
+  TerminalEvent
+} from '../shared/protocol'
 
 const api: PiDesktopAPI = {
   app: {
@@ -11,7 +16,23 @@ const api: PiDesktopAPI = {
     getChangelog: () => ipcRenderer.invoke('pi-desktop:app:getChangelog'),
     notifyDesktop: (payload) =>
       ipcRenderer.invoke('pi-desktop:app:notifyDesktop', payload),
-    quit: () => ipcRenderer.invoke('pi-desktop:app:quit')
+    quit: () => ipcRenderer.invoke('pi-desktop:app:quit'),
+    getUpdateState: () => ipcRenderer.invoke('pi-desktop:update:getState'),
+    checkForUpdates: () => ipcRenderer.invoke('pi-desktop:update:check'),
+    downloadUpdate: () => ipcRenderer.invoke('pi-desktop:update:download'),
+    quitAndInstallUpdate: () => ipcRenderer.invoke('pi-desktop:update:install'),
+    subscribeUpdate: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        state: AppUpdateState
+      ) => {
+        listener(state)
+      }
+      ipcRenderer.on('pi-desktop:update:state', handler)
+      return () => {
+        ipcRenderer.removeListener('pi-desktop:update:state', handler)
+      }
+    }
   },
 
   workspace: {

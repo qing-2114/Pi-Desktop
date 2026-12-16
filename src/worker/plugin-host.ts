@@ -12,8 +12,10 @@ import type {
 import type { AppEvent, GlobalEventPayload } from '../shared/protocol'
 import { createPiBotWorkerPlugin } from './plugins/pi-bot'
 import { createPiImWorkerPlugin } from './plugins/pi-im'
+import { createPiImageGenWorkerPlugin } from './plugins/pi-image-gen'
 import { createPiMemoryWorkerPlugin } from './plugins/pi-memory'
 import { createPiSubagentWorkerPlugin } from './plugins/pi-subagent'
+import { createPiWebSearchWorkerPlugin } from './plugins/pi-web-search'
 import type { WorkerStateStore } from './state-store'
 
 interface ChecklistItem {
@@ -218,6 +220,20 @@ export class WorkerPluginHost {
     this.contexts.set(
       piMemoryPlugin.manifest.id,
       this.buildContext(piMemoryPlugin.manifest.id)
+    )
+
+    const piImageGenPlugin = createPiImageGenWorkerPlugin()
+    this.plugins.set(piImageGenPlugin.manifest.id, piImageGenPlugin)
+    this.contexts.set(
+      piImageGenPlugin.manifest.id,
+      this.buildContext(piImageGenPlugin.manifest.id)
+    )
+
+    const piWebSearchPlugin = createPiWebSearchWorkerPlugin()
+    this.plugins.set(piWebSearchPlugin.manifest.id, piWebSearchPlugin)
+    this.contexts.set(
+      piWebSearchPlugin.manifest.id,
+      this.buildContext(piWebSearchPlugin.manifest.id)
     )
 
     const checklistCtx = this.buildContext('demo-checklist')

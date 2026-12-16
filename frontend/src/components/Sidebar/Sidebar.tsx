@@ -1,15 +1,21 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
+  AlertTriangle,
+  Archive,
+  Copy,
   Folder,
   FolderOpen,
   FolderPlus,
   Moon,
+  Pencil,
   Plus,
   Settings,
   Sun,
-  Trash2
+  Trash2,
+  X
 } from 'lucide-react'
-import type { SessionDetail } from '@/types/models'
+import type { SessionDetail, Workspace } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
 import { formatCompactTime, resolveTheme } from '@/utils/format'
 
@@ -41,16 +47,218 @@ export function Sidebar() {
     selectSession,
     createSession,
     deleteSession,
+    archiveSession,
+    renameSession,
     removeWorkspace,
+    reorderWorkspaces,
     setAddWorkspaceOpen,
     setTheme,
-    setSettingsOpen
+    setSettingsOpen,
+    pushToast
   } = useAppStore()
 
   const [width, setWidth] = useState<number>(loadSidebarWidth)
   const [isResizing, setIsResizing] = useState(false)
+  const [pendingDeleteWs, setPendingDeleteWs] = useState<Workspace | null>(null)
+  const [deletingWs, setDeletingWs] = useState(false)
+  const [sessionMenu, setSessionMenu] = useState<{
+    sessionId: string
+    x: number
+    y: number
+  } | null>(null)
+  const [sessionMenuPos, setSessionMenuPos] = useState<{
+    left: number
+    top: number
+  }>({ left: 0, top: 0 })
+  const sessionMenuRef = useRef<HTMLDivElement>(null)
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
+  const renameInputRef = useRef<HTMLInputElement>(null)
+  const [dragState, setDragState] = useState<{
+    workspaceId: string
+    workspaceName: string
+    clientX: number
+    clientY: number
+    dropIndex: number
+  } | null>(null)
   const startXRef = useRef(0)
   const startWidthRef = useRef(DEFAULT_WIDTH)
+  const wsItemRefs = useRef<Record<string, HTMLDivElement | null>>({})
+  const suppressNextClickRef = useRef(false)
+  const workspacesRef = useRef(workspaces)
+  workspacesRef.current = workspaces
+
+  const computeDropIndex = (clientY: number): number => {
+    const list = workspacesRef.current
+    for (let i = 0; i < list.length; i++) {
+      const el = wsItemRefs.current[list[i].id]
+      if (!el) continue
+      const rect = el.getBoundingClientRect()
+      if (clientY < rect.top + rect.height / 2) {
+        return i
+      }
+    }
+    return list.length
+  }
+
+  const handleWorkspaceMouseDown = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    ws: Workspace,
+    currentIdx: number
+  ) => {
+    if (e.button !== 0 || workspacesRef.current.length <= 1) return
+
+    const originX = e.clientX
+    const originY = e.clientY
+    let lastX = originX
+    let lastY = originY
+    let dragging = false
+    let activeDropIndex = currentIdx
+
+    const activateDrag = () => {
+      if (dragging) return
+      dragging = true
+      suppressNextClickRef.current = true
+      activeDropIndex = computeDropIndex(lastY)
+      document.body.style.cursor = 'grabbing'
+      document.body.style.userSelect = 'none'
+      setDragState({
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        clientX: lastX,
+        clientY: lastY,
+        dropIndex: activeDropIndex
+      })
+    }
+
+    const holdTimer = window.setTimeout(activateDrag, 180)
+
+    const cleanup = () => {
+      window.clearTimeout(holdTimer)
+      window.removeEventListener('mousemove', onMouseMove)
+      window.removeEventListener('mouseup', onMouseUp)
+      window.removeEventListener('keydown', onKeyDown)
+      document.body.style.cursor = ''
+      document.body.style.userSelect = ''
+    }
+
+    const onMouseMove = (ev: MouseEvent) => {
+      lastX = ev.clientX
+      lastY = ev.clientY
+      if (!dragging) {
+        if (Math.abs(lastY - originY) > 6 || Math.abs(lastX - originX) > 6) {
+          window.clearTimeout(holdTimer)
+          activateDrag()
+        }
+        return
+      }
+      activeDropIndex = computeDropIndex(lastY)
+      setDragState({
+        workspaceId: ws.id,
+        workspaceName: ws.name,
+        clientX: lastX,
+        clientY: lastY,
+        dropIndex: activeDropIndex
+      })
+    }
+
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && dragging) {
+        cleanup()
+        setDragState(null)
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false
+        }, 0)
+      }
+    }
+
+    const onMouseUp = () => {
+      const wasDragging = dragging
+      const finalDropIndex = activeDropIndex
+      cleanup()
+      setDragState(null)
+
+      if (wasDragging) {
+        const ids = workspacesRef.current.map((w) => w.id)
+        const fromIdx = ids.indexOf(ws.id)
+        if (
+          fromIdx >= 0 &&
+          finalDropIndex !== fromIdx &&
+          finalDropIndex !== fromIdx + 1
+        ) {
+          const next = [...ids]
+          const [moved] = next.splice(fromIdx, 1)
+          const insertAt =
+            finalDropIndex > fromIdx ? finalDropIndex - 1 : finalDropIndex
+          next.splice(insertAt, 0, moved)
+          void reorderWorkspaces(next)
+        }
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false
+        }, 0)
+      }
+    }
+
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('keydown', onKeyDown)
+  }
+
+  useEffect(() => {
+    if (!pendingDeleteWs) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingWs) {
+        setPendingDeleteWs(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [pendingDeleteWs, deletingWs])
+
+  useLayoutEffect(() => {
+    if (!sessionMenu || !sessionMenuRef.current) return
+    const rect = sessionMenuRef.current.getBoundingClientRect()
+    const margin = 8
+    const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin)
+    const maxTop = Math.max(margin, window.innerHeight - rect.height - margin)
+    setSessionMenuPos({
+      left: Math.min(Math.max(margin, sessionMenu.x), maxLeft),
+      top: Math.min(Math.max(margin, sessionMenu.y), maxTop)
+    })
+  }, [sessionMenu])
+
+  useEffect(() => {
+    if (!sessionMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      if (sessionMenuRef.current?.contains(e.target as Node)) return
+      setSessionMenu(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSessionMenu(null)
+    }
+    const onDismiss = () => setSessionMenu(null)
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', onDismiss)
+    window.addEventListener('blur', onDismiss)
+    window.addEventListener('scroll', onDismiss, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', onDismiss)
+      window.removeEventListener('blur', onDismiss)
+      window.removeEventListener('scroll', onDismiss, true)
+    }
+  }, [sessionMenu])
+
+  useEffect(() => {
+    if (!renamingSessionId) return
+    const id = window.requestAnimationFrame(() => {
+      renameInputRef.current?.focus()
+      renameInputRef.current?.select()
+    })
+    return () => window.cancelAnimationFrame(id)
+  }, [renamingSessionId])
 
   // Expand only the active project by default
   const [expandedWs, setExpandedWs] = useState<Record<string, boolean>>(() => {
@@ -114,6 +322,7 @@ export function Sidebar() {
       map[ws.id] = []
     }
     for (const sess of Object.values(sessions)) {
+      if (sess.archived) continue
       if (!sess.workspaceId || !map[sess.workspaceId]) {
         standalone.push(sess)
       } else {
@@ -141,8 +350,17 @@ export function Sidebar() {
     setIsResizing(true)
   }
 
+  const commitRename = (sessionId: string) => {
+    const clean = renameDraft.trim()
+    setRenamingSessionId(null)
+    if (clean) {
+      renameSession(sessionId, clean)
+    }
+  }
+
   const renderSessionRow = (sess: SessionDetail, indented: boolean) => {
     const active = sess.id === activeSessionId
+    const isRenaming = renamingSessionId === sess.id
     const isBusy =
       sess.status === 'streaming' ||
       sess.status === 'waiting_ui' ||
@@ -151,6 +369,16 @@ export function Sidebar() {
     return (
       <div
         key={sess.id}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setSessionMenu({
+            sessionId: sess.id,
+            x: e.clientX,
+            y: e.clientY
+          })
+          setSessionMenuPos({ left: e.clientX, top: e.clientY })
+        }}
         className={`group relative flex items-center justify-between gap-2 rounded-lg py-1.5 transition-colors ${
           indented ? 'pl-3 pr-2' : 'px-2.5'
         } ${
@@ -159,40 +387,65 @@ export function Sidebar() {
             : 'border border-transparent text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]/70 hover:text-[var(--text-primary)]'
         }`}
       >
-        <button
-          type="button"
-          onClick={() => selectSession(sess.id)}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left"
-        >
-          {isBusy && (
-            <span
-              className={`h-1.5 w-1.5 shrink-0 rounded-full animate-pulse-dot ${
-                sess.status === 'waiting_ui'
-                  ? 'bg-[var(--status-warning)]'
-                  : 'bg-[var(--accent)]'
-              }`}
-            />
-          )}
-          <span className="truncate text-[13px] leading-snug">{sess.title}</span>
-        </button>
-
-        <div className="relative flex shrink-0 items-center">
-          <span className="text-[11px] tabular-nums text-[var(--text-muted)] transition-opacity group-hover:opacity-0">
-            {formatCompactTime(sess.updatedAt)}
-          </span>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation()
-              deleteSession(sess.id)
+        {isRenaming ? (
+          <input
+            ref={renameInputRef}
+            type="text"
+            value={renameDraft}
+            onChange={(e) => setRenameDraft(e.target.value)}
+            onBlur={() => commitRename(sess.id)}
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing) return
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                commitRename(sess.id)
+              } else if (e.key === 'Escape') {
+                e.preventDefault()
+                setRenamingSessionId(null)
+              }
             }}
-            title="删除会话"
-            aria-label="删除会话"
-            className="absolute right-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-all hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)] group-hover:opacity-100"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
-        </div>
+            onClick={(e) => e.stopPropagation()}
+            aria-label="重命名会话"
+            className="min-w-0 flex-1 rounded border border-[var(--accent)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[13px] font-normal text-[var(--text-primary)] focus:outline-none"
+          />
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={() => selectSession(sess.id)}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left"
+            >
+              {isBusy && (
+                <span
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full animate-pulse-dot ${
+                    sess.status === 'waiting_ui'
+                      ? 'bg-[var(--status-warning)]'
+                      : 'bg-[var(--accent)]'
+                  }`}
+                />
+              )}
+              <span className="truncate text-[13px] leading-snug">{sess.title}</span>
+            </button>
+
+            <div className="relative flex shrink-0 items-center">
+              <span className="text-[11px] tabular-nums text-[var(--text-muted)] transition-opacity group-hover:opacity-0">
+                {formatCompactTime(sess.updatedAt)}
+              </span>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  void archiveSession(sess.id)
+                }}
+                title="归档会话"
+                aria-label="归档会话"
+                className="absolute right-0 rounded p-0.5 text-[var(--text-muted)] opacity-0 transition-all hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] group-hover:opacity-100"
+              >
+                <Archive className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </>
+        )}
       </div>
     )
   }
@@ -234,23 +487,63 @@ export function Sidebar() {
           </div>
 
           <div className="mt-0.5 space-y-0.5">
-            {workspaces.map((ws) => {
+            {workspaces.map((ws, idx) => {
               const isExpanded = Boolean(expandedWs[ws.id])
               const wsSessions = sessionsByWorkspace[ws.id] ?? []
+              const draggedIdx = dragState
+                ? workspaces.findIndex((w) => w.id === dragState.workspaceId)
+                : -1
+              const isDraggingThis = dragState?.workspaceId === ws.id
+              const showDropLineBefore =
+                dragState !== null &&
+                dragState.dropIndex === idx &&
+                dragState.dropIndex !== draggedIdx &&
+                dragState.dropIndex !== draggedIdx + 1
+              const showDropLineAfterLast =
+                dragState !== null &&
+                idx === workspaces.length - 1 &&
+                dragState.dropIndex === workspaces.length &&
+                dragState.dropIndex !== draggedIdx + 1
 
               return (
-                <div key={ws.id}>
+                <div
+                  key={ws.id}
+                  ref={(el) => {
+                    wsItemRefs.current[ws.id] = el
+                  }}
+                  className={`relative transition-opacity ${
+                    isDraggingThis ? 'opacity-40' : ''
+                  }`}
+                >
+                  {showDropLineBefore && (
+                    <div className="pointer-events-none relative my-0.5 flex items-center">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      <span className="h-0.5 flex-1 rounded-full bg-[var(--accent)]" />
+                    </div>
+                  )}
                   <div className="group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-surface)]/70">
                     <button
                       type="button"
-                      onClick={() =>
+                      onMouseDown={(e) => handleWorkspaceMouseDown(e, ws, idx)}
+                      onClick={() => {
+                        if (suppressNextClickRef.current) return
                         setExpandedWs((prev) => ({
                           ...prev,
                           [ws.id]: !prev[ws.id]
                         }))
+                      }}
+                      title={
+                        workspaces.length > 1
+                          ? `${ws.path}\n长按左键可拖动调整顺序`
+                          : ws.path
                       }
-                      title={ws.path}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      className={`flex min-w-0 flex-1 items-center gap-2 text-left ${
+                        dragState
+                          ? 'cursor-grabbing'
+                          : workspaces.length > 1
+                            ? 'cursor-pointer active:cursor-grabbing'
+                            : 'cursor-pointer'
+                      }`}
                     >
                       {isExpanded ? (
                         <FolderOpen className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
@@ -284,7 +577,10 @@ export function Sidebar() {
                       {workspaces.length > 1 && (
                         <button
                           type="button"
-                          onClick={() => removeWorkspace(ws.id)}
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            setPendingDeleteWs(ws)
+                          }}
                           title={`移除项目 ${ws.name}`}
                           aria-label={`移除项目 ${ws.name}`}
                           className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)]"
@@ -308,6 +604,13 @@ export function Sidebar() {
                       ) : (
                         wsSessions.map((sess) => renderSessionRow(sess, true))
                       )}
+                    </div>
+                  )}
+
+                  {showDropLineAfterLast && (
+                    <div className="pointer-events-none relative my-0.5 flex items-center">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                      <span className="h-0.5 flex-1 rounded-full bg-[var(--accent)]" />
                     </div>
                   )}
                 </div>
@@ -345,23 +648,32 @@ export function Sidebar() {
         </div>
       </div>
 
-      {/* Footer Controls: Settings + Light/Dark Toggle */}
-      <div className="flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-3 py-2">
+      {/* Footer Controls: Settings (full remaining hit area) + Light/Dark Toggle */}
+      <div
+        onClick={() => setSettingsOpen(true, 'general')}
+        className="flex cursor-pointer items-center gap-1 border-t border-[var(--border-subtle)] p-1.5"
+      >
         <button
           type="button"
-          onClick={() => setSettingsOpen(true, 'general')}
-          className="inline-flex items-center gap-2 rounded-lg px-2 py-1.5 text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          onClick={(e) => {
+            e.stopPropagation()
+            setSettingsOpen(true, 'general')
+          }}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
         >
-          <Settings className="h-4 w-4" />
-          <span>设置</span>
+          <Settings className="h-4 w-4 shrink-0" />
+          <span className="truncate">设置</span>
         </button>
 
         <button
           type="button"
-          onClick={toggleTheme}
+          onClick={(e) => {
+            e.stopPropagation()
+            toggleTheme()
+          }}
           title={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
           aria-label={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
         >
           {resolvedTheme === 'light' ? (
             <Sun className="h-4 w-4" />
@@ -385,6 +697,198 @@ export function Sidebar() {
             : 'bg-transparent hover:bg-[var(--border-strong)]/60'
         }`}
       />
+
+      {/* Session Right-Click Context Menu */}
+      {sessionMenu &&
+        sessions[sessionMenu.sessionId] &&
+        createPortal(
+          <div
+            ref={sessionMenuRef}
+            role="menu"
+            aria-label="会话操作菜单"
+            onContextMenu={(e) => e.preventDefault()}
+            style={{
+              left: `${sessionMenuPos.left}px`,
+              top: `${sessionMenuPos.top}px`,
+              boxShadow: 'var(--shadow-lg)'
+            }}
+            className="fixed z-[100] min-w-[168px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 text-[13px] text-[var(--text-primary)] select-none animate-stream-fade"
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = sessions[sessionMenu.sessionId]
+                setSessionMenu(null)
+                if (!target) return
+                setRenameDraft(target.title)
+                setRenamingSessionId(target.id)
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+            >
+              <Pencil className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span>重命名会话</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={async () => {
+                const sid = sessionMenu.sessionId
+                setSessionMenu(null)
+                try {
+                  await navigator.clipboard.writeText(sid)
+                  pushToast(`已复制会话 ID：${sid}`, 'success')
+                } catch {
+                  pushToast('复制会话 ID 失败', 'error')
+                }
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+            >
+              <Copy className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span>复制会话ID</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const sid = sessionMenu.sessionId
+                setSessionMenu(null)
+                void deleteSession(sid)
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-danger)] transition-colors hover:bg-[var(--status-danger-soft)]"
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+              <span>删除会话</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const sid = sessionMenu.sessionId
+                setSessionMenu(null)
+                void archiveSession(sid)
+              }}
+              className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+            >
+              <Archive className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span>归档会话</span>
+            </button>
+          </div>,
+          document.body
+        )}
+
+      {/* Floating Drag Ghost Pill */}
+      {dragState &&
+        createPortal(
+          <div
+            style={{
+              left: `${dragState.clientX + 12}px`,
+              top: `${dragState.clientY - 16}px`,
+              boxShadow: 'var(--shadow-lg)'
+            }}
+            className="pointer-events-none fixed z-[110] inline-flex max-w-[220px] items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)]/95 px-3 py-1.5 text-[13px] font-medium text-[var(--text-primary)] backdrop-blur-xs"
+          >
+            <Folder className="h-4 w-4 shrink-0 text-[var(--accent)]" />
+            <span className="truncate">{dragState.workspaceName}</span>
+          </div>,
+          document.body
+        )}
+
+      {/* Delete Project Confirmation Dialog */}
+      {pendingDeleteWs &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-project-title"
+            onMouseDown={(e) => {
+              if (e.target === e.currentTarget && !deletingWs) {
+                setPendingDeleteWs(null)
+              }
+            }}
+          >
+            <div
+              className="w-full max-w-[440px] overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 animate-fade-in-up"
+              style={{ boxShadow: 'var(--shadow-lg)' }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--status-danger-soft)] text-[var(--status-danger)]">
+                    <AlertTriangle className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h2
+                      id="delete-project-title"
+                      className="text-base font-semibold tracking-tight text-[var(--text-primary)]"
+                    >
+                      确认删除项目
+                    </h2>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                      该操作无法撤销，请确认后再继续
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={deletingWs}
+                  onClick={() => setPendingDeleteWs(null)}
+                  aria-label="关闭弹窗"
+                  className="rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/65 px-3.5 py-3">
+                <div className="flex items-center gap-2 text-sm font-medium text-[var(--text-primary)]">
+                  <Folder className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
+                  <span className="truncate">{pendingDeleteWs.name}</span>
+                </div>
+                <div className="mt-1 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                  {pendingDeleteWs.path}
+                </div>
+              </div>
+
+              <p className="mt-3.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                将从侧边栏移除该项目
+                {(sessionsByWorkspace[pendingDeleteWs.id]?.length ?? 0) > 0
+                  ? `及其关联的 ${sessionsByWorkspace[pendingDeleteWs.id].length} 个会话记录`
+                  : ''}
+                。本地磁盘上的项目目录和代码文件不会被删除。
+              </p>
+
+              <div className="mt-6 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  disabled={deletingWs}
+                  onClick={() => setPendingDeleteWs(null)}
+                  className="rounded-full px-4 py-2 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  disabled={deletingWs}
+                  onClick={async () => {
+                    const targetId = pendingDeleteWs.id
+                    setDeletingWs(true)
+                    try {
+                      await removeWorkspace(targetId)
+                      setPendingDeleteWs(null)
+                    } finally {
+                      setDeletingWs(false)
+                    }
+                  }}
+                  className="rounded-full bg-[var(--status-danger)] px-5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
+                >
+                  {deletingWs ? '正在删除...' : '确认删除'}
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </aside>
   )
 }

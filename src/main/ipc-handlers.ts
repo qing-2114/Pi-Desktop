@@ -1,0 +1,408 @@
+import { spawn } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
+import { basename } from 'node:path'
+import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import type {
+  AppSettings,
+  AppTheme,
+  ModelProviderInput,
+  RuntimeInfo,
+  ThinkingLevel,
+  UIResponse
+} from '../shared/models'
+import type {
+  CreateSessionRequest,
+  FetchModelsRequest,
+  SendPromptRequest
+} from '../shared/protocol'
+import {
+  checkoutGitBranch,
+  getGitBranches,
+  getGitDiff,
+  getGitStatus
+} from './git-service'
+import { terminalService } from './terminal-service'
+import {
+  listDirectoryEntries,
+  listWorkspaceTree,
+  readFileForPreview,
+  resolveLocalTargetPath
+} from './workspace-fs'
+import type { WorkerHost } from './worker-host'
+
+export interface IpcHandlerCallbacks {
+  onThemeChange?: (theme: AppTheme) => void
+}
+
+export function registerIpcHandlers(
+  workerHost: WorkerHost,
+  callbacks?: IpcHandlerCallbacks
+): void {
+  // ============================================================================
+  // app.*
+  // ============================================================================
+  ipcMain.handle('pi-desktop:app:getInfo', async (): Promise<RuntimeInfo> => {
+    const platform =
+      process.platform === 'win32' ||
+      process.platform === 'darwin' ||
+      process.platform === 'linux'
+        ? process.platform
+        : 'web'
+    return {
+      mode: 'electron',
+      appVersion: app.getVersion() || '0.1.0',
+      platform,
+      piSdkVersion: workerHost.sdkVersion,
+      piConfigDir: `${workerHost.dataDir} (models · plugins · sessions)`,
+      workerState: workerHost.workerState
+    }
+  })
+
+  ipcMain.handle('pi-desktop:app:getSettings', () =>
+    workerHost.call('app.getSettings')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:app:updateSettings',
+    async (_e, patch: Partial<AppSettings>) => {
+      if (patch?.theme) {
+        callbacks?.onThemeChange?.(patch.theme)
+      }
+      return workerHost.call('app.updateSettings', { patch })
+    }
+  )
+
+  ipcMain.handle('pi-desktop:app:restartWorker', () => workerHost.restart())
+
+  // ============================================================================
+  // workspace.*
+  // ============================================================================
+  ipcMain.handle('pi-desktop:workspace:pickDirectory', async () => {
+    const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+    const result = win
+      ? await dialog.showOpenDialog(win, {
+          title: '选择项目工作区目录',
+          properties: ['openDirectory', 'createDirectory']
+        })
+      : await dialog.showOpenDialog({
+          title: '选择项目工作区目录',
+          properties: ['openDirectory', 'createDirectory']
+        })
+    if (result.canceled || result.filePaths.length === 0) {
+      return null
+    }
+    const picked = result.filePaths[0]
+    return {
+      path: picked,
+      name: basename(picked) || picked
+    }
+  })
+
+  ipcMain.handle('pi-desktop:workspace:list', () =>
+    workerHost.call('workspace.list')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:add',
+    (_e, path: string, name?: string) =>
+      workerHost.call('workspace.add', { path, name })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:remove',
+    (_e, workspaceId: string) =>
+      workerHost.call('workspace.remove', { workspaceId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:reorder',
+    (_e, workspaceIds: string[]) =>
+      workerHost.call('workspace.reorder', { workspaceIds })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:openInExplorer',
+    async (_e, targetPath: string, baseDir?: string) => {
+      if (!targetPath) return
+      const resolved = resolveLocalTargetPath(targetPath, baseDir)
+      if (!resolved || !existsSync(resolved)) {
+        throw new Error(`找不到文件或目录：${resolved || targetPath}`)
+      }
+      const stat = statSync(resolved)
+      if (stat.isDirectory()) {
+        const err = await shell.openPath(resolved)
+        if (err) throw new Error(err)
+      } else {
+        shell.showItemInFolder(resolved)
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:openWithDefaultApp',
+    async (_e, targetPath: string, baseDir?: string) => {
+      if (!targetPath) return
+      const resolved = resolveLocalTargetPath(targetPath, baseDir)
+      if (!resolved || !existsSync(resolved)) {
+        throw new Error(`找不到文件或目录：${resolved || targetPath}`)
+      }
+      const err = await shell.openPath(resolved)
+      if (err) {
+        throw new Error(err)
+      }
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:openExternal',
+    async (_e, url: string) => {
+      const clean = (url ?? '').trim()
+      if (!/^(https?|mailto):/i.test(clean)) {
+        return
+      }
+      await shell.openExternal(clean)
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:workspace:openInEditor',
+    async (_e, targetPath: string, line?: number) => {
+      if (!targetPath) return
+      const target = line ? `${targetPath}:${line}` : targetPath
+      try {
+        const child = spawn(
+          process.platform === 'win32' ? 'code.cmd' : 'code',
+          ['--goto', target],
+          { detached: true, stdio: 'ignore', shell: process.platform === 'win32' }
+        )
+        child.unref()
+      } catch {
+        await shell.openPath(targetPath)
+      }
+    }
+  )
+
+  // ============================================================================
+  // session.*
+  // ============================================================================
+  ipcMain.handle('pi-desktop:session:list', (_e, workspaceId?: string) =>
+    workerHost.call('session.list', { workspaceId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:create',
+    (_e, req: CreateSessionRequest) => workerHost.call('session.create', req)
+  )
+
+  ipcMain.handle('pi-desktop:session:get', (_e, sessionId: string) =>
+    workerHost.call('session.get', { sessionId })
+  )
+
+  ipcMain.handle('pi-desktop:session:delete', (_e, sessionId: string) =>
+    workerHost.call('session.delete', { sessionId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:rename',
+    (_e, sessionId: string, title: string) =>
+      workerHost.call('session.rename', { sessionId, title })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:setArchived',
+    (_e, sessionId: string, archived: boolean) =>
+      workerHost.call('session.setArchived', { sessionId, archived })
+  )
+
+  ipcMain.handle('pi-desktop:session:clear', (_e, sessionId: string) =>
+    workerHost.call('session.clear', { sessionId })
+  )
+
+  ipcMain.handle('pi-desktop:session:prompt', (_e, req: SendPromptRequest) =>
+    workerHost.call('session.prompt', req, 60000)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:steer',
+    (_e, sessionId: string, text: string) =>
+      workerHost.call('session.steer', { sessionId, text })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:followUp',
+    (_e, sessionId: string, text: string) =>
+      workerHost.call('session.followUp', { sessionId, text })
+  )
+
+  ipcMain.handle('pi-desktop:session:abort', (_e, sessionId: string) =>
+    workerHost.call('session.abort', { sessionId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:setModel',
+    (_e, sessionId: string, provider: string, modelId: string) =>
+      workerHost.call('session.setModel', { sessionId, provider, modelId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:setThinking',
+    (_e, sessionId: string, level: ThinkingLevel) =>
+      workerHost.call('session.setThinking', { sessionId, level })
+  )
+
+  ipcMain.handle('pi-desktop:session:compact', (_e, sessionId: string) =>
+    workerHost.call('session.compact', { sessionId }, 120000)
+  )
+
+  // ============================================================================
+  // model.* & provider.*
+  // ============================================================================
+  ipcMain.handle('pi-desktop:model:list', () => workerHost.call('model.list'))
+
+  ipcMain.handle('pi-desktop:model:refresh', () =>
+    workerHost.call('model.refresh')
+  )
+
+  ipcMain.handle('pi-desktop:provider:list', () =>
+    workerHost.call('provider.list')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:provider:add',
+    (_e, input: ModelProviderInput) =>
+      workerHost.call('provider.add', { input })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:provider:update',
+    (_e, providerId: string, input: ModelProviderInput) =>
+      workerHost.call('provider.update', { providerId, input })
+  )
+
+  ipcMain.handle('pi-desktop:provider:delete', (_e, providerId: string) =>
+    workerHost.call('provider.delete', { providerId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:provider:checkConnectivity',
+    (_e, providerId: string) =>
+      workerHost.call('provider.checkConnectivity', { providerId }, 20000)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:provider:fetchModels',
+    (_e, draft: FetchModelsRequest) =>
+      workerHost.call('provider.fetchModels', { draft }, 20000)
+  )
+
+  // ============================================================================
+  // ui.* & plugin.*
+  // ============================================================================
+  ipcMain.handle(
+    'pi-desktop:ui:respond',
+    (_e, requestId: string, response: UIResponse) =>
+      workerHost.call('ui.respond', { requestId, response })
+  )
+
+  ipcMain.handle('pi-desktop:plugin:list', () =>
+    workerHost.call('plugin.list')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:plugin:setEnabled',
+    (_e, pluginId: string, enabled: boolean) =>
+      workerHost.call('plugin.setEnabled', { pluginId, enabled })
+  )
+
+  ipcMain.handle('pi-desktop:plugin:delete', (_e, pluginId: string) =>
+    workerHost.call('plugin.delete', { pluginId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:plugin:invoke',
+    (_e, pluginId: string, action: string, payload?: unknown) =>
+      workerHost.call('plugin.invoke', { pluginId, action, payload })
+  )
+
+  // ============================================================================
+  // instructions.* (Global AGENTS.md)
+  // ============================================================================
+  ipcMain.handle('pi-desktop:instructions:get', () =>
+    workerHost.call('instructions.get')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:instructions:save',
+    (_e, content: string) =>
+      workerHost.call('instructions.save', { content })
+  )
+
+  // ============================================================================
+  // fs.* (Right Sidebar File Tree & Preview)
+  // ============================================================================
+  ipcMain.handle(
+    'pi-desktop:fs:listTree',
+    (_e, rootDir: string, opts?: { showHidden?: boolean; maxDepth?: number }) =>
+      listWorkspaceTree(rootDir, opts)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:fs:listDir',
+    (_e, dirPath: string, rootDir?: string) =>
+      listDirectoryEntries(dirPath, rootDir)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:fs:readPreview',
+    (_e, targetPath: string, baseDir?: string) =>
+      readFileForPreview(targetPath, baseDir)
+  )
+
+  // ============================================================================
+  // git.* (Branch, Status, Diff, Checkout)
+  // ============================================================================
+  ipcMain.handle('pi-desktop:git:status', (_e, cwd: string) =>
+    getGitStatus(cwd)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:git:diff',
+    (_e, cwd: string, filePath?: string, staged?: boolean) =>
+      getGitDiff(cwd, filePath, staged)
+  )
+
+  ipcMain.handle('pi-desktop:git:branches', (_e, cwd: string) =>
+    getGitBranches(cwd)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:git:checkout',
+    (_e, cwd: string, branch: string) => checkoutGitBranch(cwd, branch)
+  )
+
+  // ============================================================================
+  // terminal.* (Integrated Shell Terminal)
+  // ============================================================================
+  ipcMain.handle(
+    'pi-desktop:terminal:create',
+    (_e, opts?: { cwd?: string; title?: string }) =>
+      terminalService.create(opts)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:terminal:write',
+    (_e, terminalId: string, data: string) => {
+      terminalService.write(terminalId, data)
+    }
+  )
+
+  ipcMain.handle('pi-desktop:terminal:interrupt', (_e, terminalId: string) => {
+    terminalService.interrupt(terminalId)
+  })
+
+  ipcMain.handle('pi-desktop:terminal:kill', (_e, terminalId: string) =>
+    terminalService.kill(terminalId)
+  )
+
+  ipcMain.handle('pi-desktop:terminal:list', () => terminalService.list())
+}

@@ -18,7 +18,7 @@ import {
   followUpSession,
   sendPrompt,
   steerSession
-} from '@/mock/simulator'
+} from '@/services/session-runtime'
 import { getPluginSlashCommands } from '@/plugins/registry'
 import { createPluginContext } from '@/plugins/context'
 import { formatTokens } from '@/utils/format'

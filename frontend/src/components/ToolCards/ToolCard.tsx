@@ -8,12 +8,14 @@ import {
   FileDiff,
   FilePenLine,
   Loader2,
+  PanelRight,
   Terminal,
   Wrench,
   XCircle
 } from 'lucide-react'
 import type { ToolCallBlock } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
+import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getToolRenderer } from '@/plugins/registry'
 import { createPluginContext } from '@/plugins/context'
 import { formatDuration } from '@/utils/format'
@@ -135,6 +137,7 @@ export const ToolCard = memo(function ToolCard({
   return (
     <DefaultToolCard
       block={block}
+      cwd={cwd}
       autoExpandRunning={autoExpandRunning}
     />
   )
@@ -142,9 +145,11 @@ export const ToolCard = memo(function ToolCard({
 
 function DefaultToolCard({
   block,
+  cwd,
   autoExpandRunning
 }: {
   block: ToolCallBlock
+  cwd: string
   autoExpandRunning: boolean
 }) {
   const [expanded, setExpanded] = useState<boolean>(
@@ -176,14 +181,20 @@ function DefaultToolCard({
       ? block.partialOutput || '执行中...'
       : block.resultText || block.partialOutput || ''
 
+  const fileArgPath =
+    typeof block.args.path === 'string' &&
+    ['read', 'write', 'edit'].includes(block.toolName)
+      ? block.args.path
+      : null
+
   return (
     <div className="my-2 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors">
-      <button
-        type="button"
-        onClick={() => setExpanded((v) => !v)}
-        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--bg-surface-hover)]"
-      >
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-[var(--bg-surface-hover)]">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+        >
           {expanded ? (
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
           ) : (
@@ -201,9 +212,25 @@ function DefaultToolCard({
               {meta.detailBadge}
             </span>
           )}
-        </div>
+        </button>
 
         <div className="flex shrink-0 items-center gap-2">
+          {fileArgPath && (
+            <button
+              type="button"
+              onClick={() =>
+                void useRightPanelStore.getState().openFilePreview(fileArgPath, {
+                  baseDir: cwd,
+                  viewMode: block.toolName === 'edit' ? 'diff' : undefined
+                })
+              }
+              title={block.toolName === 'edit' ? '在右侧边栏查看更改' : '在右侧边栏预览文件'}
+              aria-label={`预览 ${fileArgPath}`}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+            >
+              <PanelRight className="h-3.5 w-3.5" />
+            </button>
+          )}
           {duration !== undefined && block.status !== 'running' && (
             <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
               {formatDuration(duration)}
@@ -225,7 +252,7 @@ function DefaultToolCard({
             <XCircle className="h-3.5 w-3.5 text-[var(--status-warning)]" />
           )}
         </div>
-      </button>
+      </div>
 
       {expanded && (
         <div className="space-y-2.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3">

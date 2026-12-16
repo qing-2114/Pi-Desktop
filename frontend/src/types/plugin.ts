@@ -14,6 +14,7 @@ export interface RendererPluginContext {
   pluginId: string
   activeSessionId: string | null
   activeWorkspacePath: string | null
+  invoke?: <TResult = unknown>(action: string, payload?: unknown) => Promise<TResult>
   notify(message: string, level?: 'info' | 'success' | 'warning' | 'error', title?: string): void
   openPanel(panelId: string): void
   insertPrompt(text: string, autoSubmit?: boolean): void

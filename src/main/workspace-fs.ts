@@ -1,0 +1,350 @@
+import { existsSync, openSync, closeSync, readSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { basename, extname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type {
+  PreviewFileKind,
+  WorkspaceFileContent,
+  WorkspaceFileEntry
+} from '../shared/protocol'
+
+const DEFAULT_IGNORED_DIRS = new Set([
+  'node_modules',
+  '.git',
+  'dist',
+  'out',
+  '.next',
+  '.nuxt',
+  '.vite',
+  '__pycache__',
+  '.venv',
+  'venv',
+  'target',
+  '.turbo',
+  'coverage',
+  '.cache',
+  '.idea',
+  '.vscode'
+])
+
+const IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  svg: 'image/svg+xml',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  avif: 'image/avif'
+}
+
+const MARKDOWN_EXTS = new Set(['md', 'mdx', 'markdown'])
+
+const MAX_TEXT_BYTES = 1.5 * 1024 * 1024 // 1.5 MB
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024 // 20 MB
+const MAX_PDF_BYTES = 35 * 1024 * 1024 // 35 MB
+
+export function resolveLocalTargetPath(rawTarget: string, baseDir?: string): string {
+  let target = rawTarget.trim()
+  if (
+    (target.startsWith('"') && target.endsWith('"')) ||
+    (target.startsWith("'") && target.endsWith("'"))
+  ) {
+    target = target.slice(1, -1).trim()
+  }
+
+  if (/^file:\/\//i.test(target)) {
+    const withoutHashOrQuery = target.split(/[?#]/)[0]
+    try {
+      target = fileURLToPath(withoutHashOrQuery)
+    } catch {
+      let fallback = withoutHashOrQuery.replace(/^file:\/+/i, '')
+      try {
+        fallback = decodeURIComponent(fallback)
+      } catch {
+        // keep as-is
+      }
+      if (process.platform === 'win32') {
+        if (/^[a-zA-Z]:/.test(fallback)) {
+          target = fallback
+        } else {
+          target = `/${fallback}`
+        }
+      } else {
+        target = `/${fallback}`
+      }
+    }
+  } else {
+    // Strip hash anchors such as #L10-L20
+    const hashIdx = target.indexOf('#')
+    if (hashIdx > 0) {
+      target = target.slice(0, hashIdx)
+    }
+    // Strip trailing :line or :line:col while preserving Windows drive colon (e.g. C:\...)
+    const lineMatch = /^(.+?):(\d+)(?::(\d+))?$/.exec(target)
+    if (lineMatch && lineMatch[1].length > 1) {
+      target = lineMatch[1]
+    }
+  }
+
+  const buildCandidate = (p: string): string => {
+    const clean = p.trim()
+    if (!clean) return ''
+    if (isAbsolute(clean) || /^[a-zA-Z]:[\\/]/.test(clean)) {
+      return normalize(clean)
+    }
+    if (baseDir && baseDir.trim()) {
+      return normalize(resolve(baseDir, clean))
+    }
+    return normalize(resolve(clean))
+  }
+
+  const primary = buildCandidate(target)
+  if (primary && existsSync(primary)) {
+    return primary
+  }
+
+  // Fallback: URI-decode (e.g. spaces encoded as %20 in Markdown links)
+  try {
+    const decoded = decodeURIComponent(target)
+    if (decoded !== target) {
+      const decodedPath = buildCandidate(decoded)
+      if (decodedPath && existsSync(decodedPath)) {
+        return decodedPath
+      }
+    }
+  } catch {
+    // ignore malformed URI sequences
+  }
+
+  return primary
+}
+
+function toPosixRelative(rootDir: string, fullPath: string): string {
+  const rel = relative(rootDir, fullPath)
+  return rel.replace(/\\/g, '/')
+}
+
+function sortEntries(entries: WorkspaceFileEntry[]): WorkspaceFileEntry[] {
+  return entries.sort((a, b) => {
+    if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
+    return a.name.localeCompare(b.name, undefined, {
+      numeric: true,
+      sensitivity: 'base'
+    })
+  })
+}
+
+export function listDirectoryEntries(
+  dirPath: string,
+  rootDir?: string,
+  opts?: { showHidden?: boolean }
+): WorkspaceFileEntry[] {
+  const resolvedDir = normalize(dirPath)
+  if (!resolvedDir || !existsSync(resolvedDir)) return []
+  const baseRoot = rootDir ? normalize(rootDir) : resolvedDir
+  const showHidden = Boolean(opts?.showHidden)
+
+  let dirents
+  try {
+    dirents = readdirSync(resolvedDir, { withFileTypes: true })
+  } catch {
+    return []
+  }
+
+  const entries: WorkspaceFileEntry[] = []
+  for (const d of dirents) {
+    if (!showHidden) {
+      if (d.name === '.git' || d.name === '.DS_Store' || d.name === 'Thumbs.db') {
+        continue
+      }
+      if (d.isDirectory() && DEFAULT_IGNORED_DIRS.has(d.name)) {
+        continue
+      }
+    }
+
+    const fullPath = join(resolvedDir, d.name)
+    const isDir = d.isDirectory()
+    let size: number | undefined
+    if (!isDir) {
+      try {
+        size = statSync(fullPath).size
+      } catch {
+        size = undefined
+      }
+    }
+    const ext = isDir ? undefined : extname(d.name).replace(/^\./, '').toLowerCase()
+    entries.push({
+      name: d.name,
+      path: fullPath,
+      relativePath: toPosixRelative(baseRoot, fullPath),
+      isDir,
+      size,
+      ext: ext || undefined
+    })
+  }
+
+  return sortEntries(entries)
+}
+
+export function listWorkspaceTree(
+  rootDir: string,
+  opts?: { showHidden?: boolean; maxDepth?: number; maxEntries?: number }
+): WorkspaceFileEntry[] {
+  const resolvedRoot = normalize(rootDir)
+  if (!resolvedRoot || !existsSync(resolvedRoot)) return []
+
+  const maxDepth = opts?.maxDepth ?? 4
+  const maxEntries = opts?.maxEntries ?? 1200
+  const showHidden = Boolean(opts?.showHidden)
+  let count = 0
+
+  const walk = (dir: string, depth: number): WorkspaceFileEntry[] => {
+    if (count >= maxEntries) return []
+    const items = listDirectoryEntries(dir, resolvedRoot, { showHidden })
+    const result: WorkspaceFileEntry[] = []
+    for (const item of items) {
+      if (count >= maxEntries) break
+      count++
+      if (item.isDir && depth < maxDepth) {
+        item.children = walk(item.path, depth + 1)
+      }
+      result.push(item)
+    }
+    return result
+  }
+
+  return walk(resolvedRoot, 0)
+}
+
+function isBufferLikelyBinary(buf: Buffer): boolean {
+  const sampleLen = Math.min(buf.length, 8192)
+  let suspicious = 0
+  for (let i = 0; i < sampleLen; i++) {
+    const byte = buf[i]
+    if (byte === 0) return true
+    if (byte < 7 || (byte > 14 && byte < 32)) {
+      suspicious++
+    }
+  }
+  return sampleLen > 0 && suspicious / sampleLen > 0.3
+}
+
+export function readFileForPreview(
+  targetPath: string,
+  baseDir?: string
+): WorkspaceFileContent {
+  const resolved = resolveLocalTargetPath(targetPath, baseDir)
+  if (!resolved || !existsSync(resolved)) {
+    throw new Error(`找不到文件：${resolved || targetPath}`)
+  }
+
+  const stat = statSync(resolved)
+  if (stat.isDirectory()) {
+    throw new Error(`目标是一个目录，无法作为文件预览：${resolved}`)
+  }
+
+  const name = basename(resolved)
+  const ext = extname(name).replace(/^\./, '').toLowerCase()
+  const relativePath =
+    baseDir && baseDir.trim()
+      ? toPosixRelative(normalize(baseDir), resolved)
+      : name
+  const sizeBytes = stat.size
+
+  // 1. Image files
+  if (ext in IMAGE_MIME) {
+    const mimeType = IMAGE_MIME[ext]
+    if (sizeBytes > MAX_IMAGE_BYTES) {
+      return {
+        path: resolved,
+        relativePath,
+        name,
+        ext,
+        kind: 'image',
+        mimeType,
+        sizeBytes,
+        error: `图片体积超过预览上限（${(sizeBytes / 1024 / 1024).toFixed(1)} MB > 20 MB）`
+      }
+    }
+    const raw = readFileSync(resolved)
+    const dataUrl = `data:${mimeType};base64,${raw.toString('base64')}`
+    return {
+      path: resolved,
+      relativePath,
+      name,
+      ext,
+      kind: 'image',
+      mimeType,
+      sizeBytes,
+      dataUrl
+    }
+  }
+
+  // 2. PDF files
+  if (ext === 'pdf') {
+    const mimeType = 'application/pdf'
+    if (sizeBytes > MAX_PDF_BYTES) {
+      return {
+        path: resolved,
+        relativePath,
+        name,
+        ext,
+        kind: 'pdf',
+        mimeType,
+        sizeBytes,
+        error: `PDF 体积超过预览上限（${(sizeBytes / 1024 / 1024).toFixed(1)} MB > 35 MB），请使用默认应用打开`
+      }
+    }
+    const raw = readFileSync(resolved)
+    const dataUrl = `data:application/pdf;base64,${raw.toString('base64')}`
+    return {
+      path: resolved,
+      relativePath,
+      name,
+      ext,
+      kind: 'pdf',
+      mimeType,
+      sizeBytes,
+      dataUrl
+    }
+  }
+
+  // 3. Text / Markdown / Binary detection
+  const readBytes = Math.min(sizeBytes, MAX_TEXT_BYTES)
+  const truncated = sizeBytes > MAX_TEXT_BYTES
+  const buf = Buffer.alloc(readBytes)
+  if (readBytes > 0) {
+    const fd = openSync(resolved, 'r')
+    try {
+      readSync(fd, buf, 0, readBytes, 0)
+    } finally {
+      closeSync(fd)
+    }
+  }
+
+  if (isBufferLikelyBinary(buf)) {
+    return {
+      path: resolved,
+      relativePath,
+      name,
+      ext,
+      kind: 'binary',
+      mimeType: 'application/octet-stream',
+      sizeBytes
+    }
+  }
+
+  const kind: PreviewFileKind = MARKDOWN_EXTS.has(ext) ? 'markdown' : 'code'
+  return {
+    path: resolved,
+    relativePath,
+    name,
+    ext,
+    kind,
+    mimeType: kind === 'markdown' ? 'text/markdown' : 'text/plain',
+    sizeBytes,
+    content: buf.toString('utf-8'),
+    truncated
+  }
+}

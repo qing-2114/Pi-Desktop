@@ -1,0 +1,265 @@
+import { execFile } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import { app, BrowserWindow, utilityProcess, type UtilityProcess } from 'electron'
+import type {
+  AppEvent,
+  WorkerInboundMessage,
+  WorkerOutboundMessage
+} from '../shared/protocol'
+
+interface PendingRpc {
+  resolve: (value: unknown) => void
+  reject: (err: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+export class WorkerHost {
+  private child: UtilityProcess | null = null
+  private state: 'ready' | 'crashed' | 'restarting' = 'restarting'
+  private piSdkVersion = '1.10.0'
+  private configDir = ''
+  private rpcSeq = 0
+  private lifecycleSeq = 900000
+  private pending = new Map<string, PendingRpc>()
+  private readyPromise: Promise<void> | null = null
+  private shuttingDown = false
+
+  get workerState(): 'ready' | 'crashed' | 'restarting' {
+    return this.state
+  }
+
+  get sdkVersion(): string {
+    return this.piSdkVersion
+  }
+
+  get dataDir(): string {
+    return this.configDir || this.resolveDataDir()
+  }
+
+  private resolveDataDir(): string {
+    return app.isPackaged ? app.getPath('userData') : process.cwd()
+  }
+
+  private resolveWorkerEntry(): string {
+    const currentDir = dirname(fileURLToPath(import.meta.url))
+    return join(currentDir, 'worker.mjs')
+  }
+
+  async start(): Promise<void> {
+    if (this.child && this.state === 'ready') return
+    if (this.readyPromise) return this.readyPromise
+
+    this.state = 'restarting'
+    const workerEntry = this.resolveWorkerEntry()
+    const dataDir = this.resolveDataDir()
+    this.configDir = dataDir
+
+    this.readyPromise = new Promise<void>((resolveReady, rejectReady) => {
+      let settled = false
+      const startupTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true
+          this.state = 'crashed'
+          rejectReady(new Error('Pi Agent Worker 启动超时 (20s)'))
+        }
+      }, 20000)
+
+      const child = utilityProcess.fork(workerEntry, [], {
+        serviceName: 'pi-agent-worker',
+        stdio: 'pipe',
+        env: {
+          ...process.env,
+          PI_APP_DATA_DIR: dataDir,
+          PI_APP_DEFAULT_WORKSPACE: process.cwd()
+        }
+      })
+
+      this.child = child
+
+      child.stdout?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf-8').trim()
+        if (text) console.log(`[pi-worker] ${text}`)
+      })
+
+      child.stderr?.on('data', (chunk: Buffer) => {
+        const text = chunk.toString('utf-8').trim()
+        if (text) console.error(`[pi-worker] ${text}`)
+      })
+
+      child.on('message', (msg: WorkerOutboundMessage) => {
+        if (!msg || typeof msg !== 'object') return
+
+        if (msg.kind === 'ready') {
+          this.piSdkVersion = msg.piSdkVersion
+          this.configDir = msg.configDir
+          this.state = 'ready'
+          if (!settled) {
+            settled = true
+            clearTimeout(startupTimer)
+            resolveReady()
+          }
+          this.broadcastEvent({
+            type: 'worker.lifecycle',
+            state: 'ready',
+            seq: ++this.lifecycleSeq,
+            timestamp: Date.now()
+          })
+          return
+        }
+
+        if (msg.kind === 'event') {
+          this.broadcastEvent(msg.event)
+          return
+        }
+
+        if (msg.kind === 'rpc.response') {
+          const entry = this.pending.get(msg.id)
+          if (!entry) return
+          clearTimeout(entry.timer)
+          this.pending.delete(msg.id)
+          if (msg.ok) {
+            entry.resolve(msg.result)
+          } else {
+            entry.reject(new Error(msg.error?.message || 'Worker RPC failed'))
+          }
+        }
+      })
+
+      child.on('exit', (code) => {
+        const wasExpected = this.shuttingDown
+        if (this.child === child) {
+          this.child = null
+        }
+        this.readyPromise = null
+        this.rejectAllPending(
+          new Error(`Pi Agent Worker 已退出 (code=${code})`)
+        )
+
+        if (!settled) {
+          settled = true
+          clearTimeout(startupTimer)
+          this.state = 'crashed'
+          rejectReady(new Error(`Pi Agent Worker 启动失败 (code=${code})`))
+          return
+        }
+
+        if (!wasExpected) {
+          this.state = 'crashed'
+          this.broadcastEvent({
+            type: 'worker.lifecycle',
+            state: 'crashed',
+            message: `Agent Worker 意外退出 (code=${code})`,
+            seq: ++this.lifecycleSeq,
+            timestamp: Date.now()
+          })
+        }
+      })
+    })
+
+    return this.readyPromise
+  }
+
+  async call<T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs = 30000
+  ): Promise<T> {
+    if (!this.child || this.state !== 'ready') {
+      await this.start()
+    }
+    const child = this.child
+    if (!child) {
+      throw new Error('Pi Agent Worker 未就绪')
+    }
+
+    const id = `rpc-${++this.rpcSeq}-${Date.now()}`
+    const req: WorkerInboundMessage = {
+      kind: 'rpc.request',
+      id,
+      method,
+      params
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`Worker RPC "${method}" 超时 (${timeoutMs}ms)`))
+      }, timeoutMs)
+
+      this.pending.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer
+      })
+
+      child.postMessage(req)
+    })
+  }
+
+  async restart(): Promise<void> {
+    this.state = 'restarting'
+    this.broadcastEvent({
+      type: 'worker.lifecycle',
+      state: 'restarting',
+      seq: ++this.lifecycleSeq,
+      timestamp: Date.now()
+    })
+    await this.shutdown()
+    this.shuttingDown = false
+    await this.start()
+  }
+
+  async shutdown(): Promise<void> {
+    const child = this.child
+    if (!child) return
+    this.shuttingDown = true
+
+    const pid = child.pid
+
+    // Attempt graceful disposeAll with 3s timeout
+    try {
+      await Promise.race([
+        this.call('app.disposeAll', undefined, 3000),
+        new Promise((resolve) => setTimeout(resolve, 3000))
+      ])
+    } catch {
+      // proceed to kill
+    }
+
+    if (this.child === child) {
+      try {
+        child.kill()
+      } catch {
+        // ignore
+      }
+      // On Windows, force-kill entire process tree to prevent orphaned bash child processes
+      if (process.platform === 'win32' && pid) {
+        await new Promise<void>((resolve) => {
+          execFile('taskkill', ['/PID', String(pid), '/T', '/F'], () => {
+            resolve()
+          })
+        })
+      }
+      this.child = null
+    }
+    this.readyPromise = null
+    this.rejectAllPending(new Error('Worker shut down'))
+  }
+
+  private rejectAllPending(err: Error): void {
+    for (const [id, entry] of this.pending.entries()) {
+      clearTimeout(entry.timer)
+      entry.reject(err)
+      this.pending.delete(id)
+    }
+  }
+
+  private broadcastEvent(event: AppEvent): void {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.webContents.send('pi-desktop:event', event)
+      }
+    }
+  }
+}

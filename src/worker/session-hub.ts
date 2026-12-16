@@ -1,0 +1,1281 @@
+import { randomUUID } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type {
+  AppSettings,
+  ChatMessage,
+  SessionDetail,
+  SessionStatus,
+  SessionSummary,
+  SessionUsage,
+  ThinkingLevel,
+  UIRequest,
+  UIRequestPayload,
+  UIResponse,
+  UserMessage,
+  Workspace
+} from '../shared/models'
+import type {
+  AppEvent,
+  AppEventPayload,
+  CreateSessionRequest,
+  GlobalInstructionsData,
+  SendPromptRequest
+} from '../shared/protocol'
+import {
+  loadPersistedSessionSnapshot,
+  PiModelRuntimeAdapter,
+  PiSessionHandle
+} from './adapters/pi-adapter'
+import type { IsolatedAppPaths } from './paths'
+import type { WorkerPluginHost } from './plugin-host'
+import type { ProviderService } from './provider-service'
+import type { PersistedSessionMeta, WorkerStateStore } from './state-store'
+
+interface ActiveSessionRuntime {
+  handle: PiSessionHandle
+  status: SessionStatus
+  statusText?: string
+  pendingUIRequest: UIRequest | null
+  lastUsage: SessionUsage
+}
+
+interface PendingUIRecord {
+  sessionId: string
+  request: UIRequest
+  resolve: (response: UIResponse) => void
+  cleanup: () => void
+}
+
+interface EphemeralSessionMeta extends PersistedSessionMeta {
+  ephemeral: true
+  parentSessionId?: string
+  syncedParentMsgCount: number
+}
+
+export class SessionHub {
+  private seq = 0
+  private activeSessions = new Map<string, ActiveSessionRuntime>()
+  private ephemeralMetas = new Map<string, EphemeralSessionMeta>()
+  private pendingUI = new Map<string, PendingUIRecord>()
+
+  constructor(
+    private readonly paths: IsolatedAppPaths,
+    private readonly stateStore: WorkerStateStore,
+    private readonly modelRuntime: PiModelRuntimeAdapter,
+    private readonly providerService: ProviderService,
+    private readonly pluginHost: WorkerPluginHost,
+    private readonly emitEvent: (event: AppEvent) => void
+  ) {}
+
+  emit(payload: AppEventPayload): void {
+    this.emitEvent({
+      ...payload,
+      seq: ++this.seq,
+      timestamp: Date.now()
+    })
+  }
+
+  // ============================================================================
+  // Settings & Workspaces
+  // ============================================================================
+
+  getSettings(): AppSettings {
+    return this.stateStore.getSettings()
+  }
+
+  updateSettings(patch: Partial<AppSettings>): AppSettings {
+    return this.stateStore.updateSettings(patch)
+  }
+
+  listWorkspaces(): Workspace[] {
+    return this.stateStore.listWorkspaces()
+  }
+
+  addWorkspace(path: string, name?: string): Workspace {
+    return this.stateStore.addWorkspace(path, name)
+  }
+
+  async removeWorkspace(workspaceId: string): Promise<void> {
+    const wsMetas = this.stateStore.listSessionMetas(workspaceId)
+    const removedIds = this.stateStore.removeWorkspace(workspaceId)
+    const metaById = new Map(wsMetas.map((m) => [m.id, m]))
+
+    for (const sid of removedIds) {
+      const activeFile = this.activeSessions.get(sid)?.handle.sessionFile
+      await this.disposeSessionRuntime(sid)
+      this.cleanupSessionFilesOnDisk(sid, workspaceId, [
+        metaById.get(sid)?.sessionFile,
+        activeFile
+      ])
+    }
+
+    // Remove the workspace's isolated sessions subdirectory completely
+    const wsSessionDir = join(this.paths.sessionsDir, workspaceId || '_standalone')
+    if (existsSync(wsSessionDir)) {
+      try {
+        rmSync(wsSessionDir, { recursive: true, force: true })
+      } catch {
+        // ignore directory cleanup errors
+      }
+    }
+  }
+
+  reorderWorkspaces(workspaceIds: string[]): Workspace[] {
+    return this.stateStore.reorderWorkspaces(workspaceIds)
+  }
+
+  getSessionCwd(sessionId: string): string | undefined {
+    return this.getSessionMetaAny(sessionId)?.cwd
+  }
+
+  // ============================================================================
+  // Global Instructions (AGENTS.md)
+  // ============================================================================
+
+  getGlobalInstructions(): GlobalInstructionsData {
+    const filePath = this.paths.agentsMdPath
+    if (!existsSync(filePath)) {
+      return {
+        path: filePath,
+        content: '',
+        exists: false
+      }
+    }
+    try {
+      const content = readFileSync(filePath, 'utf-8')
+      const stat = statSync(filePath)
+      return {
+        path: filePath,
+        content,
+        exists: true,
+        updatedAt: stat.mtimeMs
+      }
+    } catch {
+      return {
+        path: filePath,
+        content: '',
+        exists: false
+      }
+    }
+  }
+
+  async saveGlobalInstructions(content: string): Promise<GlobalInstructionsData> {
+    const filePath = this.paths.agentsMdPath
+    mkdirSync(dirname(filePath), { recursive: true })
+    const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+    writeFileSync(tmpPath, content, 'utf-8')
+    renameSync(tmpPath, filePath)
+
+    // Dispose idle active runtimes so their next turn reloads the updated AGENTS.md immediately
+    const idleSessionIds: string[] = []
+    for (const [sid, runtime] of this.activeSessions.entries()) {
+      if (runtime.status === 'idle') {
+        idleSessionIds.push(sid)
+      }
+    }
+    for (const sid of idleSessionIds) {
+      await this.disposeSessionRuntime(sid)
+    }
+
+    return this.getGlobalInstructions()
+  }
+
+  // ============================================================================
+  // Session CRUD
+  // ============================================================================
+
+  listSessions(workspaceId?: string): SessionSummary[] {
+    const metas = this.stateStore.listSessionMetas(workspaceId)
+    if (workspaceId === undefined) {
+      const emptyMetas = metas
+        .filter((m) => this.isUntouchedEmptyMeta(m))
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+      if (emptyMetas.length > 1) {
+        const staleIds = new Set(emptyMetas.slice(1).map((m) => m.id))
+        for (const sid of staleIds) {
+          void this.deleteSession(sid)
+        }
+        return metas
+          .filter((m) => !staleIds.has(m.id))
+          .map((meta) => this.metaToSummary(meta))
+      }
+    }
+    return metas.map((meta) => this.metaToSummary(meta))
+  }
+
+  private isUntouchedEmptyMeta(meta: PersistedSessionMeta): boolean {
+    if (meta.archived) return false
+    const active = this.activeSessions.get(meta.id)
+    if (active && active.status !== 'idle') return false
+    return this.metaToSummary(meta).messageCount === 0
+  }
+
+  async createSession(req: CreateSessionRequest): Promise<SessionDetail> {
+    if (req.ephemeral) {
+      return this.createEphemeralSession(req)
+    }
+
+    // Only keep the latest untouched empty session across all workspaces & standalone chats
+    const staleEmptyMetas = this.stateStore
+      .listSessionMetas()
+      .filter((m) => this.isUntouchedEmptyMeta(m))
+    for (const stale of staleEmptyMetas) {
+      await this.deleteSession(stale.id)
+    }
+
+    const ws = req.workspaceId
+      ? this.stateStore.getWorkspace(req.workspaceId)
+      : undefined
+    const resolvedWsId = ws ? ws.id : ''
+    const resolvedCwd = this.resolveCwd(req.cwd ?? ws?.path)
+
+    const availableModels = this.providerService.listModels()
+    let selectedModel: PersistedSessionMeta['model'] | undefined
+
+    if (req.model) {
+      const providerId = this.providerService.resolveProviderId(req.model.provider)
+      const display = this.providerService.resolveModelDisplay(providerId, req.model.id)
+      selectedModel = {
+        provider: display.provider,
+        providerId,
+        id: display.id,
+        name: display.name
+      }
+    } else {
+      const configuredDefault = this.stateStore.getSettings().defaultModel
+      const matchedDefault = configuredDefault
+        ? availableModels.find(
+            (m) =>
+              m.id === configuredDefault.id &&
+              (m.providerId === configuredDefault.provider ||
+                m.provider === configuredDefault.provider)
+          )
+        : undefined
+      const defaultModel =
+        matchedDefault ??
+        availableModels.find((m) => m.isDefault) ??
+        availableModels[0]
+      if (defaultModel) {
+        selectedModel = {
+          provider: defaultModel.provider,
+          providerId: defaultModel.providerId,
+          id: defaultModel.id,
+          name: defaultModel.name
+        }
+      }
+    }
+
+    const now = Date.now()
+    let id = randomUUID()
+    while (this.stateStore.getSessionMeta(id)) {
+      id = randomUUID()
+    }
+    const thinkingLevel =
+      req.thinkingLevel ?? this.stateStore.getSettings().defaultThinkingLevel
+
+    const meta: PersistedSessionMeta = {
+      id,
+      workspaceId: resolvedWsId,
+      cwd: resolvedCwd,
+      title: '新会话',
+      model: selectedModel,
+      thinkingLevel,
+      createdAt: now,
+      updatedAt: now
+    }
+    this.stateStore.upsertSessionMeta(meta)
+
+    return this.buildSessionDetail(meta)
+  }
+
+  async getSession(sessionId: string): Promise<SessionDetail> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${sessionId}`)
+    }
+    return this.buildSessionDetail(meta)
+  }
+
+  async deleteSession(sessionId: string): Promise<void> {
+    if (this.ephemeralMetas.has(sessionId)) {
+      await this.disposeSessionRuntime(sessionId)
+      this.ephemeralMetas.delete(sessionId)
+      return
+    }
+    const activeFile = this.activeSessions.get(sessionId)?.handle.sessionFile
+    await this.disposeSessionRuntime(sessionId)
+    const meta = this.stateStore.deleteSessionMeta(sessionId)
+    this.cleanupSessionFilesOnDisk(sessionId, meta?.workspaceId, [
+      meta?.sessionFile,
+      activeFile
+    ])
+  }
+
+  private cleanupSessionFilesOnDisk(
+    sessionId: string,
+    workspaceId: string | undefined,
+    knownPaths: Array<string | undefined>
+  ): void {
+    const dirsToCheck = new Set<string>()
+
+    // 1. Delete any explicitly recorded session file paths
+    for (const filePath of knownPaths) {
+      if (!filePath) continue
+      dirsToCheck.add(dirname(filePath))
+      if (existsSync(filePath)) {
+        try {
+          unlinkSync(filePath)
+        } catch {
+          // ignore file deletion errors
+        }
+      }
+    }
+
+    // 2. Scan workspace session dir (or all session subdirs) for matching *_${sessionId}.jsonl files
+    const targetDirs: string[] = []
+    if (workspaceId !== undefined) {
+      const wsDir = join(this.paths.sessionsDir, workspaceId || '_standalone')
+      if (existsSync(wsDir)) targetDirs.push(wsDir)
+    } else if (existsSync(this.paths.sessionsDir)) {
+      try {
+        for (const entry of readdirSync(this.paths.sessionsDir, { withFileTypes: true })) {
+          if (entry.isDirectory()) {
+            targetDirs.push(join(this.paths.sessionsDir, entry.name))
+          }
+        }
+      } catch {
+        // ignore scan errors
+      }
+    }
+
+    const suffix = `_${sessionId}.jsonl`
+    const exact = `${sessionId}.jsonl`
+    for (const dir of targetDirs) {
+      dirsToCheck.add(dir)
+      try {
+        for (const name of readdirSync(dir)) {
+          if (name === exact || name.endsWith(suffix)) {
+            try {
+              unlinkSync(join(dir, name))
+            } catch {
+              // ignore unlink error
+            }
+          }
+        }
+      } catch {
+        // ignore readdir error
+      }
+    }
+
+    // 3. Remove empty workspace session subdirectories so deleted sessions leave zero footprint
+    const rootNormalized = this.paths.sessionsDir.replace(/\\/g, '/').toLowerCase()
+    for (const dir of dirsToCheck) {
+      const dirNormalized = dir.replace(/\\/g, '/').toLowerCase()
+      if (dirNormalized === rootNormalized || !dirNormalized.startsWith(`${rootNormalized}/`)) {
+        continue
+      }
+      try {
+        if (existsSync(dir) && readdirSync(dir).length === 0) {
+          rmdirSync(dir)
+        }
+      } catch {
+        // ignore rmdir error
+      }
+    }
+  }
+
+  async renameSession(sessionId: string, title: string): Promise<void> {
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta) return
+    const clean = title.trim() || meta.title
+    meta.title = clean
+    meta.updatedAt = Date.now()
+    this.stateStore.upsertSessionMeta(meta)
+
+    const active = this.activeSessions.get(sessionId)
+    active?.handle.rename(clean)
+    this.emit({
+      type: 'session.title',
+      sessionId,
+      title: clean
+    })
+  }
+
+  async setSessionArchived(sessionId: string, archived: boolean): Promise<void> {
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta) return
+    if (archived) {
+      await this.disposeSessionRuntime(sessionId)
+    }
+    meta.archived = archived
+    meta.archivedAt = archived ? Date.now() : undefined
+    this.stateStore.upsertSessionMeta(meta)
+  }
+
+  async clearSession(sessionId: string): Promise<SessionDetail> {
+    const ephemeral = this.ephemeralMetas.get(sessionId)
+    if (ephemeral) {
+      await this.disposeSessionRuntime(sessionId)
+      ephemeral.syncedParentMsgCount = 0
+      ephemeral.updatedAt = Date.now()
+      return this.buildSessionDetail(ephemeral)
+    }
+
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${sessionId}`)
+    }
+    await this.disposeSessionRuntime(sessionId)
+    if (meta.sessionFile && existsSync(meta.sessionFile)) {
+      try {
+        unlinkSync(meta.sessionFile)
+      } catch {
+        // ignore
+      }
+    }
+    meta.sessionFile = undefined
+    meta.title = '新会话'
+    meta.updatedAt = Date.now()
+    this.stateStore.upsertSessionMeta(meta)
+    return this.buildSessionDetail(meta)
+  }
+
+  // ============================================================================
+  // Prompt / Steer / Follow-up / Abort / Model / Thinking / Compact
+  // ============================================================================
+
+  async prompt(req: SendPromptRequest): Promise<void> {
+    const meta = this.getSessionMetaAny(req.sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${req.sessionId}`)
+    }
+    const ephemeral = this.ephemeralMetas.get(req.sessionId)
+
+    // Ensure session has a usable configured model
+    const resolvedModel = this.resolveTargetModel(meta, Boolean(ephemeral))
+    if (!resolvedModel) {
+      const errMsg = '尚未配置可用模型，请先在「设置 → 模型供应商」中添加供应商和模型。'
+      this.emit({
+        type: 'session.error',
+        sessionId: req.sessionId,
+        message: errMsg,
+        code: 'NO_MODEL'
+      })
+      this.emit({
+        type: 'ui.notify',
+        sessionId: req.sessionId,
+        level: 'warning',
+        title: '未配置模型',
+        message: errMsg
+      })
+      throw new Error(errMsg)
+    }
+
+    const runtime = await this.ensureSessionRuntime(req.sessionId)
+
+    // Sync selected model onto live session if needed
+    const current = runtime.handle.currentModel
+    if (
+      !current ||
+      current.id !== resolvedModel.modelId ||
+      this.providerService.resolveProviderId(current.provider) !==
+        resolvedModel.providerId
+    ) {
+      await runtime.handle.setModel(
+        this.modelRuntime,
+        resolvedModel.providerId,
+        resolvedModel.modelId
+      )
+    }
+
+    // Emit user message immediately (clean text without hidden context preamble)
+    const userMsg: UserMessage = {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: req.text,
+      attachments: req.attachments?.length ? req.attachments : undefined,
+      createdAt: Date.now(),
+      deliveryMode: 'normal'
+    }
+    this.emit({
+      type: 'message.user',
+      sessionId: req.sessionId,
+      message: userMsg
+    })
+
+    // Auto-title on first prompt (persisted sessions only)
+    if (!ephemeral && meta.title === '新会话' && req.text.trim()) {
+      const clean = req.text.replace(/\s+/g, ' ').trim()
+      const nextTitle = clean.length > 24 ? `${clean.slice(0, 24)}…` : clean
+      meta.title = nextTitle
+      meta.updatedAt = Date.now()
+      this.stateStore.upsertSessionMeta(meta)
+      runtime.handle.rename(nextTitle)
+      this.emit({
+        type: 'session.title',
+        sessionId: req.sessionId,
+        title: nextTitle
+      })
+    }
+
+    // If this is an ephemeral side inquiry and the main session received new turns since last sync,
+    // prepend incremental updates so the side agent stays 100% aware of the latest main conversation.
+    let promptPayload = req.text
+    if (ephemeral?.parentSessionId) {
+      const parentSnap = this.getParentSessionSnapshot(ephemeral.parentSessionId)
+      if (parentSnap && parentSnap.messages.length > ephemeral.syncedParentMsgCount) {
+        const deltaTranscript = this.formatMessagesForSideContext(
+          parentSnap.messages,
+          ephemeral.syncedParentMsgCount
+        )
+        ephemeral.syncedParentMsgCount = parentSnap.messages.length
+        if (deltaTranscript) {
+          promptPayload = `<main_session_updates>\n以下是主会话「${parentSnap.title}」最新新增的对话内容：\n${deltaTranscript}\n</main_session_updates>\n\n用户侧边提问：\n${req.text}`
+        }
+      }
+    }
+
+    // Launch prompt execution asynchronously so IPC returns promptly and streaming flows via events
+    void runtime.handle
+      .prompt(promptPayload, req.attachments)
+      .then(() => {
+        if (!ephemeral) {
+          this.syncSessionFileMeta(req.sessionId, runtime.handle)
+        }
+      })
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err)
+        this.emit({
+          type: 'session.error',
+          sessionId: req.sessionId,
+          message
+        })
+        this.emit({
+          type: 'ui.notify',
+          sessionId: req.sessionId,
+          level: 'error',
+          title: '请求执行失败',
+          message
+        })
+        runtime.status = 'idle'
+        runtime.statusText = 'Ready'
+        this.emit({
+          type: 'session.status',
+          sessionId: req.sessionId,
+          status: 'idle',
+          statusText: 'Ready',
+          error: message
+        })
+      })
+      .finally(() => {
+        if (!runtime.handle.isStreaming && runtime.status === 'streaming') {
+          runtime.status = 'idle'
+          runtime.statusText = 'Ready'
+          this.emit({
+            type: 'session.status',
+            sessionId: req.sessionId,
+            status: 'idle',
+            statusText: 'Ready'
+          })
+        }
+      })
+  }
+
+  async steer(sessionId: string, text: string): Promise<void> {
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    if (!runtime.handle.isStreaming) {
+      await this.prompt({ sessionId, text })
+      return
+    }
+    const userMsg: UserMessage = {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: text,
+      createdAt: Date.now(),
+      deliveryMode: 'steer'
+    }
+    this.emit({
+      type: 'message.user',
+      sessionId,
+      message: userMsg
+    })
+    await runtime.handle.steer(text)
+    this.emit({
+      type: 'ui.notify',
+      sessionId,
+      level: 'info',
+      message: '已向运行中的 Agent 注入插话（Steer）'
+    })
+  }
+
+  async followUp(sessionId: string, text: string): Promise<void> {
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    if (!runtime.handle.isStreaming) {
+      await this.prompt({ sessionId, text })
+      return
+    }
+    const userMsg: UserMessage = {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: text,
+      createdAt: Date.now(),
+      deliveryMode: 'follow_up'
+    }
+    this.emit({
+      type: 'message.user',
+      sessionId,
+      message: userMsg
+    })
+    await runtime.handle.followUp(text)
+    this.emit({
+      type: 'ui.notify',
+      sessionId,
+      level: 'info',
+      message: '已加入追问队列（Follow-up），当前轮次结束后自动执行'
+    })
+  }
+
+  async abort(sessionId: string): Promise<void> {
+    this.cancelPendingUIForSession(sessionId, 'aborted')
+    const runtime = this.activeSessions.get(sessionId)
+    if (runtime) {
+      await runtime.handle.abort()
+      runtime.status = 'idle'
+      runtime.statusText = '已中止生成'
+    }
+    this.emit({
+      type: 'session.status',
+      sessionId,
+      status: 'idle',
+      statusText: '已中止生成'
+    })
+  }
+
+  async setModel(sessionId: string, provider: string, modelId: string): Promise<void> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${sessionId}`)
+    }
+    const providerId = this.providerService.resolveProviderId(provider)
+    const display = this.providerService.resolveModelDisplay(providerId, modelId)
+
+    meta.model = {
+      provider: display.provider,
+      providerId,
+      id: display.id,
+      name: display.name
+    }
+    meta.updatedAt = Date.now()
+    if (!this.ephemeralMetas.has(sessionId)) {
+      this.stateStore.upsertSessionMeta(meta)
+    }
+
+    const runtime = this.activeSessions.get(sessionId)
+    if (runtime) {
+      await runtime.handle.setModel(this.modelRuntime, providerId, modelId)
+      const usage = runtime.handle.getUsage()
+      runtime.lastUsage = usage
+      this.emit({
+        type: 'session.usage',
+        sessionId,
+        usage
+      })
+    }
+  }
+
+  async setThinking(sessionId: string, level: ThinkingLevel): Promise<void> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) return
+    meta.thinkingLevel = level
+    meta.updatedAt = Date.now()
+    if (!this.ephemeralMetas.has(sessionId)) {
+      this.stateStore.upsertSessionMeta(meta)
+    }
+
+    const runtime = this.activeSessions.get(sessionId)
+    runtime?.handle.setThinkingLevel(level)
+  }
+
+  async compact(sessionId: string): Promise<void> {
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    await runtime.handle.compact()
+    this.syncSessionFileMeta(sessionId, runtime.handle)
+  }
+
+  // ============================================================================
+  // Extension UI Response
+  // ============================================================================
+
+  respondUI(requestId: string, response: UIResponse): void {
+    const record = this.pendingUI.get(requestId)
+    if (!record) return
+    record.cleanup()
+    const runtime = this.activeSessions.get(record.sessionId)
+    if (runtime) {
+      runtime.pendingUIRequest = null
+      runtime.status = runtime.handle.isStreaming ? 'streaming' : 'idle'
+      runtime.statusText = runtime.handle.isStreaming ? '继续执行中...' : 'Ready'
+      this.emit({
+        type: 'session.status',
+        sessionId: record.sessionId,
+        status: runtime.status,
+        statusText: runtime.statusText
+      })
+    }
+    record.resolve(response)
+  }
+
+  // ============================================================================
+  // Lifecycle / Disposal
+  // ============================================================================
+
+  async disposeAll(): Promise<void> {
+    for (const sessionId of Array.from(this.activeSessions.keys())) {
+      await this.disposeSessionRuntime(sessionId)
+    }
+    await this.modelRuntime.settle().catch(() => {})
+  }
+
+  // ============================================================================
+  // Internal Helpers
+  // ============================================================================
+
+  private resolveCwd(rawPath?: string): string {
+    if (!rawPath || rawPath.trim() === '' || rawPath.trim() === '~') {
+      return homedir()
+    }
+    const clean = rawPath.trim()
+    return existsSync(clean) ? clean : homedir()
+  }
+
+  private getSessionDirForWorkspace(workspaceId: string): string {
+    const folder = workspaceId ? workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_') : 'standalone'
+    const dir = join(this.paths.sessionsDir, folder)
+    mkdirSync(dir, { recursive: true })
+    return dir
+  }
+
+  private resolveTargetModel(
+    meta: PersistedSessionMeta,
+    isEphemeral = false
+  ): { providerId: string; modelId: string } | undefined {
+    if (meta.model) {
+      const providerId =
+        meta.model.providerId ??
+        this.providerService.resolveProviderId(meta.model.provider)
+      if (this.modelRuntime.findModel(providerId, meta.model.id)) {
+        return { providerId, modelId: meta.model.id }
+      }
+    }
+    const available = this.providerService.listModels()
+    const fallback = available.find((m) => m.isDefault) ?? available[0]
+    if (fallback?.providerId) {
+      meta.model = {
+        provider: fallback.provider,
+        providerId: fallback.providerId,
+        id: fallback.id,
+        name: fallback.name
+      }
+      if (!isEphemeral) {
+        this.stateStore.upsertSessionMeta(meta)
+      }
+      return { providerId: fallback.providerId, modelId: fallback.id }
+    }
+    return undefined
+  }
+
+  private getSessionMetaAny(sessionId: string): PersistedSessionMeta | undefined {
+    return this.ephemeralMetas.get(sessionId) ?? this.stateStore.getSessionMeta(sessionId)
+  }
+
+  private createEphemeralSession(req: CreateSessionRequest): SessionDetail {
+    const parentMeta = req.parentSessionId
+      ? this.stateStore.getSessionMeta(req.parentSessionId)
+      : undefined
+    const resolvedCwd = this.resolveCwd(req.cwd ?? parentMeta?.cwd)
+
+    const availableModels = this.providerService.listModels()
+    let selectedModel: PersistedSessionMeta['model'] | undefined
+
+    if (req.model) {
+      const providerId = this.providerService.resolveProviderId(req.model.provider)
+      const display = this.providerService.resolveModelDisplay(providerId, req.model.id)
+      selectedModel = {
+        provider: display.provider,
+        providerId,
+        id: display.id,
+        name: display.name
+      }
+    } else if (parentMeta?.model) {
+      selectedModel = { ...parentMeta.model }
+    } else {
+      const configuredDefault = this.stateStore.getSettings().defaultModel
+      const matchedDefault = configuredDefault
+        ? availableModels.find(
+            (m) =>
+              m.id === configuredDefault.id &&
+              (m.providerId === configuredDefault.provider ||
+                m.provider === configuredDefault.provider)
+          )
+        : undefined
+      const defaultModel =
+        matchedDefault ??
+        availableModels.find((m) => m.isDefault) ??
+        availableModels[0]
+      if (defaultModel) {
+        selectedModel = {
+          provider: defaultModel.provider,
+          providerId: defaultModel.providerId,
+          id: defaultModel.id,
+          name: defaultModel.name
+        }
+      }
+    }
+
+    const now = Date.now()
+    const id = `side-${randomUUID()}`
+    const thinkingLevel =
+      req.thinkingLevel ??
+      parentMeta?.thinkingLevel ??
+      this.stateStore.getSettings().defaultThinkingLevel
+
+    const meta: EphemeralSessionMeta = {
+      id,
+      workspaceId: '',
+      cwd: resolvedCwd,
+      title: '侧边询问',
+      model: selectedModel,
+      thinkingLevel,
+      createdAt: now,
+      updatedAt: now,
+      ephemeral: true,
+      parentSessionId: req.parentSessionId,
+      syncedParentMsgCount: 0
+    }
+    this.ephemeralMetas.set(id, meta)
+    return this.buildSessionDetail(meta)
+  }
+
+  private getParentSessionSnapshot(
+    parentSessionId: string
+  ): { title: string; cwd: string; messages: ChatMessage[] } | null {
+    const parentMeta = this.stateStore.getSessionMeta(parentSessionId)
+    if (!parentMeta) return null
+    const detail = this.buildSessionDetail(parentMeta)
+    return {
+      title: detail.title,
+      cwd: detail.cwd,
+      messages: detail.messages
+    }
+  }
+
+  private formatMessagesForSideContext(
+    messages: ChatMessage[],
+    fromIndex = 0
+  ): string {
+    const slice = messages.slice(fromIndex)
+    if (slice.length === 0) return ''
+
+    const parts: string[] = []
+    let totalChars = 0
+    const MAX_TOTAL_CHARS = 80_000
+
+    for (let i = 0; i < slice.length; i++) {
+      const msg = slice[i]
+      const turnNo = fromIndex + i + 1
+      let entry = ''
+
+      if (msg.role === 'user') {
+        entry = `[#${turnNo} 用户]\n${msg.content}`
+        if (msg.attachments?.length) {
+          entry += `\n(附件: ${msg.attachments.map((a) => a.name).join(', ')})`
+        }
+      } else if (msg.role === 'system') {
+        entry = `[#${turnNo} 系统] ${msg.content}`
+      } else {
+        const blockTexts: string[] = []
+        for (const blk of msg.blocks) {
+          if (blk.type === 'text' && blk.content.trim()) {
+            blockTexts.push(blk.content)
+          } else if (blk.type === 'tool_call') {
+            const argsPreview = JSON.stringify(blk.args).slice(0, 260)
+            const resultPreview = (blk.resultText || blk.partialOutput || '').slice(0, 600)
+            blockTexts.push(
+              `[工具 ${blk.toolName}(${argsPreview}) -> ${blk.status}]${resultPreview ? `\n${resultPreview}` : ''}`
+            )
+          } else if (blk.type === 'error') {
+            blockTexts.push(`[错误] ${blk.message}`)
+          }
+        }
+        entry = `[#${turnNo} 助手]\n${blockTexts.join('\n\n')}`
+      }
+
+      if (!entry.trim()) continue
+      if (totalChars + entry.length > MAX_TOTAL_CHARS) {
+        const remaining = Math.max(0, MAX_TOTAL_CHARS - totalChars)
+        if (remaining > 200) {
+          parts.push(`${entry.slice(0, remaining)}\n...(上下文过长已截断)`)
+        }
+        break
+      }
+      totalChars += entry.length
+      parts.push(entry)
+    }
+
+    return parts.join('\n\n---\n\n')
+  }
+
+  private async ensureSessionRuntime(sessionId: string): Promise<ActiveSessionRuntime> {
+    const existing = this.activeSessions.get(sessionId)
+    if (existing) return existing
+
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${sessionId}`)
+    }
+    const ephemeral = this.ephemeralMetas.get(sessionId)
+
+    const sessionDir = ephemeral
+      ? this.paths.sessionsDir
+      : this.getSessionDirForWorkspace(meta.workspaceId)
+    const cwd = this.resolveCwd(meta.cwd)
+    const targetModel = this.resolveTargetModel(meta, Boolean(ephemeral))
+
+    const runtimeRecord: ActiveSessionRuntime = {
+      handle: null as unknown as PiSessionHandle,
+      status: 'idle',
+      statusText: 'Ready',
+      pendingUIRequest: null,
+      lastUsage: {
+        inputTokens: 0,
+        outputTokens: 0,
+        contextUsed: 0,
+        contextWindow: 200000
+      }
+    }
+
+    const globalInstructions = this.getGlobalInstructions()
+    const systemPromptAdditions = [...this.pluginHost.getSystemPromptSections(cwd)]
+
+    if (ephemeral) {
+      const parentSnap = ephemeral.parentSessionId
+        ? this.getParentSessionSnapshot(ephemeral.parentSessionId)
+        : null
+      const transcript = parentSnap
+        ? this.formatMessagesForSideContext(parentSnap.messages, 0)
+        : ''
+      ephemeral.syncedParentMsgCount = parentSnap?.messages.length ?? 0
+
+      systemPromptAdditions.push(
+        [
+          '## 侧边独立询问模式（Ephemeral Side Inquiry）',
+          '你正在右侧边栏的临时侧边询问中回答用户问题。本会话不会保存到项目会话列表，也不会打断主会话。',
+          parentSnap
+            ? `你完全知晓当前主会话「${parentSnap.title}」（工作目录：${parentSnap.cwd}）的全部历史对话与工具结果。请结合主会话完整上下文直接、精准地回答用户在侧边栏的提问。`
+            : '当前主会话尚未产生历史消息，请直接基于工作区回答用户的侧边提问。',
+          transcript
+            ? `\n<main_session_context title="${parentSnap?.title ?? ''}">\n${transcript}\n</main_session_context>`
+            : ''
+        ]
+          .filter(Boolean)
+          .join('\n')
+      )
+    }
+
+    const handle = await PiSessionHandle.create({
+      sessionId,
+      cwd,
+      agentDir: this.paths.agentDir,
+      sessionDir,
+      existingSessionFile: ephemeral ? undefined : meta.sessionFile,
+      ephemeral: Boolean(ephemeral),
+      modelRuntime: this.modelRuntime,
+      model: targetModel,
+      thinkingLevel: meta.thinkingLevel,
+      customTools: this.pluginHost.getActiveTools(),
+      systemPromptAdditions,
+      globalAgentsFile: {
+        path: globalInstructions.path,
+        content: globalInstructions.content
+      },
+      callbacks: {
+        onEvent: (ev) => {
+          if (ev.type === 'session.status') {
+            runtimeRecord.status = ev.status
+            if (ev.statusText !== undefined) {
+              runtimeRecord.statusText = ev.statusText
+            }
+          } else if (ev.type === 'session.usage') {
+            runtimeRecord.lastUsage = ev.usage
+          } else if (ev.type === 'turn.end' && !ephemeral) {
+            this.syncSessionFileMeta(sessionId, handle)
+          }
+          this.emit(ev)
+        },
+        onUIRequest: (payload, source, opts) =>
+          this.createUIRequest(sessionId, runtimeRecord, payload, source, opts),
+        onNotify: (message, level) => {
+          this.emit({
+            type: 'ui.notify',
+            sessionId,
+            level,
+            message
+          })
+        },
+        onStatus: (text) => {
+          runtimeRecord.statusText = text ?? undefined
+          this.emit({
+            type: 'ui.status',
+            sessionId,
+            text
+          })
+        },
+        resolveModelDisplay: (providerId, modelId) =>
+          this.providerService.resolveModelDisplay(providerId, modelId)
+      }
+    })
+
+    runtimeRecord.handle = handle
+    runtimeRecord.lastUsage = handle.getUsage()
+    this.activeSessions.set(sessionId, runtimeRecord)
+    if (!ephemeral) {
+      this.syncSessionFileMeta(sessionId, handle)
+    }
+    return runtimeRecord
+  }
+
+  private createUIRequest(
+    sessionId: string,
+    runtime: ActiveSessionRuntime,
+    payload: UIRequestPayload,
+    source?: string,
+    opts?: { signal?: AbortSignal; timeout?: number }
+  ): Promise<UIResponse> {
+    if (opts?.signal?.aborted) {
+      return Promise.resolve({ cancelled: true })
+    }
+
+    const requestId = `ui-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+    const request: UIRequest = {
+      requestId,
+      sessionId,
+      source,
+      payload,
+      createdAt: Date.now()
+    }
+
+    return new Promise<UIResponse>((resolve) => {
+      let timer: ReturnType<typeof setTimeout> | undefined
+
+      const cleanup = () => {
+        if (timer) clearTimeout(timer)
+        opts?.signal?.removeEventListener('abort', onAbort)
+        this.pendingUI.delete(requestId)
+      }
+
+      const onAbort = () => {
+        cleanup()
+        if (runtime.pendingUIRequest?.requestId === requestId) {
+          runtime.pendingUIRequest = null
+        }
+        this.emit({
+          type: 'ui.cancel',
+          sessionId,
+          requestId,
+          reason: 'aborted'
+        })
+        resolve({ cancelled: true })
+      }
+
+      opts?.signal?.addEventListener('abort', onAbort, { once: true })
+
+      if (opts?.timeout && opts.timeout > 0) {
+        timer = setTimeout(() => {
+          cleanup()
+          if (runtime.pendingUIRequest?.requestId === requestId) {
+            runtime.pendingUIRequest = null
+          }
+          this.emit({
+            type: 'ui.cancel',
+            sessionId,
+            requestId,
+            reason: 'timeout'
+          })
+          resolve({ cancelled: true })
+        }, opts.timeout)
+      }
+
+      this.pendingUI.set(requestId, {
+        sessionId,
+        request,
+        resolve,
+        cleanup
+      })
+
+      runtime.pendingUIRequest = request
+      runtime.status = 'waiting_ui'
+      runtime.statusText = `等待确认 · ${payload.title}`
+
+      this.emit({
+        type: 'session.status',
+        sessionId,
+        status: 'waiting_ui',
+        statusText: runtime.statusText
+      })
+      this.emit({
+        type: 'ui.request',
+        sessionId,
+        request
+      })
+    })
+  }
+
+  private cancelPendingUIForSession(
+    sessionId: string,
+    reason: 'aborted' | 'disposed' | 'timeout'
+  ): void {
+    for (const [requestId, record] of Array.from(this.pendingUI.entries())) {
+      if (record.sessionId !== sessionId) continue
+      record.cleanup()
+      this.emit({
+        type: 'ui.cancel',
+        sessionId,
+        requestId,
+        reason
+      })
+      record.resolve({ cancelled: true })
+    }
+    const runtime = this.activeSessions.get(sessionId)
+    if (runtime) {
+      runtime.pendingUIRequest = null
+    }
+  }
+
+  private async disposeSessionRuntime(sessionId: string): Promise<void> {
+    this.cancelPendingUIForSession(sessionId, 'disposed')
+    const runtime = this.activeSessions.get(sessionId)
+    if (!runtime) return
+    this.activeSessions.delete(sessionId)
+    try {
+      await runtime.handle.abort()
+    } catch {
+      // ignore
+    }
+    runtime.handle.dispose()
+  }
+
+  private syncSessionFileMeta(sessionId: string, handle: PiSessionHandle): void {
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta) return
+    const file = handle.sessionFile
+    if (file && file !== meta.sessionFile) {
+      meta.sessionFile = file
+    }
+    meta.updatedAt = Date.now()
+    this.stateStore.upsertSessionMeta(meta)
+  }
+
+  private metaToSummary(meta: PersistedSessionMeta): SessionSummary {
+    const active = this.activeSessions.get(meta.id)
+    let messageCount = 0
+    if (active) {
+      messageCount = active.handle.getHistoryMessages().length
+    } else if (meta.sessionFile && existsSync(meta.sessionFile)) {
+      const snap = loadPersistedSessionSnapshot(
+        meta.sessionFile,
+        this.getSessionDirForWorkspace(meta.workspaceId),
+        this.resolveCwd(meta.cwd),
+        (p, m) => this.providerService.resolveModelDisplay(p, m)
+      )
+      messageCount = snap?.messages.length ?? 0
+    }
+
+    return {
+      id: meta.id,
+      workspaceId: meta.workspaceId,
+      cwd: meta.cwd,
+      title: meta.title,
+      status: active?.status ?? 'idle',
+      model: meta.model
+        ? {
+            provider: meta.model.provider,
+            id: meta.model.id,
+            name: meta.model.name
+          }
+        : undefined,
+      thinkingLevel: meta.thinkingLevel,
+      messageCount,
+      archived: Boolean(meta.archived),
+      archivedAt: meta.archivedAt,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt
+    }
+  }
+
+  private buildSessionDetail(meta: PersistedSessionMeta): SessionDetail {
+    const active = this.activeSessions.get(meta.id)
+    let messages: ChatMessage[] = []
+    let usage: SessionUsage = {
+      inputTokens: 0,
+      outputTokens: 0,
+      contextUsed: 0,
+      contextWindow:
+        (meta.model?.providerId
+          ? this.modelRuntime.getModelContextWindow(meta.model.providerId, meta.model.id)
+          : undefined) ?? 200000
+    }
+
+    if (active) {
+      messages = active.handle.getHistoryMessages()
+      usage = active.lastUsage
+    } else if (meta.sessionFile && existsSync(meta.sessionFile)) {
+      const snap = loadPersistedSessionSnapshot(
+        meta.sessionFile,
+        this.getSessionDirForWorkspace(meta.workspaceId),
+        this.resolveCwd(meta.cwd),
+        (p, m) => this.providerService.resolveModelDisplay(p, m)
+      )
+      if (snap) {
+        messages = snap.messages
+      }
+    }
+
+    return {
+      id: meta.id,
+      workspaceId: meta.workspaceId,
+      cwd: meta.cwd,
+      title: meta.title,
+      status: active?.status ?? 'idle',
+      model: meta.model
+        ? {
+            provider: meta.model.provider,
+            id: meta.model.id,
+            name: meta.model.name
+          }
+        : undefined,
+      thinkingLevel: meta.thinkingLevel,
+      messageCount: messages.length,
+      archived: Boolean(meta.archived),
+      archivedAt: meta.archivedAt,
+      createdAt: meta.createdAt,
+      updatedAt: meta.updatedAt,
+      messages,
+      usage,
+      pendingUIRequest: active?.pendingUIRequest ?? null,
+      statusText: active?.statusText ?? 'Ready'
+    }
+  }
+}

@@ -45,7 +45,9 @@ export function flattenProviderModels(providers: ModelProvider[]): ModelInfo[] {
         name: m.name || m.id,
         reasoning: m.reasoning,
         contextWindow: m.contextWindow,
+        maxTokens: m.maxTokens,
         inputModalities: m.inputModalities,
+        thinkingLevelMap: m.thinkingLevelMap,
         isDefault: m.isDefault
       })
     }
@@ -191,6 +193,77 @@ export const MOCK_WORKSPACES: Workspace[] = [
 ]
 
 export const MOCK_SESSIONS: SessionDetail[] = [
+  {
+    id: 'sess-demo-preview-all',
+    workspaceId: 'ws-pi-app',
+    cwd: 'D:\\WorkSpace\\Pi-App',
+    title: '右侧边栏预览演示（代码 / MD / 图片 / PDF）',
+    status: 'idle',
+    model: {
+      provider: 'Anthropic',
+      id: 'claude-sonnet-4-20250514',
+      name: 'Claude Sonnet 4'
+    },
+    thinkingLevel: 'medium',
+    messageCount: 2,
+    createdAt: now - 3 * min,
+    updatedAt: now - 1 * min,
+    usage: {
+      inputTokens: 4280,
+      outputTokens: 1120,
+      contextUsed: 5400,
+      contextWindow: 200000
+    },
+    statusText: 'Ready',
+    messages: [
+      {
+        id: 'msg-demo-u1',
+        role: 'user',
+        content:
+          '帮我整理一份当前项目的快速预览清单，包含 Markdown、源码、图片、PDF 和代码块，方便测试右侧边栏。',
+        createdAt: now - 3 * min
+      },
+      {
+        id: 'msg-demo-a1',
+        role: 'assistant',
+        model: {
+          provider: 'Anthropic',
+          id: 'claude-sonnet-4-20250514',
+          name: 'Claude Sonnet 4'
+        },
+        createdAt: now - 2 * min,
+        completedAt: now - 2 * min + 2800,
+        blocks: [
+          {
+            type: 'text',
+            blockId: 'blk-demo-1',
+            isStreaming: false,
+            content: `已准备好全类型预览入口，**直接左键点击**下方文件链接、路径、图片或代码块右上角的 **「预览」** 即可在右侧边栏打开：
+
+### 1. 文件与文档预览
+- **Markdown**：[architecture.md](docs/architecture.md) · \`docs/openai-gpt-6-token-limits.md\`
+- **源码文件**：[RightSidebar.tsx](frontend/src/components/RightSidebar/RightSidebar.tsx) · \`src/main/git-service.ts\`
+- **PDF 文档**：[right-sidebar-demo.pdf](docs/right-sidebar-demo.pdf)
+- **图片预览**：[icon.png](build/icon.png)
+
+### 2. 代码块右侧预览
+\`\`\`tsx
+export function HarnessStatusBadge({ branch, changes }: { branch: string; changes: number }) {
+  return (
+    <div className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs">
+      <span className="font-mono font-medium">{branch}</span>
+      {changes > 0 && <span className="text-amber-500">{changes} modified</span>}
+    </div>
+  )
+}
+\`\`\`
+
+> 提示：可拖拽右侧边栏左边缘大范围拉伸宽度，或在顶部切换 **文件 / Git / 侧边会话 / 浏览器 / 终端**。`
+          }
+        ]
+      }
+    ]
+  },
   {
     id: 'sess-build-check',
     workspaceId: 'ws-pi-app',

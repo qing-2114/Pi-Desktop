@@ -16,15 +16,18 @@ import type {
   UserMessage
 } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
+import { useRightPanelStore } from '@/stores/right-panel-store'
 import { PiLogo } from '@/components/common/PiLogo'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from './ProcessGroup'
 import { formatElapsedDuration } from '@/utils/format'
 
 const UserMessageView = memo(function UserMessageView({
-  msg
+  msg,
+  cwd
 }: {
   msg: UserMessage
+  cwd: string
 }) {
   return (
     <div className="flex justify-end">
@@ -55,9 +58,24 @@ const UserMessageView = memo(function UserMessageView({
           {msg.attachments && msg.attachments.length > 0 && (
             <div className="mt-2.5 flex flex-wrap gap-2">
               {msg.attachments.map((att) => (
-                <div
+                <button
                   key={att.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)]"
+                  type="button"
+                  onClick={() => {
+                    if (att.kind === 'image' && att.dataUrl) {
+                      useRightPanelStore.getState().openImagePreview({
+                        title: att.name,
+                        src: att.dataUrl,
+                        filePath: att.path
+                      })
+                    } else if (att.path) {
+                      void useRightPanelStore
+                        .getState()
+                        .openFilePreview(att.path, { baseDir: cwd })
+                    }
+                  }}
+                  title="点击在右侧边栏预览"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                 >
                   {att.kind === 'image' && att.dataUrl ? (
                     <img
@@ -71,7 +89,7 @@ const UserMessageView = memo(function UserMessageView({
                     <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
                   )}
                   <span className="max-w-[160px] truncate">{att.name}</span>
-                </div>
+                </button>
               ))}
             </div>
           )}
@@ -116,9 +134,11 @@ function groupAssistantBlocks(blocks: AssistantMessage['blocks']): RenderSegment
 function renderSegments(
   segments: RenderSegment[],
   sessionId: string,
-  cwd: string
+  cwd: string,
+  isTurnStreaming = false
 ) {
-  return segments.map((seg) => {
+  return segments.map((seg, idx) => {
+    const isLatestSegment = idx === segments.length - 1
     if (seg.kind === 'process') {
       return (
         <ProcessGroup
@@ -126,6 +146,7 @@ function renderSegments(
           blocks={seg.blocks}
           sessionId={sessionId}
           cwd={cwd}
+          isTurnStreaming={isTurnStreaming && isLatestSegment}
         />
       )
     }
@@ -149,6 +170,7 @@ function renderSegments(
         <MarkdownRenderer
           content={block.content}
           isStreaming={block.isStreaming}
+          cwd={cwd}
         />
       </div>
     )
@@ -176,7 +198,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
 
   if (msg.blocks.length === 0) {
     return (
-      <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-muted)]">
+      <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-muted)] animate-fade-pulse">
         <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse-dot" />
         <span>正在响应...</span>
       </div>
@@ -188,28 +210,34 @@ const AssistantMessageView = memo(function AssistantMessageView({
     const liveSegments = groupAssistantBlocks(msg.blocks)
     return (
       <div className="min-w-0 space-y-1.5">
-        {renderSegments(liveSegments, sessionId, cwd)}
+        {renderSegments(liveSegments, sessionId, cwd, true)}
       </div>
     )
   }
 
-  // Once completed, split into [traceBlocks before final answer] + [finalAnswerBlocks]
-  let lastTextIdx = -1
+  // Once completed, split into [traceBlocks before final answer/error] + [finalBlocks]
+  // Never hide error blocks inside the collapsed trace!
+  let lastFinalIdx = -1
   for (let i = msg.blocks.length - 1; i >= 0; i--) {
-    if (msg.blocks[i].type === 'text') {
-      lastTextIdx = i
+    if (msg.blocks[i].type === 'text' || msg.blocks[i].type === 'error') {
+      lastFinalIdx = i
       break
     }
   }
 
-  const hasTrace = lastTextIdx > 0 || (lastTextIdx === -1 && msg.blocks.length > 0)
-  const traceBlocks =
-    lastTextIdx > 0
-      ? msg.blocks.slice(0, lastTextIdx)
-      : lastTextIdx === -1
+  const rawTrace =
+    lastFinalIdx > 0
+      ? msg.blocks.slice(0, lastFinalIdx)
+      : lastFinalIdx === -1
         ? msg.blocks
         : []
-  const finalBlocks = lastTextIdx >= 0 ? msg.blocks.slice(lastTextIdx) : []
+  const errorBlocksFromTrace = rawTrace.filter((b) => b.type === 'error')
+  const traceBlocks = rawTrace.filter((b) => b.type !== 'error')
+  const finalBlocks = [
+    ...errorBlocksFromTrace,
+    ...(lastFinalIdx >= 0 ? msg.blocks.slice(lastFinalIdx) : [])
+  ]
+  const hasTrace = traceBlocks.length > 0
 
   const traceSegments = groupAssistantBlocks(traceBlocks)
   const finalSegments = groupAssistantBlocks(finalBlocks)
@@ -284,7 +312,7 @@ const MessageItem = memo(function MessageItem({
   sessionId: string
   cwd: string
 }) {
-  if (msg.role === 'user') return <UserMessageView msg={msg} />
+  if (msg.role === 'user') return <UserMessageView msg={msg} cwd={cwd} />
   if (msg.role === 'system') return <SystemNoticeView msg={msg} />
   return <AssistantMessageView msg={msg} sessionId={sessionId} cwd={cwd} />
 })

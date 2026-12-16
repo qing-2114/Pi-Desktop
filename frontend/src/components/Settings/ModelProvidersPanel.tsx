@@ -12,7 +12,6 @@ import {
   Pencil,
   Plus,
   Search,
-  Sparkles,
   Trash2,
   Wifi,
   X
@@ -23,8 +22,13 @@ import type {
   ProviderModelConfig
 } from '@/types/models'
 import { useAppStore, type ModelProviderInput } from '@/stores/app-store'
-import { formatTokens } from '@/utils/format'
+import { getDesktopAPI } from '@/services/desktop-client'
 import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
+import {
+  ModelConfigList,
+  type EditableProviderModel
+} from '@/components/Settings/ModelConfigList'
+import { ModelPickerModal } from '@/components/Settings/ModelPickerModal'
 
 const API_FORMAT_OPTIONS: Array<SelectOption<ProviderApiFormat>> = [
   { value: 'openai-completions', label: 'OpenAI Chat Completions' },
@@ -47,14 +51,18 @@ const SAMPLE_MODELS_BY_FORMAT: Record<ProviderApiFormat, ProviderModelConfig[]> 
       name: 'DeepSeek Chat',
       reasoning: false,
       contextWindow: 128000,
-      inputModalities: ['text']
+      maxTokens: 8192,
+      inputModalities: ['text'],
+      ownedBy: 'deepseek'
     },
     {
       id: 'deepseek-reasoner',
       name: 'DeepSeek Reasoner',
       reasoning: true,
       contextWindow: 128000,
-      inputModalities: ['text']
+      maxTokens: 64000,
+      inputModalities: ['text'],
+      ownedBy: 'deepseek'
     }
   ],
   'openai-responses': [
@@ -63,14 +71,27 @@ const SAMPLE_MODELS_BY_FORMAT: Record<ProviderApiFormat, ProviderModelConfig[]> 
       name: 'GPT-4.1',
       reasoning: false,
       contextWindow: 1000000,
-      inputModalities: ['text', 'image']
+      maxTokens: 32768,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'openai'
     },
     {
       id: 'o3',
       name: 'o3',
       reasoning: true,
       contextWindow: 200000,
-      inputModalities: ['text', 'image']
+      maxTokens: 100000,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'openai'
+    },
+    {
+      id: 'o4-mini',
+      name: 'o4-mini',
+      reasoning: true,
+      contextWindow: 200000,
+      maxTokens: 100000,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'openai'
     }
   ],
   'anthropic-messages': [
@@ -79,14 +100,27 @@ const SAMPLE_MODELS_BY_FORMAT: Record<ProviderApiFormat, ProviderModelConfig[]> 
       name: 'Claude Sonnet 4',
       reasoning: true,
       contextWindow: 200000,
-      inputModalities: ['text', 'image']
+      maxTokens: 64000,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'anthropic'
     },
     {
       id: 'claude-opus-4-20250514',
       name: 'Claude Opus 4',
       reasoning: true,
       contextWindow: 200000,
-      inputModalities: ['text', 'image']
+      maxTokens: 32000,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'anthropic'
+    },
+    {
+      id: 'claude-3-5-haiku-latest',
+      name: 'Claude 3.5 Haiku',
+      reasoning: false,
+      contextWindow: 200000,
+      maxTokens: 8192,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'anthropic'
     }
   ],
   'google-generative-ai': [
@@ -95,14 +129,18 @@ const SAMPLE_MODELS_BY_FORMAT: Record<ProviderApiFormat, ProviderModelConfig[]> 
       name: 'Gemini 2.5 Pro',
       reasoning: true,
       contextWindow: 1000000,
-      inputModalities: ['text', 'image']
+      maxTokens: 65536,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'google'
     },
     {
       id: 'gemini-2.5-flash',
       name: 'Gemini 2.5 Flash',
       reasoning: true,
       contextWindow: 1000000,
-      inputModalities: ['text', 'image']
+      maxTokens: 65536,
+      inputModalities: ['text', 'image'],
+      ownedBy: 'google'
     }
   ]
 }
@@ -113,7 +151,21 @@ interface ProviderFormState {
   apiFormat: ProviderApiFormat
   apiKey: string
   baseUrl: string
-  models: ProviderModelConfig[]
+  models: EditableProviderModel[]
+}
+
+function makeModelKey(): string {
+  return `mk-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+function toEditableModel(m: ProviderModelConfig): EditableProviderModel {
+  return {
+    ...m,
+    maxTokens: m.maxTokens ?? 16384,
+    contextWindow: m.contextWindow ?? 128000,
+    inputModalities: m.inputModalities ?? ['text'],
+    _key: makeModelKey()
+  }
 }
 
 type ConnectivityCheckState =
@@ -167,15 +219,13 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
   const [form, setForm] = useState<ProviderFormState>(EMPTY_FORM)
   const [showApiKey, setShowApiKey] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
-  const [fetchingModels, setFetchingModels] = useState(false)
+  const [expandedModelKeys, setExpandedModelKeys] = useState<Record<string, boolean>>({})
 
-  // Inline "add model" sub-form
-  const [addingModel, setAddingModel] = useState(false)
-  const [newModelId, setNewModelId] = useState('')
-  const [newModelName, setNewModelName] = useState('')
-  const [newModelCtx, setNewModelCtx] = useState('128000')
-  const [newModelReasoning, setNewModelReasoning] = useState(false)
-  const [newModelImage, setNewModelImage] = useState(true)
+  // Model Picker Modal states
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [fetchingModels, setFetchingModels] = useState(false)
+  const [pickerError, setPickerError] = useState<string | null>(null)
+  const [pickerModels, setPickerModels] = useState<ProviderModelConfig[]>([])
 
   const menuContainerRef = useRef<HTMLDivElement>(null)
 
@@ -200,21 +250,17 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
 
   // Allow Escape to return from form view to list view before closing modal
   useEffect(() => {
-    if (view !== 'form') return
+    if (view !== 'form' || pickerOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopImmediatePropagation()
-        if (addingModel) {
-          setAddingModel(false)
-        } else {
-          setView('list')
-          setEditingId(null)
-        }
+        setView('list')
+        setEditingId(null)
       }
     }
     window.addEventListener('keydown', onKeyDown, true)
     return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [view, addingModel])
+  }, [view, pickerOpen])
 
   const filteredProviders = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -234,15 +280,18 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
   const openAddForm = () => {
     setEditingId(null)
     setForm(EMPTY_FORM)
+    setExpandedModelKeys({})
     setShowApiKey(false)
     setFormError(null)
-    setAddingModel(false)
+    setPickerOpen(false)
+    setPickerError(null)
     setOpenMenuId(null)
     setConfirmDeleteId(null)
     setView('form')
   }
 
   const openEditForm = (provider: ModelProvider) => {
+    const editableModels = provider.models.map((m) => toEditableModel(m))
     setEditingId(provider.id)
     setForm({
       name: provider.name,
@@ -250,11 +299,13 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
       apiFormat: provider.apiFormat,
       apiKey: provider.apiKey,
       baseUrl: provider.baseUrl,
-      models: provider.models.map((m) => ({ ...m }))
+      models: editableModels
     })
+    setExpandedModelKeys({})
     setShowApiKey(false)
     setFormError(null)
-    setAddingModel(false)
+    setPickerOpen(false)
+    setPickerError(null)
     setOpenMenuId(null)
     setConfirmDeleteId(null)
     setView('form')
@@ -263,11 +314,11 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
   const backToList = () => {
     setView('list')
     setEditingId(null)
-    setAddingModel(false)
+    setPickerOpen(false)
     setFormError(null)
   }
 
-  const handleSaveProvider = () => {
+  const handleSaveProvider = async () => {
     const name = form.name.trim()
     const baseUrl = form.baseUrl.trim()
     if (!name) {
@@ -278,87 +329,206 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
       setFormError('请填写 Base URL')
       return
     }
+
+    const cleanedModels: ProviderModelConfig[] = []
+    const seenIds = new Set<string>()
+    for (const m of form.models) {
+      const id = m.id.trim()
+      if (!id) {
+        setFormError('存在未填写模型 ID 的配置项，请补全或删除空行')
+        return
+      }
+      if (seenIds.has(id)) {
+        setFormError(`模型 ID「${id}」重复，请检查`)
+        return
+      }
+      seenIds.add(id)
+      const ctx = m.contextWindow && m.contextWindow > 0 ? m.contextWindow : 128000
+      const maxOut = m.maxTokens && m.maxTokens > 0 ? m.maxTokens : 16384
+      cleanedModels.push({
+        id,
+        name: m.name.trim() || id,
+        reasoning: Boolean(m.reasoning),
+        contextWindow: ctx,
+        maxTokens: maxOut,
+        inputModalities: m.inputModalities?.length ? m.inputModalities : ['text'],
+        thinkingLevelMap: m.thinkingLevelMap,
+        ownedBy: m.ownedBy,
+        isDefault: m.isDefault
+      })
+    }
+
     const payload: ModelProviderInput = {
       name,
       note: form.note.trim() || undefined,
       apiFormat: form.apiFormat,
       apiKey: form.apiKey,
       baseUrl,
-      models: form.models
+      models: cleanedModels
     }
     if (editingId) {
-      updateProvider(editingId, payload)
+      await updateProvider(editingId, payload)
     } else {
-      addProvider(payload)
+      await addProvider(payload)
     }
     backToList()
   }
 
-  const handleFetchModelsMock = () => {
+  const fetchCatalogForPicker = async () => {
     if (fetchingModels) return
+    const api = getDesktopAPI()
+    setPickerError(null)
+
+    if (api) {
+      const baseUrl = form.baseUrl.trim()
+      if (!baseUrl) {
+        setPickerError('请先在表单中填写 Base URL 再获取模型列表')
+        return
+      }
+      setFetchingModels(true)
+      try {
+        const fetched = await api.provider.fetchModels({
+          apiFormat: form.apiFormat,
+          baseUrl,
+          apiKey: form.apiKey.trim()
+        })
+        setPickerModels(fetched)
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        setPickerError(reason)
+      } finally {
+        setFetchingModels(false)
+      }
+      return
+    }
+
     setFetchingModels(true)
     window.setTimeout(() => {
       const samples = SAMPLE_MODELS_BY_FORMAT[form.apiFormat] ?? []
-      let addedCount = 0
-      setForm((prev) => {
-        const existingIds = new Set(prev.models.map((m) => m.id))
-        const toAdd = samples.filter((s) => !existingIds.has(s.id))
-        addedCount = toAdd.length
-        return {
-          ...prev,
-          models: [...prev.models, ...toAdd]
-        }
-      })
+      setPickerModels(samples)
       setFetchingModels(false)
-      if (addedCount > 0) {
-        pushToast(`已获取 ${addedCount} 个示例模型（预览模式）`, 'success')
-      } else {
-        pushToast('当前接口格式的示例模型已全部在列表中', 'info')
+    }, 260)
+  }
+
+  const handleOpenModelPicker = () => {
+    setFormError(null)
+    setPickerOpen(true)
+    void fetchCatalogForPicker()
+  }
+
+  const handleApplyPickedModels = (
+    selectedIds: string[],
+    catalog: ProviderModelConfig[]
+  ) => {
+    const selectedSet = new Set(selectedIds)
+    const catalogMap = new Map(catalog.map((m) => [m.id, m]))
+    const catalogIds = new Set(catalog.map((m) => m.id))
+
+    setForm((prev) => {
+      // Keep existing configured models that are still selected (or not in this catalog)
+      const kept = prev.models.filter((m) => {
+        const id = m.id.trim()
+        if (!id) return true
+        if (catalogIds.has(id)) {
+          return selectedSet.has(id)
+        }
+        return true
+      })
+      const existingIds = new Set(kept.map((m) => m.id.trim()))
+      const added: EditableProviderModel[] = []
+      for (const id of selectedIds) {
+        if (!existingIds.has(id)) {
+          const entry = catalogMap.get(id)
+          if (entry) {
+            added.push(toEditableModel(entry))
+          }
+        }
       }
-    }, 320)
+      return {
+        ...prev,
+        models: [...kept, ...added]
+      }
+    })
+
+    setPickerOpen(false)
+    pushToast(`已更新模型配置（共选 ${selectedIds.length} 项）`, 'success')
   }
 
-  const handleConfirmAddModel = () => {
-    const id = newModelId.trim()
-    if (!id) return
-    if (form.models.some((m) => m.id === id)) {
-      pushToast(`模型「${id}」已存在`, 'warning')
-      return
-    }
-    const parsedCtx = Number.parseInt(newModelCtx.trim(), 10)
-    const entry: ProviderModelConfig = {
-      id,
-      name: newModelName.trim() || id,
-      reasoning: newModelReasoning,
-      contextWindow: Number.isFinite(parsedCtx) && parsedCtx > 0 ? parsedCtx : 128000,
-      inputModalities: newModelImage ? ['text', 'image'] : ['text']
-    }
+  const handleAddEmptyModelRow = () => {
+    const newRow = toEditableModel({
+      id: '',
+      name: '',
+      reasoning: false,
+      contextWindow: 128000,
+      maxTokens: 16384,
+      inputModalities: ['text', 'image']
+    })
     setForm((prev) => ({
       ...prev,
-      models: [...prev.models, entry]
+      models: [...prev.models, newRow]
     }))
-    setNewModelId('')
-    setNewModelName('')
-    setNewModelCtx('128000')
-    setNewModelReasoning(false)
-    setNewModelImage(true)
-    setAddingModel(false)
+    setExpandedModelKeys((prev) => ({ ...prev, [newRow._key]: true }))
   }
 
-  const handleRemoveModel = (modelId: string) => {
+  const handleChangeModelRow = (
+    key: string,
+    updater: (prev: EditableProviderModel) => EditableProviderModel
+  ) => {
     setForm((prev) => ({
       ...prev,
-      models: prev.models.filter((m) => m.id !== modelId)
+      models: prev.models.map((m) => (m._key === key ? updater(m) : m))
     }))
   }
 
-  const handleCheckConnectivity = (provider: ModelProvider) => {
+  const handleRemoveModelRow = (key: string) => {
+    setForm((prev) => ({
+      ...prev,
+      models: prev.models.filter((m) => m._key !== key)
+    }))
+    setExpandedModelKeys((prev) => {
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+
+  const handleCheckConnectivity = async (provider: ModelProvider) => {
     if (checkStates[provider.id]?.status === 'checking') return
     setOpenMenuId(null)
     setCheckStates((prev) => ({
       ...prev,
       [provider.id]: { status: 'checking' }
     }))
+
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        const res = await api.provider.checkConnectivity(provider.id)
+        if (res.ok) {
+          const latencyMs = res.latencyMs ?? 1
+          setCheckStates((prev) => ({
+            ...prev,
+            [provider.id]: { status: 'ok', latencyMs }
+          }))
+          pushToast(`「${provider.name}」连通性正常（${latencyMs}ms）`, 'success')
+        } else {
+          const reason = res.error ?? '无法连接到该接口'
+          setCheckStates((prev) => ({
+            ...prev,
+            [provider.id]: { status: 'error', reason }
+          }))
+          pushToast(`「${provider.name}」连通性检测失败：${reason}`, 'error')
+        }
+      } catch (err) {
+        const reason = err instanceof Error ? err.message : String(err)
+        setCheckStates((prev) => ({
+          ...prev,
+          [provider.id]: { status: 'error', reason }
+        }))
+        pushToast(`「${provider.name}」连通性检测失败：${reason}`, 'error')
+      }
+      return
+    }
 
     window.setTimeout(() => {
       let validUrl = false
@@ -565,7 +735,7 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleFetchModelsMock}
+                  onClick={handleOpenModelPicker}
                   disabled={fetchingModels}
                   className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)] disabled:opacity-60"
                 >
@@ -578,7 +748,7 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
                 </button>
                 <button
                   type="button"
-                  onClick={() => setAddingModel((v) => !v)}
+                  onClick={handleAddEmptyModelRow}
                   className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]"
                 >
                   <Plus className="h-3 w-3" />
@@ -587,152 +757,19 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
               </div>
             </div>
 
-            {/* Inline Add Model Form */}
-            {addingModel && (
-              <div className="mt-3 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3 space-y-2.5 animate-fade-in-up">
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                      模型 ID <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={newModelId}
-                      onChange={(e) => setNewModelId(e.target.value)}
-                      placeholder="例如: deepseek-chat"
-                      autoFocus
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          handleConfirmAddModel()
-                        }
-                      }}
-                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:font-sans placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] text-[var(--text-secondary)]">
-                      显示名称（可选）
-                    </label>
-                    <input
-                      type="text"
-                      value={newModelName}
-                      onChange={(e) => setNewModelName(e.target.value)}
-                      placeholder="默认与模型 ID 一致"
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          handleConfirmAddModel()
-                        }
-                      }}
-                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-strong)] focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex flex-wrap items-center gap-3 text-[11.5px] text-[var(--text-secondary)]">
-                    <label className="inline-flex items-center gap-1.5">
-                      <span>上下文</span>
-                      <input
-                        type="number"
-                        min={1024}
-                        step={1000}
-                        value={newModelCtx}
-                        onChange={(e) => setNewModelCtx(e.target.value)}
-                        className="h-7 w-24 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 font-mono text-[11px] text-[var(--text-primary)] focus:border-[var(--border-strong)] focus:outline-none"
-                      />
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
-                      <input
-                        type="checkbox"
-                        checked={newModelReasoning}
-                        onChange={(e) => setNewModelReasoning(e.target.checked)}
-                        className="accent-[var(--accent)]"
-                      />
-                      <span>推理能力</span>
-                    </label>
-                    <label className="inline-flex cursor-pointer items-center gap-1.5 select-none">
-                      <input
-                        type="checkbox"
-                        checked={newModelImage}
-                        onChange={(e) => setNewModelImage(e.target.checked)}
-                        className="accent-[var(--accent)]"
-                      />
-                      <span>图像输入</span>
-                    </label>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setAddingModel(false)}
-                      className="h-7 rounded-lg px-2.5 text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      disabled={!newModelId.trim()}
-                      onClick={handleConfirmAddModel}
-                      className="h-7 rounded-lg bg-[var(--accent)] px-3 text-xs font-medium text-[var(--accent-foreground)] transition-opacity hover:opacity-90 disabled:opacity-40"
-                    >
-                      确认添加
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )}
-
-            {/* Configured Models List */}
-            {form.models.length === 0 ? (
-              <div className="mt-3 py-3 text-xs text-[var(--text-muted)]">
-                暂无模型配置
-              </div>
-            ) : (
-              <div className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]">
-                {form.models.map((m) => (
-                  <div
-                    key={m.id}
-                    className="flex items-center justify-between gap-3 px-3 py-2 text-xs"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate font-medium text-[var(--text-primary)]">
-                          {m.name || m.id}
-                        </span>
-                        {m.reasoning && (
-                          <span className="inline-flex items-center gap-0.5 rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent)]">
-                            <Sparkles className="h-2.5 w-2.5" />
-                            推理
-                          </span>
-                        )}
-                        {m.inputModalities?.includes('image') && (
-                          <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
-                            图像
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-[var(--text-muted)]">
-                        <span className="truncate">{m.id}</span>
-                        {m.contextWindow && (
-                          <span>· {formatTokens(m.contextWindow)}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveModel(m.id)}
-                      aria-label={`移除模型 ${m.name || m.id}`}
-                      className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            {/* Expandable Inline-Editable Models List */}
+            <ModelConfigList
+              models={form.models}
+              expandedKeys={expandedModelKeys}
+              onToggleExpand={(key) =>
+                setExpandedModelKeys((prev) => ({
+                  ...prev,
+                  [key]: !prev[key]
+                }))
+              }
+              onChangeModel={handleChangeModelRow}
+              onRemoveModel={handleRemoveModelRow}
+            />
           </div>
         </div>
 
@@ -747,12 +784,27 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
           </button>
           <button
             type="button"
-            onClick={handleSaveProvider}
+            onClick={() => void handleSaveProvider()}
             className="h-8 rounded-lg bg-[var(--accent)] px-4 text-xs font-medium text-[var(--accent-foreground)] transition-opacity hover:opacity-90"
           >
             {isEdit ? '保存更改' : '保存供应商'}
           </button>
         </div>
+
+        {/* Model Selection Modal */}
+        <ModelPickerModal
+          open={pickerOpen}
+          loading={fetchingModels}
+          error={pickerError}
+          availableModels={pickerModels}
+          initialSelectedIds={form.models
+            .map((m) => m.id.trim())
+            .filter(Boolean)}
+          fallbackOwnerLabel={form.name.trim().toLowerCase() || undefined}
+          onRefresh={() => void fetchCatalogForPicker()}
+          onClose={() => setPickerOpen(false)}
+          onApply={handleApplyPickedModels}
+        />
       </div>
     )
   }
@@ -890,9 +942,17 @@ export function ModelProvidersPanel({ onEditingChange }: ModelProvidersPanelProp
                         <span className="rounded bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                           {API_FORMAT_LABELS[provider.apiFormat]}
                         </span>
-                        <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                        <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
                           {provider.models.length} 模型
                         </span>
+                        {provider.note?.trim() && (
+                          <span
+                            title={provider.note.trim()}
+                            className="min-w-0 truncate text-[11px] text-[var(--text-muted)]"
+                          >
+                            · {provider.note.trim()}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[11.5px] text-[var(--text-secondary)]">
                         {provider.baseUrl}

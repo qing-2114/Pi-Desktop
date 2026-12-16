@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Folder, FolderPlus, X } from 'lucide-react'
 import { useAppStore } from '@/stores/app-store'
+import { getDesktopAPI } from '@/services/desktop-client'
 
 interface SelectedFolder {
   id: string
@@ -66,6 +67,25 @@ export function AddWorkspaceModal() {
   }
 
   const handlePickDirectory = async () => {
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        setPicking(true)
+        const picked = await api.workspace.pickDirectory()
+        if (picked) {
+          addSelectedFolder(picked.name, picked.path)
+        }
+      } catch (err) {
+        pushToast(
+          `打开目录选择器失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+      } finally {
+        setPicking(false)
+      }
+      return
+    }
+
     if (typeof window.showDirectoryPicker === 'function') {
       try {
         setPicking(true)

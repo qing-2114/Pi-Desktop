@@ -1,10 +1,19 @@
 import { memo, useEffect, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
-import { Check, Copy } from 'lucide-react'
+import { Check, Copy, PanelRight } from 'lucide-react'
 import type { Highlighter } from 'shiki'
 import { useAppStore } from '@/stores/app-store'
+import { useRightPanelStore } from '@/stores/right-panel-store'
+import { getDesktopAPI } from '@/services/desktop-client'
 import { resolveTheme } from '@/utils/format'
+import {
+  isExternalWebHref,
+  isLikelyLocalFilePath,
+  isLocalFileHref,
+  openExternalLink,
+  openFileContextMenu
+} from '@/components/common/FileContextMenu'
 
 let highlighterPromise: Promise<Highlighter> | null = null
 
@@ -100,23 +109,39 @@ function ShikiCodeBlock({
         <span className="font-mono text-[11px] font-medium lowercase text-[var(--text-secondary)]">
           {lang || 'text'}
         </span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-        >
-          {copied ? (
-            <>
-              <Check className="h-3 w-3 text-[var(--status-success)]" />
-              <span className="text-[var(--status-success)]">已复制</span>
-            </>
-          ) : (
-            <>
-              <Copy className="h-3 w-3" />
-              <span>复制</span>
-            </>
-          )}
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() =>
+              useRightPanelStore.getState().openCodeSnippet({
+                language: lang || 'text',
+                content: code
+              })
+            }
+            title="在右侧边栏预览代码"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <PanelRight className="h-3 w-3" />
+            <span>预览</span>
+          </button>
+          <button
+            type="button"
+            onClick={handleCopy}
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            {copied ? (
+              <>
+                <Check className="h-3 w-3 text-[var(--status-success)]" />
+                <span className="text-[var(--status-success)]">已复制</span>
+              </>
+            ) : (
+              <>
+                <Copy className="h-3 w-3" />
+                <span>复制</span>
+              </>
+            )}
+          </button>
+        </div>
       </div>
       {html ? (
         <div
@@ -135,21 +160,161 @@ function ShikiCodeBlock({
 interface MarkdownRendererProps {
   content: string
   isStreaming?: boolean
+  cwd?: string
+}
+
+function safeMarkdownUrlTransform(url: string): string {
+  const trimmed = url.trim()
+  if (!trimmed) return ''
+  if (/^(javascript|vbscript|data):/i.test(trimmed)) {
+    return ''
+  }
+  return trimmed
+}
+
+function MarkdownImage({
+  src,
+  alt,
+  cwd,
+  className,
+  onClick,
+  ...props
+}: React.ImgHTMLAttributes<HTMLImageElement> & { cwd?: string }) {
+  const targetSrc = (src ?? '').trim()
+  const isRemoteOrData = /^(https?:|data:|blob:)/i.test(targetSrc)
+  const [resolvedSrc, setResolvedSrc] = useState<string>(
+    isRemoteOrData ? targetSrc : ''
+  )
+
+  useEffect(() => {
+    if (!targetSrc) {
+      setResolvedSrc('')
+      return
+    }
+    if (isRemoteOrData) {
+      setResolvedSrc(targetSrc)
+      return
+    }
+    const api = getDesktopAPI()
+    if (!api) {
+      setResolvedSrc(targetSrc)
+      return
+    }
+    let cancelled = false
+    api.fs
+      .readPreview(targetSrc, cwd)
+      .then((res) => {
+        if (!cancelled && res.dataUrl) {
+          setResolvedSrc(res.dataUrl)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setResolvedSrc('')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [targetSrc, isRemoteOrData, cwd])
+
+  return (
+    <img
+      src={resolvedSrc || targetSrc}
+      alt={alt ?? ''}
+      onClick={(e) => {
+        onClick?.(e)
+        if (e.defaultPrevented || !targetSrc) return
+        if (isRemoteOrData) {
+          useRightPanelStore.getState().openImagePreview({
+            title: alt || '图片预览',
+            src: targetSrc
+          })
+        } else {
+          void useRightPanelStore
+            .getState()
+            .openFilePreview(targetSrc, { baseDir: cwd })
+        }
+      }}
+      title="点击在右侧边栏放大预览"
+      className={`my-2 max-w-full cursor-zoom-in rounded-lg border border-[var(--border-subtle)] ${className ?? ''}`}
+      {...props}
+    />
+  )
 }
 
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
-  isStreaming = false
+  isStreaming = false,
+  cwd
 }: MarkdownRendererProps) {
   return (
-    <div className="pi-markdown">
+    <div
+      className={
+        isStreaming
+          ? 'pi-markdown pi-markdown-streaming animate-stream-fade'
+          : 'pi-markdown'
+      }
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        urlTransform={safeMarkdownUrlTransform}
         components={{
           pre({ children }) {
             return <>{children}</>
           },
-          code({ className, children, ...props }) {
+          a({ href, children, onClick, onContextMenu, ...props }) {
+            const targetHref = href?.trim() ?? ''
+            const isLocal = isLocalFileHref(targetHref)
+            const isExternal = isExternalWebHref(targetHref)
+
+            return (
+              <a
+                href={targetHref}
+                onClick={(e) => {
+                  onClick?.(e)
+                  if (e.defaultPrevented) return
+                  if (isExternal) {
+                    e.preventDefault()
+                    void openExternalLink(targetHref)
+                  } else if (isLocal) {
+                    e.preventDefault()
+                    void useRightPanelStore
+                      .getState()
+                      .openFilePreview(targetHref, { baseDir: cwd })
+                  }
+                }}
+                onContextMenu={(e) => {
+                  onContextMenu?.(e)
+                  if (isLocal) {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    openFileContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      targetPath: targetHref,
+                      baseDir: cwd
+                    })
+                  }
+                }}
+                title={isLocal ? '左键在右侧边栏预览，右键查看更多选项' : props.title}
+                {...props}
+              >
+                {children}
+              </a>
+            )
+          },
+          img({ src, alt, onClick, className, ...props }) {
+            return (
+              <MarkdownImage
+                src={src}
+                alt={alt}
+                cwd={cwd}
+                onClick={onClick}
+                className={className}
+                {...props}
+              />
+            )
+          },
+          code({ className, children, onClick, onContextMenu, ...props }) {
             const match = /language-([\w-]+)/.exec(className ?? '')
             const raw = String(children).replace(/\n$/, '')
             const isBlock = Boolean(match) || raw.includes('\n')
@@ -162,8 +327,43 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
                 />
               )
             }
+            const isFilePath = isLikelyLocalFilePath(raw)
             return (
-              <code className={className} {...props}>
+              <code
+                className={
+                  isFilePath
+                    ? `${className ?? ''} cursor-pointer transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]`
+                    : className
+                }
+                onClick={
+                  isFilePath
+                    ? (e) => {
+                        onClick?.(e)
+                        if (e.defaultPrevented) return
+                        void useRightPanelStore
+                          .getState()
+                          .openFilePreview(raw.trim(), { baseDir: cwd })
+                      }
+                    : onClick
+                }
+                onContextMenu={
+                  isFilePath
+                    ? (e) => {
+                        onContextMenu?.(e)
+                        e.preventDefault()
+                        e.stopPropagation()
+                        openFileContextMenu({
+                          x: e.clientX,
+                          y: e.clientY,
+                          targetPath: raw.trim(),
+                          baseDir: cwd
+                        })
+                      }
+                    : onContextMenu
+                }
+                title={isFilePath ? '左键在右侧边栏预览，右键查看更多选项' : props.title}
+                {...props}
+              >
                 {children}
               </code>
             )
@@ -172,9 +372,6 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
       >
         {content}
       </ReactMarkdown>
-      {isStreaming && (
-        <span className="ml-0.5 inline-block h-4 w-1.5 translate-y-0.5 rounded-xs bg-[var(--accent)] animate-pulse" />
-      )}
     </div>
   )
 })

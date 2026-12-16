@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
 import {
+  Archive,
   CheckCircle2,
   Cpu,
+  FileText,
   Info,
   Loader2,
   Monitor,
@@ -14,12 +16,18 @@ import {
   X
 } from 'lucide-react'
 import type { AppTheme, ThinkingLevel } from '@/types/models'
-import { useAppStore, type SettingsTabId } from '@/stores/app-store'
+import {
+  resolveDefaultModel,
+  useAppStore,
+  type SettingsTabId
+} from '@/stores/app-store'
 import { ALL_PLUGINS } from '@/plugins/registry'
 import { createPluginContext } from '@/plugins/context'
 import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
 import { PiLogo } from '@/components/common/PiLogo'
 import { ModelProvidersPanel } from '@/components/Settings/ModelProvidersPanel'
+import { GlobalInstructionsPanel } from '@/components/Settings/GlobalInstructionsPanel'
+import { ArchivedSessionsPanel } from '@/components/Settings/ArchivedSessionsPanel'
 
 const SEND_SHORTCUT_OPTIONS: Array<SelectOption<'enter' | 'mod+enter'>> = [
   { value: 'enter', label: 'Enter 发送 / Shift+Enter 换行' },
@@ -32,13 +40,16 @@ const THINKING_LEVEL_OPTIONS: Array<SelectOption<ThinkingLevel>> = [
   { value: 'low', label: 'Low' },
   { value: 'medium', label: 'Medium' },
   { value: 'high', label: 'High' },
-  { value: 'xhigh', label: 'X-High' }
+  { value: 'xhigh', label: 'X-High' },
+  { value: 'max', label: 'Max' }
 ]
 
 const TABS: Array<{ id: SettingsTabId; label: string; icon: typeof Sliders }> = [
   { id: 'general', label: '通用设置', icon: Sliders },
   { id: 'models', label: '模型供应商', icon: Cpu },
   { id: 'plugins', label: '插件管理', icon: Puzzle },
+  { id: 'instructions', label: '个性化指令', icon: FileText },
+  { id: 'archived', label: '已归档会话', icon: Archive },
   { id: 'about', label: '关于版本', icon: Info }
 ]
 
@@ -47,13 +58,50 @@ export function SettingsModal() {
     settingsOpen,
     settingsTab,
     settings,
+    models,
+    sessions,
+    activeSessionId,
     runtimeInfo,
     setSettingsOpen,
     updateSettings,
+    setSessionModel,
     togglePlugin,
     deletePlugin,
     pushToast
   } = useAppStore()
+
+  const defaultModelOptions: Array<SelectOption<string>> = models.map((m) => ({
+    value: `${m.providerId ?? m.provider}::${m.id}`,
+    label: m.name || m.id,
+    meta: m.provider
+  }))
+
+  const activeDefaultModel = resolveDefaultModel(models, settings.defaultModel)
+  const selectedDefaultModelValue = activeDefaultModel
+    ? `${activeDefaultModel.providerId ?? activeDefaultModel.provider}::${activeDefaultModel.id}`
+    : ''
+
+  const handleSelectDefaultModel = (encoded: string) => {
+    const picked = models.find(
+      (m) => `${m.providerId ?? m.provider}::${m.id}` === encoded
+    )
+    if (!picked) return
+    updateSettings({
+      defaultModel: {
+        provider: picked.providerId ?? picked.provider,
+        id: picked.id
+      }
+    })
+    const activeSess = sessions[activeSessionId]
+    if (
+      activeSess &&
+      activeSess.status === 'idle' &&
+      activeSess.messageCount === 0 &&
+      activeSess.messages.length === 0
+    ) {
+      setSessionModel(activeSess.id, picked)
+    }
+  }
   const [confirmDeletePluginId, setConfirmDeletePluginId] = useState<string | null>(null)
   const [updateState, setUpdateState] = useState<
     | { status: 'idle' }
@@ -156,6 +204,14 @@ export function SettingsModal() {
             <div className="min-h-0 flex-1 overflow-hidden">
               <ModelProvidersPanel />
             </div>
+          ) : settingsTab === 'instructions' ? (
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <GlobalInstructionsPanel />
+            </div>
+          ) : settingsTab === 'archived' ? (
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <ArchivedSessionsPanel />
+            </div>
           ) : (
             <div className="flex-1 overflow-y-auto p-5">
               {settingsTab === 'general' && (
@@ -240,6 +296,28 @@ export function SettingsModal() {
                     value={settings.sendShortcut}
                     options={SEND_SHORTCUT_OPTIONS}
                     onChange={(sendShortcut) => updateSettings({ sendShortcut })}
+                  />
+                </div>
+
+                {/* Default Model */}
+                <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-5">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      默认模型
+                    </div>
+                    <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                      新建会话时自动应用的默认对话模型
+                    </div>
+                  </div>
+                  <CustomSelect
+                    ariaLabel="默认模型"
+                    value={selectedDefaultModelValue}
+                    options={defaultModelOptions}
+                    onChange={handleSelectDefaultModel}
+                    disabled={defaultModelOptions.length === 0}
+                    placeholder="暂无可用模型"
+                    className="min-w-[160px] max-w-[240px]"
+                    menuMinWidth={220}
                   />
                 </div>
 

@@ -5,6 +5,7 @@ import { Check, ChevronDown } from 'lucide-react'
 export interface SelectOption<T extends string> {
   value: T
   label: string
+  meta?: string
 }
 
 interface CustomSelectProps<T extends string> {
@@ -14,6 +15,8 @@ interface CustomSelectProps<T extends string> {
   ariaLabel?: string
   className?: string
   menuMinWidth?: number
+  disabled?: boolean
+  placeholder?: string
 }
 
 export function CustomSelect<T extends string>({
@@ -22,7 +25,9 @@ export function CustomSelect<T extends string>({
   onChange,
   ariaLabel,
   className = '',
-  menuMinWidth
+  menuMinWidth,
+  disabled = false,
+  placeholder = '请选择'
 }: CustomSelectProps<T>) {
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(() =>
@@ -133,17 +138,21 @@ export function CustomSelect<T extends string>({
         ref={triggerRef}
         type="button"
         role="combobox"
+        disabled={disabled || options.length === 0}
         aria-label={ariaLabel}
         aria-expanded={open}
         aria-haspopup="listbox"
-        onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center justify-between gap-2.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors ${
+        onClick={() => {
+          if (disabled || options.length === 0) return
+          setOpen((v) => !v)
+        }}
+        className={`inline-flex items-center justify-between gap-2.5 rounded-lg border px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
           open
             ? 'border-[var(--border-strong)] bg-[var(--bg-surface-hover)]'
             : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface-hover)]'
         } ${className}`}
       >
-        <span className="truncate">{selectedOption?.label}</span>
+        <span className="truncate">{selectedOption?.label ?? placeholder}</span>
         <ChevronDown
           className={`h-3.5 w-3.5 shrink-0 text-[var(--text-muted)] transition-transform duration-150 ${
             open ? 'rotate-180' : ''
@@ -183,8 +192,15 @@ export function CustomSelect<T extends string>({
                         : 'text-[var(--text-primary)] hover:bg-[var(--bg-surface)]'
                   }`}
                 >
-                  <span className="truncate">{opt.label}</span>
-                  {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  <span className="min-w-0 truncate">{opt.label}</span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    {opt.meta && (
+                      <span className="text-[11px] font-normal text-[var(--text-muted)]">
+                        {opt.meta}
+                      </span>
+                    )}
+                    {selected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                  </span>
                 </button>
               )
             })}

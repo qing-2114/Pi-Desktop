@@ -1,0 +1,50 @@
+appId: com.piapp.desktop
+productName: Pi Desktop
+copyright: Copyright © 2026 Pi Desktop
+directories:
+  buildResources: build
+  output: releases
+files:
+  - out/**/*
+  - package.json
+  - '!frontend/**'
+  - '!src/**'
+  - '!docs/**'
+  - '!models/**'
+  - '!plugins/**'
+  - '!sessions/**'
+  - '!releases/**'
+  - '!**/*.map'
+asar: true
+asarUnpack:
+  - '**/*.node'
+  - '**/*.wasm'
+  - 'node_modules/@earendil-works/**/*'
+  - 'node_modules/@silvia-odwyer/**/*'
+  - 'node_modules/quickjs-wasi/**/*'
+  - 'node_modules/jiti/**/*'
+extraResources:
+  - from: build/icon.ico
+    to: icon.ico
+  - from: build/icon.png
+    to: icon.png
+  - from: AGENTS.md
+    to: AGENTS.md
+win:
+  icon: build/icon.ico
+  signAndEditExecutable: true
+  artifactName: Pi-Desktop-Setup-${version}.${ext}
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Pi Desktop
+  uninstallDisplayName: Pi Desktop
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico

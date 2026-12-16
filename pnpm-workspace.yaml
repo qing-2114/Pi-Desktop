@@ -1,0 +1,10 @@
+nodeLinker: hoisted
+allowBuilds:
+  electron: true
+  electron-winstaller: false
+  esbuild: true
+  protobufjs: true
+onlyBuiltDependencies:
+  - electron
+  - esbuild
+  - protobufjs

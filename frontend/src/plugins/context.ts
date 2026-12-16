@@ -1,5 +1,6 @@
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
+import { getDesktopAPI } from '@/services/desktop-client'
 
 export function createPluginContext(pluginId: string): RendererPluginContext {
   const state = useAppStore.getState()
@@ -8,6 +9,13 @@ export function createPluginContext(pluginId: string): RendererPluginContext {
     pluginId,
     activeSessionId: state.activeSessionId,
     activeWorkspacePath: activeWs?.path ?? null,
+    invoke: async <TResult = unknown>(action: string, payload?: unknown) => {
+      const api = getDesktopAPI()
+      if (!api) {
+        throw new Error('插件后端调用仅在 Electron 运行模式下可用')
+      }
+      return api.plugin.invoke<TResult>(pluginId, action, payload)
+    },
     notify: (message, level = 'info', title) => {
       useAppStore.getState().pushToast(message, level, title)
     },

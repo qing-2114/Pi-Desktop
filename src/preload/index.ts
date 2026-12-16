@@ -1,0 +1,150 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type { AppEvent, PiDesktopAPI, TerminalEvent } from '../shared/protocol'
+
+const api: PiDesktopAPI = {
+  app: {
+    getInfo: () => ipcRenderer.invoke('pi-desktop:app:getInfo'),
+    getSettings: () => ipcRenderer.invoke('pi-desktop:app:getSettings'),
+    updateSettings: (patch) =>
+      ipcRenderer.invoke('pi-desktop:app:updateSettings', patch),
+    restartWorker: () => ipcRenderer.invoke('pi-desktop:app:restartWorker')
+  },
+
+  workspace: {
+    pickDirectory: () => ipcRenderer.invoke('pi-desktop:workspace:pickDirectory'),
+    list: () => ipcRenderer.invoke('pi-desktop:workspace:list'),
+    add: (path, name) => ipcRenderer.invoke('pi-desktop:workspace:add', path, name),
+    remove: (workspaceId) =>
+      ipcRenderer.invoke('pi-desktop:workspace:remove', workspaceId),
+    reorder: (workspaceIds) =>
+      ipcRenderer.invoke('pi-desktop:workspace:reorder', workspaceIds),
+    openInExplorer: (targetPath, baseDir) =>
+      ipcRenderer.invoke('pi-desktop:workspace:openInExplorer', targetPath, baseDir),
+    openWithDefaultApp: (targetPath, baseDir) =>
+      ipcRenderer.invoke(
+        'pi-desktop:workspace:openWithDefaultApp',
+        targetPath,
+        baseDir
+      ),
+    openInEditor: (targetPath, line) =>
+      ipcRenderer.invoke('pi-desktop:workspace:openInEditor', targetPath, line),
+    openExternal: (url) =>
+      ipcRenderer.invoke('pi-desktop:workspace:openExternal', url)
+  },
+
+  session: {
+    list: (workspaceId) =>
+      ipcRenderer.invoke('pi-desktop:session:list', workspaceId),
+    create: (req) => ipcRenderer.invoke('pi-desktop:session:create', req),
+    get: (sessionId) => ipcRenderer.invoke('pi-desktop:session:get', sessionId),
+    delete: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:delete', sessionId),
+    rename: (sessionId, title) =>
+      ipcRenderer.invoke('pi-desktop:session:rename', sessionId, title),
+    setArchived: (sessionId, archived) =>
+      ipcRenderer.invoke('pi-desktop:session:setArchived', sessionId, archived),
+    clear: (sessionId) => ipcRenderer.invoke('pi-desktop:session:clear', sessionId),
+    prompt: (req) => ipcRenderer.invoke('pi-desktop:session:prompt', req),
+    steer: (sessionId, text) =>
+      ipcRenderer.invoke('pi-desktop:session:steer', sessionId, text),
+    followUp: (sessionId, text) =>
+      ipcRenderer.invoke('pi-desktop:session:followUp', sessionId, text),
+    abort: (sessionId) => ipcRenderer.invoke('pi-desktop:session:abort', sessionId),
+    setModel: (sessionId, provider, modelId) =>
+      ipcRenderer.invoke('pi-desktop:session:setModel', sessionId, provider, modelId),
+    setThinking: (sessionId, level) =>
+      ipcRenderer.invoke('pi-desktop:session:setThinking', sessionId, level),
+    compact: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:compact', sessionId)
+  },
+
+  model: {
+    list: () => ipcRenderer.invoke('pi-desktop:model:list'),
+    refresh: () => ipcRenderer.invoke('pi-desktop:model:refresh')
+  },
+
+  provider: {
+    list: () => ipcRenderer.invoke('pi-desktop:provider:list'),
+    add: (input) => ipcRenderer.invoke('pi-desktop:provider:add', input),
+    update: (providerId, input) =>
+      ipcRenderer.invoke('pi-desktop:provider:update', providerId, input),
+    delete: (providerId) =>
+      ipcRenderer.invoke('pi-desktop:provider:delete', providerId),
+    checkConnectivity: (providerId) =>
+      ipcRenderer.invoke('pi-desktop:provider:checkConnectivity', providerId),
+    fetchModels: (draft) =>
+      ipcRenderer.invoke('pi-desktop:provider:fetchModels', draft)
+  },
+
+  ui: {
+    respond: (requestId, response) =>
+      ipcRenderer.invoke('pi-desktop:ui:respond', requestId, response)
+  },
+
+  plugin: {
+    list: () => ipcRenderer.invoke('pi-desktop:plugin:list'),
+    setEnabled: (pluginId, enabled) =>
+      ipcRenderer.invoke('pi-desktop:plugin:setEnabled', pluginId, enabled),
+    delete: (pluginId) => ipcRenderer.invoke('pi-desktop:plugin:delete', pluginId),
+    invoke: (pluginId, action, payload) =>
+      ipcRenderer.invoke('pi-desktop:plugin:invoke', pluginId, action, payload)
+  },
+
+  instructions: {
+    get: () => ipcRenderer.invoke('pi-desktop:instructions:get'),
+    save: (content) => ipcRenderer.invoke('pi-desktop:instructions:save', content)
+  },
+
+  fs: {
+    listTree: (rootDir, opts) =>
+      ipcRenderer.invoke('pi-desktop:fs:listTree', rootDir, opts),
+    listDir: (dirPath, rootDir) =>
+      ipcRenderer.invoke('pi-desktop:fs:listDir', dirPath, rootDir),
+    readPreview: (targetPath, baseDir) =>
+      ipcRenderer.invoke('pi-desktop:fs:readPreview', targetPath, baseDir)
+  },
+
+  git: {
+    status: (cwd) => ipcRenderer.invoke('pi-desktop:git:status', cwd),
+    diff: (cwd, filePath, staged) =>
+      ipcRenderer.invoke('pi-desktop:git:diff', cwd, filePath, staged),
+    branches: (cwd) => ipcRenderer.invoke('pi-desktop:git:branches', cwd),
+    checkout: (cwd, branch) =>
+      ipcRenderer.invoke('pi-desktop:git:checkout', cwd, branch)
+  },
+
+  terminal: {
+    create: (opts) => ipcRenderer.invoke('pi-desktop:terminal:create', opts),
+    write: (terminalId, data) =>
+      ipcRenderer.invoke('pi-desktop:terminal:write', terminalId, data),
+    interrupt: (terminalId) =>
+      ipcRenderer.invoke('pi-desktop:terminal:interrupt', terminalId),
+    kill: (terminalId) =>
+      ipcRenderer.invoke('pi-desktop:terminal:kill', terminalId),
+    list: () => ipcRenderer.invoke('pi-desktop:terminal:list'),
+    subscribe: (listener) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        termEvent: TerminalEvent
+      ) => {
+        listener(termEvent)
+      }
+      ipcRenderer.on('pi-desktop:terminal:event', handler)
+      return () => {
+        ipcRenderer.removeListener('pi-desktop:terminal:event', handler)
+      }
+    }
+  },
+
+  subscribe: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, appEvent: AppEvent) => {
+      listener(appEvent)
+    }
+    ipcRenderer.on('pi-desktop:event', handler)
+    return () => {
+      ipcRenderer.removeListener('pi-desktop:event', handler)
+    }
+  }
+}
+
+contextBridge.exposeInMainWorld('piDesktop', api)

@@ -1,0 +1,392 @@
+import type {
+  AppSettings,
+  Attachment,
+  ModelInfo,
+  ModelProvider,
+  ModelProviderInput,
+  ProviderApiFormat,
+  ProviderModelConfig,
+  RuntimeInfo,
+  SessionDetail,
+  SessionStatus,
+  SessionSummary,
+  SessionUsage,
+  ThinkingLevel,
+  ToolCallStatus,
+  UIRequest,
+  UIResponse,
+  UserMessage,
+  Workspace
+} from './models'
+import type { PluginManifest } from './plugin-types'
+
+// ============================================================================
+// 1. Worker -> Renderer 规范化事件流（AppEvent）
+// ============================================================================
+
+export interface EventEnvelope {
+  seq: number
+  timestamp: number
+}
+
+export type SessionEventPayload =
+  | { type: 'session.status'; sessionId: string; status: SessionStatus; statusText?: string; error?: string }
+  | { type: 'session.title'; sessionId: string; title: string }
+  | { type: 'message.user'; sessionId: string; message: UserMessage }
+  | {
+      type: 'turn.start'
+      sessionId: string
+      messageId: string
+      model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
+    }
+  | { type: 'turn.end'; sessionId: string; messageId: string; reason: 'done' | 'aborted' | 'error' }
+  | {
+      type: 'assistant.block.start'
+      sessionId: string
+      messageId: string
+      blockId: string
+      blockType: 'thinking' | 'text'
+    }
+  | {
+      type: 'assistant.delta'
+      sessionId: string
+      messageId: string
+      blockId: string
+      blockType: 'thinking' | 'text'
+      delta: string
+    }
+  | {
+      type: 'assistant.block.end'
+      sessionId: string
+      messageId: string
+      blockId: string
+      durationMs?: number
+    }
+  | {
+      type: 'tool.start'
+      sessionId: string
+      messageId: string
+      blockId: string
+      toolCallId: string
+      toolName: string
+      args: Record<string, unknown>
+    }
+  | {
+      type: 'tool.update'
+      sessionId: string
+      messageId: string
+      blockId: string
+      toolCallId: string
+      partialOutput: string
+      mode: 'append' | 'replace'
+    }
+  | {
+      type: 'tool.end'
+      sessionId: string
+      messageId: string
+      blockId: string
+      toolCallId: string
+      status: Exclude<ToolCallStatus, 'running'>
+      result?: unknown
+      resultText?: string
+      isError?: boolean
+      meta?: Record<string, unknown>
+    }
+  | { type: 'session.usage'; sessionId: string; usage: SessionUsage }
+  | {
+      type: 'session.compaction'
+      sessionId: string
+      phase: 'start' | 'end'
+      summary?: string
+    }
+  | { type: 'ui.request'; sessionId: string; request: UIRequest }
+  | { type: 'ui.cancel'; sessionId: string; requestId: string; reason: 'aborted' | 'disposed' | 'timeout' }
+  | {
+      type: 'ui.notify'
+      sessionId?: string
+      level: 'info' | 'success' | 'warning' | 'error'
+      message: string
+      title?: string
+    }
+  | { type: 'ui.status'; sessionId: string; text: string | null }
+  | { type: 'session.error'; sessionId: string; message: string; code?: string }
+
+export type GlobalEventPayload =
+  | { type: 'plugin.event'; pluginId: string; event: string; payload: unknown; sessionId?: string }
+  | {
+      type: 'worker.lifecycle'
+      state: 'ready' | 'crashed' | 'restarting'
+      message?: string
+    }
+
+export type AppEventPayload = SessionEventPayload | GlobalEventPayload
+export type SessionEvent = EventEnvelope & SessionEventPayload
+export type GlobalEvent = EventEnvelope & GlobalEventPayload
+export type AppEvent = EventEnvelope & AppEventPayload
+
+// ============================================================================
+// 2. Renderer -> Main/Worker 请求类型
+// ============================================================================
+
+export interface CreateSessionRequest {
+  workspaceId: string
+  cwd?: string
+  model?: { provider: string; id: string }
+  thinkingLevel?: ThinkingLevel
+  ephemeral?: boolean
+  parentSessionId?: string
+}
+
+export interface SendPromptRequest {
+  sessionId: string
+  text: string
+  attachments?: Attachment[]
+}
+
+export interface FetchModelsRequest {
+  apiFormat: ProviderApiFormat
+  baseUrl: string
+  apiKey: string
+}
+
+export interface ConnectivityResult {
+  ok: boolean
+  latencyMs?: number
+  error?: string
+}
+
+export interface GlobalInstructionsData {
+  path: string
+  content: string
+  exists: boolean
+  updatedAt?: number
+}
+
+// ============================================================================
+// 2.5 Right Sidebar: Workspace FS, Git, Terminal 类型
+// ============================================================================
+
+export interface WorkspaceFileEntry {
+  name: string
+  path: string
+  relativePath: string
+  isDir: boolean
+  size?: number
+  ext?: string
+  children?: WorkspaceFileEntry[]
+}
+
+export type PreviewFileKind = 'markdown' | 'code' | 'image' | 'pdf' | 'binary'
+
+export interface WorkspaceFileContent {
+  path: string
+  relativePath: string
+  name: string
+  ext: string
+  kind: PreviewFileKind
+  mimeType: string
+  sizeBytes: number
+  content?: string
+  dataUrl?: string
+  truncated?: boolean
+  error?: string
+}
+
+export type GitChangeStatus = 'M' | 'A' | 'D' | 'R' | '?' | 'U'
+
+export interface GitFileChange {
+  path: string
+  relativePath: string
+  status: GitChangeStatus
+  staged: boolean
+  additions?: number
+  deletions?: number
+}
+
+export interface GitStatusInfo {
+  isRepo: boolean
+  rootDir?: string
+  branch: string
+  ahead: number
+  behind: number
+  detached: boolean
+  changes: GitFileChange[]
+  error?: string
+}
+
+export interface GitDiffResult {
+  path?: string
+  diff: string
+  isEmpty: boolean
+  additions: number
+  deletions: number
+}
+
+export interface TerminalSessionInfo {
+  id: string
+  title: string
+  cwd: string
+  shell: string
+  alive: boolean
+}
+
+export type TerminalEvent =
+  | { type: 'terminal.data'; terminalId: string; data: string }
+  | { type: 'terminal.exit'; terminalId: string; code: number | null }
+
+// ============================================================================
+// 3. Preload 暴露给 Renderer 的总契约（window.piDesktop）
+// ============================================================================
+
+export interface PiDesktopAPI {
+  app: {
+    getInfo(): Promise<RuntimeInfo>
+    getSettings(): Promise<AppSettings>
+    updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+    restartWorker(): Promise<void>
+  }
+
+  workspace: {
+    pickDirectory(): Promise<{ path: string; name: string } | null>
+    list(): Promise<Workspace[]>
+    add(path: string, name?: string): Promise<Workspace>
+    remove(workspaceId: string): Promise<void>
+    reorder(workspaceIds: string[]): Promise<Workspace[]>
+    openInExplorer(targetPath: string, baseDir?: string): Promise<void>
+    openWithDefaultApp(targetPath: string, baseDir?: string): Promise<void>
+    openInEditor(targetPath: string, line?: number): Promise<void>
+    openExternal(url: string): Promise<void>
+  }
+
+  session: {
+    list(workspaceId?: string): Promise<SessionSummary[]>
+    create(req: CreateSessionRequest): Promise<SessionDetail>
+    get(sessionId: string): Promise<SessionDetail>
+    delete(sessionId: string): Promise<void>
+    rename(sessionId: string, title: string): Promise<void>
+    setArchived(sessionId: string, archived: boolean): Promise<void>
+    clear(sessionId: string): Promise<SessionDetail>
+    prompt(req: SendPromptRequest): Promise<void>
+    steer(sessionId: string, text: string): Promise<void>
+    followUp(sessionId: string, text: string): Promise<void>
+    abort(sessionId: string): Promise<void>
+    setModel(sessionId: string, provider: string, modelId: string): Promise<void>
+    setThinking(sessionId: string, level: ThinkingLevel): Promise<void>
+    compact(sessionId: string): Promise<void>
+  }
+
+  model: {
+    list(): Promise<ModelInfo[]>
+    refresh(): Promise<ModelInfo[]>
+  }
+
+  provider: {
+    list(): Promise<ModelProvider[]>
+    add(input: ModelProviderInput): Promise<ModelProvider>
+    update(providerId: string, input: ModelProviderInput): Promise<ModelProvider>
+    delete(providerId: string): Promise<void>
+    checkConnectivity(providerId: string): Promise<ConnectivityResult>
+    fetchModels(draft: FetchModelsRequest): Promise<ProviderModelConfig[]>
+  }
+
+  ui: {
+    respond(requestId: string, response: UIResponse): Promise<void>
+  }
+
+  plugin: {
+    list(): Promise<Array<PluginManifest & { enabled: boolean }>>
+    setEnabled(pluginId: string, enabled: boolean): Promise<void>
+    delete(pluginId: string): Promise<void>
+    invoke<TResult = unknown>(pluginId: string, action: string, payload?: unknown): Promise<TResult>
+  }
+
+  instructions: {
+    get(): Promise<GlobalInstructionsData>
+    save(content: string): Promise<GlobalInstructionsData>
+  }
+
+  fs: {
+    listTree(
+      rootDir: string,
+      opts?: { showHidden?: boolean; maxDepth?: number }
+    ): Promise<WorkspaceFileEntry[]>
+    listDir(dirPath: string, rootDir?: string): Promise<WorkspaceFileEntry[]>
+    readPreview(targetPath: string, baseDir?: string): Promise<WorkspaceFileContent>
+  }
+
+  git: {
+    status(cwd: string): Promise<GitStatusInfo>
+    diff(cwd: string, filePath?: string, staged?: boolean): Promise<GitDiffResult>
+    branches(cwd: string): Promise<{ current: string; branches: string[] }>
+    checkout(cwd: string, branch: string): Promise<void>
+  }
+
+  terminal: {
+    create(opts: { cwd?: string; title?: string }): Promise<TerminalSessionInfo>
+    write(terminalId: string, data: string): Promise<void>
+    interrupt(terminalId: string): Promise<void>
+    kill(terminalId: string): Promise<void>
+    list(): Promise<TerminalSessionInfo[]>
+    subscribe(listener: (event: TerminalEvent) => void): () => void
+  }
+
+  subscribe(listener: (event: AppEvent) => void): () => void
+}
+
+// ============================================================================
+// 4. Main <-> Worker RPC 内部消息格式
+// ============================================================================
+
+export interface WorkerRpcRequest {
+  kind: 'rpc.request'
+  id: string
+  method: string
+  params?: unknown
+}
+
+export interface WorkerRpcResponse {
+  kind: 'rpc.response'
+  id: string
+  ok: boolean
+  result?: unknown
+  error?: { message: string; code?: string; stack?: string }
+}
+
+export interface WorkerEventMessage {
+  kind: 'event'
+  event: AppEvent
+}
+
+export interface WorkerReadyMessage {
+  kind: 'ready'
+  piSdkVersion: string
+  configDir: string
+}
+
+export type WorkerOutboundMessage =
+  | WorkerRpcResponse
+  | WorkerEventMessage
+  | WorkerReadyMessage
+
+export type WorkerInboundMessage = WorkerRpcRequest
+
+export type {
+  AppSettings,
+  Attachment,
+  ModelInfo,
+  ModelProvider,
+  ModelProviderInput,
+  ProviderApiFormat,
+  ProviderModelConfig,
+  RuntimeInfo,
+  SessionDetail,
+  SessionStatus,
+  SessionSummary,
+  SessionUsage,
+  ThinkingLevel,
+  ToolCallStatus,
+  UIRequest,
+  UIResponse,
+  UserMessage,
+  Workspace
+}

@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { AppEvent, SessionSummary } from '@shared/protocol'
 import type {
   AppSettings,
   AppTheme,
@@ -14,6 +15,7 @@ import type {
   SessionDetail,
   SessionStatus,
   SessionUsage,
+  SystemNoticeMessage,
   ThinkingLevel,
   ToastNotice,
   ToolCallBlock,
@@ -31,6 +33,7 @@ import {
   MOCK_SESSIONS,
   MOCK_WORKSPACES
 } from '@/mock/seed'
+import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
 
 const SETTINGS_STORAGE_KEY = 'pi-desktop-mvp-settings-v1'
 const PROVIDERS_STORAGE_KEY = 'pi-desktop-mvp-providers-v1'
@@ -42,6 +45,50 @@ export interface ModelProviderInput {
   apiKey: string
   baseUrl: string
   models: ProviderModelConfig[]
+}
+
+export interface PendingDeltaItem {
+  sessionId: string
+  messageId: string
+  blockId: string
+  blockType: 'thinking' | 'text'
+  delta: string
+}
+
+function generateSessionUuidV4(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  // RFC 4122 UUID v4 fallback using crypto.getRandomValues
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    const bytes = new Uint8Array(16)
+    crypto.getRandomValues(bytes)
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
+export function resolveDefaultModel(
+  models: ModelInfo[],
+  configured?: { provider: string; id: string }
+): ModelInfo | undefined {
+  if (configured) {
+    const exact = models.find(
+      (m) =>
+        m.id === configured.id &&
+        (m.providerId === configured.provider ||
+          m.provider === configured.provider)
+    )
+    if (exact) return exact
+  }
+  return models.find((m) => m.isDefault) ?? models[0]
 }
 
 function loadProviders(): ModelProvider[] {
@@ -93,7 +140,13 @@ function saveSettings(settings: AppSettings) {
   }
 }
 
-export type SettingsTabId = 'general' | 'models' | 'plugins' | 'about'
+export type SettingsTabId =
+  | 'general'
+  | 'models'
+  | 'plugins'
+  | 'instructions'
+  | 'archived'
+  | 'about'
 
 interface PendingUIResolver {
   resolve: (response: UIResponse) => void
@@ -101,13 +154,30 @@ interface PendingUIResolver {
 
 const pendingUIResolvers = new Map<string, PendingUIResolver>()
 
+function summaryToPlaceholderDetail(summary: SessionSummary): SessionDetail {
+  return {
+    ...summary,
+    messages: [],
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      contextUsed: 0,
+      contextWindow: 200000
+    },
+    pendingUIRequest: null,
+    statusText: 'Ready'
+  }
+}
+
 interface AppState {
   runtimeInfo: RuntimeInfo
+  backendHydrated: boolean
   settings: AppSettings
   providers: ModelProvider[]
   models: ModelInfo[]
   workspaces: Workspace[]
   sessions: Record<string, SessionDetail>
+  loadedSessionIds: Record<string, boolean>
   activeWorkspaceId: string
   activeSessionId: string
 
@@ -124,6 +194,19 @@ interface AppState {
   streamingDeliveryMode: 'steer' | 'follow_up'
   followUpQueue: Record<string, string[]>
 
+  // Backend Hydration & Event Reducer
+  hydrateFromBackend: (payload: {
+    runtimeInfo: RuntimeInfo
+    settings: AppSettings
+    providers: ModelProvider[]
+    models: ModelInfo[]
+    workspaces: Workspace[]
+    sessionSummaries: SessionSummary[]
+    activeSession: SessionDetail | null
+  }) => void
+  applyDeltaBatch: (deltas: PendingDeltaItem[]) => void
+  applyBackendEvent: (event: AppEvent) => void
+
   // Settings & Theme
   updateSettings: (patch: Partial<AppSettings>) => void
   setTheme: (theme: AppTheme) => void
@@ -131,9 +214,9 @@ interface AppState {
   deletePlugin: (pluginId: string, pluginName?: string) => void
 
   // Model Provider CRUD (isolated to ./models)
-  addProvider: (input: ModelProviderInput) => ModelProvider
-  updateProvider: (providerId: string, input: ModelProviderInput) => void
-  deleteProvider: (providerId: string) => void
+  addProvider: (input: ModelProviderInput) => Promise<ModelProvider | undefined>
+  updateProvider: (providerId: string, input: ModelProviderInput) => Promise<void>
+  deleteProvider: (providerId: string) => Promise<void>
 
   // Layout actions
   setSidebarOpen: (open: boolean) => void
@@ -157,11 +240,16 @@ interface AppState {
 
   // Workspace & Session CRUD
   selectSession: (sessionId: string) => void
-  addWorkspace: (name: string, path: string) => Workspace
-  removeWorkspace: (workspaceId: string) => void
-  createSession: (workspaceId?: string | null) => SessionDetail
-  deleteSession: (sessionId: string) => void
-  renameSession: (sessionId: string, title: string) => void
+  ensureSessionLoaded: (sessionId: string) => void
+  addWorkspace: (name: string, path: string) => Promise<Workspace | undefined>
+  removeWorkspace: (workspaceId: string) => Promise<void>
+  reorderWorkspaces: (workspaceIds: string[]) => Promise<void>
+  createSession: (workspaceId?: string | null) => Promise<SessionDetail | undefined>
+  deleteSession: (sessionId: string) => Promise<void>
+  deleteSessions: (sessionIds: string[]) => Promise<void>
+  archiveSession: (sessionId: string) => Promise<void>
+  unarchiveSession: (sessionId: string) => Promise<void>
+  renameSession: (sessionId: string, title: string, syncBackend?: boolean) => void
   clearSessionMessages: (sessionId: string) => void
   setSessionModel: (sessionId: string, model: ModelInfo) => void
   setSessionThinking: (sessionId: string, level: ThinkingLevel) => void
@@ -169,7 +257,11 @@ interface AppState {
   // Internal streaming mutation helpers (used by mock simulator)
   setSessionStatus: (sessionId: string, status: SessionStatus, statusText?: string) => void
   appendMessage: (sessionId: string, message: ChatMessage) => void
-  startAssistantTurn: (sessionId: string, messageId: string) => void
+  startAssistantTurn: (
+    sessionId: string,
+    messageId: string,
+    model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
+  ) => void
   completeAssistantTurn: (sessionId: string, messageId: string) => void
   appendAssistantBlock: (
     sessionId: string,
@@ -196,22 +288,41 @@ interface AppState {
   cancelExtensionUI: (sessionId: string, reason?: string) => void
 }
 
+const isLive = isElectronRuntime()
+
 const initialSessionsMap: Record<string, SessionDetail> = {}
-for (const s of MOCK_SESSIONS) {
-  initialSessionsMap[s.id] = s
+if (!isLive) {
+  for (const s of MOCK_SESSIONS) {
+    initialSessionsMap[s.id] = s
+  }
 }
 
-const initialProviders = loadProviders()
+const initialProviders = isLive ? [] : loadProviders()
+
+const initialRuntimeInfo: RuntimeInfo = isLive
+  ? {
+      mode: 'electron',
+      appVersion: '0.1.0',
+      platform: 'win32',
+      piSdkVersion: '1.10.0',
+      piConfigDir: './models · ./plugins · ./sessions',
+      workerState: 'restarting'
+    }
+  : MOCK_RUNTIME_INFO
 
 export const useAppStore = create<AppState>((set, get) => ({
-  runtimeInfo: MOCK_RUNTIME_INFO,
+  runtimeInfo: initialRuntimeInfo,
+  backendHydrated: !isLive,
   settings: loadSettings(),
   providers: initialProviders,
-  models: flattenProviderModels(initialProviders),
-  workspaces: MOCK_WORKSPACES,
+  models: isLive ? [] : flattenProviderModels(initialProviders),
+  workspaces: isLive ? [] : MOCK_WORKSPACES,
   sessions: initialSessionsMap,
-  activeWorkspaceId: MOCK_WORKSPACES[0].id,
-  activeSessionId: MOCK_SESSIONS[0].id,
+  loadedSessionIds: isLive
+    ? {}
+    : Object.fromEntries(MOCK_SESSIONS.map((s) => [s.id, true])),
+  activeWorkspaceId: isLive ? '' : MOCK_WORKSPACES[0].id,
+  activeSessionId: isLive ? '' : MOCK_SESSIONS[0].id,
 
   sidebarOpen: true,
   rightDrawerOpen: true,
@@ -225,7 +336,351 @@ export const useAppStore = create<AppState>((set, get) => ({
   streamingDeliveryMode: 'steer',
   followUpQueue: {},
 
-  updateSettings: (patch) =>
+  hydrateFromBackend: ({
+    runtimeInfo,
+    settings,
+    providers,
+    models,
+    workspaces,
+    sessionSummaries,
+    activeSession
+  }) => {
+    const sessionsMap: Record<string, SessionDetail> = {}
+    const loadedMap: Record<string, boolean> = {}
+
+    for (const summary of sessionSummaries) {
+      sessionsMap[summary.id] = summaryToPlaceholderDetail(summary)
+    }
+    if (activeSession) {
+      sessionsMap[activeSession.id] = activeSession
+      loadedMap[activeSession.id] = true
+    }
+
+    saveSettings(settings)
+    set({
+      runtimeInfo,
+      backendHydrated: true,
+      settings,
+      providers,
+      models,
+      workspaces,
+      sessions: sessionsMap,
+      loadedSessionIds: loadedMap,
+      activeWorkspaceId: activeSession?.workspaceId ?? workspaces[0]?.id ?? '',
+      activeSessionId: activeSession?.id ?? ''
+    })
+  },
+
+  applyDeltaBatch: (deltas) => {
+    if (deltas.length === 0) return
+    set((s) => {
+      let sessionsChanged = false
+      const nextSessions = { ...s.sessions }
+
+      // Group deltas by sessionId -> messageId -> blockId
+      const grouped = new Map<
+        string,
+        Map<string, Map<string, { blockType: 'thinking' | 'text'; text: string }>>
+      >()
+
+      for (const d of deltas) {
+        let msgMap = grouped.get(d.sessionId)
+        if (!msgMap) {
+          msgMap = new Map()
+          grouped.set(d.sessionId, msgMap)
+        }
+        let blkMap = msgMap.get(d.messageId)
+        if (!blkMap) {
+          blkMap = new Map()
+          msgMap.set(d.messageId, blkMap)
+        }
+        const prev = blkMap.get(d.blockId)
+        if (prev) {
+          prev.text += d.delta
+        } else {
+          blkMap.set(d.blockId, { blockType: d.blockType, text: d.delta })
+        }
+      }
+
+      for (const [sessionId, msgMap] of grouped.entries()) {
+        const sess = nextSessions[sessionId]
+        if (!sess) continue
+        sessionsChanged = true
+        const nextMessages = sess.messages.map((m) => {
+          if (m.role !== 'assistant') return m
+          const blkMap = msgMap.get(m.id)
+          if (!blkMap) return m
+
+          const existingIds = new Set(m.blocks.map((b) => b.blockId))
+          const nextBlocks = m.blocks.map((b) => {
+            const item = blkMap.get(b.blockId)
+            if (!item) return b
+            if (b.type === 'thinking' || b.type === 'text') {
+              return { ...b, content: b.content + item.text }
+            }
+            return b
+          })
+
+          for (const [blockId, item] of blkMap.entries()) {
+            if (!existingIds.has(blockId)) {
+              nextBlocks.push({
+                type: item.blockType,
+                blockId,
+                content: item.text,
+                isStreaming: true
+              })
+            }
+          }
+
+          return { ...m, blocks: nextBlocks }
+        })
+
+        nextSessions[sessionId] = {
+          ...sess,
+          messages: nextMessages
+        }
+      }
+
+      return sessionsChanged ? { sessions: nextSessions } : s
+    })
+  },
+
+  applyBackendEvent: (event) => {
+    const state = get()
+
+    switch (event.type) {
+      case 'worker.lifecycle': {
+        set((s) => ({
+          runtimeInfo: {
+            ...s.runtimeInfo,
+            workerState: event.state
+          }
+        }))
+        if (event.state === 'crashed' && event.message) {
+          state.pushToast(event.message, 'error', 'Agent Worker 异常')
+        }
+        break
+      }
+
+      case 'session.status': {
+        state.setSessionStatus(event.sessionId, event.status, event.statusText)
+        break
+      }
+
+      case 'session.title': {
+        state.renameSession(event.sessionId, event.title, false)
+        break
+      }
+
+      case 'message.user': {
+        state.appendMessage(event.sessionId, event.message)
+        break
+      }
+
+      case 'turn.start': {
+        state.startAssistantTurn(event.sessionId, event.messageId, event.model)
+        break
+      }
+
+      case 'turn.end': {
+        state.completeAssistantTurn(event.sessionId, event.messageId)
+        break
+      }
+
+      case 'assistant.block.start': {
+        state.appendAssistantBlock(event.sessionId, event.messageId, {
+          type: event.blockType,
+          blockId: event.blockId,
+          content: '',
+          isStreaming: true
+        })
+        break
+      }
+
+      case 'assistant.block.end': {
+        state.updateAssistantBlock(
+          event.sessionId,
+          event.messageId,
+          event.blockId,
+          (b) => {
+            if (b.type === 'thinking') {
+              return {
+                ...b,
+                isStreaming: false,
+                durationMs: event.durationMs ?? b.durationMs
+              }
+            }
+            if (b.type === 'text') {
+              return { ...b, isStreaming: false }
+            }
+            return b
+          }
+        )
+        break
+      }
+
+      case 'tool.start': {
+        state.appendAssistantBlock(event.sessionId, event.messageId, {
+          type: 'tool_call',
+          blockId: event.blockId,
+          toolCallId: event.toolCallId,
+          toolName: event.toolName,
+          args: event.args,
+          status: 'running',
+          partialOutput: '',
+          startedAt: event.timestamp
+        })
+        break
+      }
+
+      case 'tool.update': {
+        state.updateAssistantBlock(
+          event.sessionId,
+          event.messageId,
+          event.blockId,
+          (b) => {
+            if (b.type !== 'tool_call') return b
+            const nextOutput =
+              event.mode === 'append'
+                ? `${b.partialOutput ?? ''}${event.partialOutput}`
+                : event.partialOutput
+            return { ...b, partialOutput: nextOutput }
+          }
+        )
+        break
+      }
+
+      case 'tool.end': {
+        state.updateAssistantBlock(
+          event.sessionId,
+          event.messageId,
+          event.blockId,
+          (b) => {
+            if (b.type !== 'tool_call') return b
+            return {
+              ...b,
+              status: event.status,
+              result: event.result,
+              resultText: event.resultText,
+              isError: event.isError,
+              meta: event.meta,
+              endedAt: event.timestamp
+            }
+          }
+        )
+        break
+      }
+
+      case 'session.usage': {
+        state.updateSessionUsage(event.sessionId, event.usage)
+        break
+      }
+
+      case 'session.compaction': {
+        if (event.phase === 'end') {
+          const notice: SystemNoticeMessage = {
+            id: `msg-sys-cmp-${event.timestamp}`,
+            role: 'system',
+            kind: 'compaction',
+            content: event.summary
+              ? `上下文压缩完成：${event.summary.slice(0, 220)}${event.summary.length > 220 ? '…' : ''}`
+              : '会话上下文压缩完成。',
+            createdAt: event.timestamp
+          }
+          state.appendMessage(event.sessionId, notice)
+          state.pushToast('会话上下文压缩完成', 'success')
+        }
+        break
+      }
+
+      case 'ui.request': {
+        set((s) => {
+          const sess = s.sessions[event.sessionId]
+          if (!sess) return s
+          return {
+            sessions: {
+              ...s.sessions,
+              [event.sessionId]: {
+                ...sess,
+                status: 'waiting_ui',
+                statusText: `等待确认 · ${event.request.payload.title}`,
+                pendingUIRequest: event.request
+              }
+            }
+          }
+        })
+        break
+      }
+
+      case 'ui.cancel': {
+        set((s) => {
+          const sess = s.sessions[event.sessionId]
+          if (!sess || sess.pendingUIRequest?.requestId !== event.requestId) return s
+          return {
+            sessions: {
+              ...s.sessions,
+              [event.sessionId]: {
+                ...sess,
+                pendingUIRequest: null
+              }
+            }
+          }
+        })
+        break
+      }
+
+      case 'ui.notify': {
+        state.pushToast(event.message, event.level, event.title)
+        break
+      }
+
+      case 'ui.status': {
+        set((s) => {
+          const sess = s.sessions[event.sessionId]
+          if (!sess) return s
+          return {
+            sessions: {
+              ...s.sessions,
+              [event.sessionId]: {
+                ...sess,
+                statusText: event.text ?? 'Ready'
+              }
+            }
+          }
+        })
+        break
+      }
+
+      case 'session.error': {
+        const sess = state.sessions[event.sessionId]
+        if (!sess) break
+        const lastMsg = sess.messages[sess.messages.length - 1]
+        if (lastMsg && lastMsg.role === 'assistant' && !lastMsg.completedAt) {
+          state.appendAssistantBlock(event.sessionId, lastMsg.id, {
+            type: 'error',
+            blockId: `blk-err-${event.timestamp}`,
+            message: event.message,
+            code: event.code
+          })
+        } else {
+          const notice: SystemNoticeMessage = {
+            id: `msg-sys-err-${event.timestamp}`,
+            role: 'system',
+            kind: 'warning',
+            content: event.message,
+            createdAt: event.timestamp
+          }
+          state.appendMessage(event.sessionId, notice)
+        }
+        break
+      }
+
+      default:
+        break
+    }
+  },
+
+  updateSettings: (patch) => {
     set((state) => {
       const next: AppSettings = {
         ...state.settings,
@@ -237,7 +692,17 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       saveSettings(next)
       return { settings: next }
-    }),
+    })
+    const api = getDesktopAPI()
+    if (api) {
+      void api.app.updateSettings(patch).catch((err) => {
+        get().pushToast(
+          `保存设置失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+      })
+    }
+  },
 
   setTheme: (theme) => {
     get().updateSettings({ theme })
@@ -253,6 +718,10 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
     if (!enabled && state.rightDrawerTab === pluginId) {
       set({ rightDrawerTab: 'context' })
+    }
+    const api = getDesktopAPI()
+    if (api) {
+      void api.plugin.setEnabled(pluginId, enabled).catch(() => {})
     }
     state.pushToast(
       `${enabled ? '已启用' : '已停用'}插件「${pluginId}」`,
@@ -274,10 +743,34 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (state.rightDrawerTab === pluginId) {
       set({ rightDrawerTab: 'context' })
     }
+    const api = getDesktopAPI()
+    if (api) {
+      void api.plugin.delete(pluginId).catch(() => {})
+    }
     state.pushToast(`已删除插件「${pluginName ?? pluginId}」`, 'info')
   },
 
-  addProvider: (input) => {
+  addProvider: async (input) => {
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        const provider = await api.provider.add(input)
+        const [providers, models] = await Promise.all([
+          api.provider.list(),
+          api.model.list()
+        ])
+        set({ providers, models })
+        get().pushToast(`已添加模型供应商「${provider.name}」并同步至 models/`, 'success')
+        return provider
+      } catch (err) {
+        get().pushToast(
+          `添加供应商失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+        return undefined
+      }
+    }
+
     const nowTs = Date.now()
     const cleanName = input.name.trim()
     const provider: ModelProvider = {
@@ -308,10 +801,58 @@ export const useAppStore = create<AppState>((set, get) => ({
     return provider
   },
 
-  updateProvider: (providerId, input) => {
+  updateProvider: async (providerId, input) => {
     const state = get()
     const existing = state.providers.find((p) => p.id === providerId)
     if (!existing) return
+
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        const updated = await api.provider.update(providerId, input)
+        const [providers, models] = await Promise.all([
+          api.provider.list(),
+          api.model.list()
+        ])
+        set((s) => {
+          const fallbackModel = resolveDefaultModel(models, s.settings.defaultModel)
+          const nextSessions: Record<string, SessionDetail> = {}
+          for (const [sid, sess] of Object.entries(s.sessions)) {
+            if (sess.model && sess.model.provider === existing.name) {
+              const matched = updated.models.find((m) => m.id === sess.model?.id)
+              nextSessions[sid] = {
+                ...sess,
+                model: matched
+                  ? {
+                      provider: updated.name,
+                      id: matched.id,
+                      name: matched.name || matched.id
+                    }
+                  : fallbackModel
+                    ? {
+                        provider: fallbackModel.provider,
+                        id: fallbackModel.id,
+                        name: fallbackModel.name
+                      }
+                    : undefined
+              }
+            } else {
+              nextSessions[sid] = sess
+            }
+          }
+          return { providers, models, sessions: nextSessions }
+        })
+        get().pushToast(`已更新模型供应商「${updated.name}」`, 'success')
+        return
+      } catch (err) {
+        get().pushToast(
+          `更新供应商失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+        return
+      }
+    }
+
     const cleanName = input.name.trim()
     const updated: ModelProvider = {
       ...existing,
@@ -333,8 +874,10 @@ export const useAppStore = create<AppState>((set, get) => ({
       )
       saveProviders(nextProviders)
       const nextModels = flattenProviderModels(nextProviders)
-      const fallbackModel =
-        nextModels.find((m) => m.isDefault) ?? nextModels[0]
+      const fallbackModel = resolveDefaultModel(
+        nextModels,
+        s.settings.defaultModel
+      )
 
       const nextSessions: Record<string, SessionDetail> = {}
       for (const [sid, sess] of Object.entries(s.sessions)) {
@@ -375,17 +918,59 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().pushToast(`已更新模型供应商「${updated.name}」`, 'success')
   },
 
-  deleteProvider: (providerId) => {
+  deleteProvider: async (providerId) => {
     const state = get()
     const target = state.providers.find((p) => p.id === providerId)
     if (!target) return
+
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        await api.provider.delete(providerId)
+        const [providers, models] = await Promise.all([
+          api.provider.list(),
+          api.model.list()
+        ])
+        set((s) => {
+          const fallbackModel = resolveDefaultModel(models, s.settings.defaultModel)
+          const nextSessions: Record<string, SessionDetail> = {}
+          for (const [sid, sess] of Object.entries(s.sessions)) {
+            if (sess.model && sess.model.provider === target.name) {
+              nextSessions[sid] = {
+                ...sess,
+                model: fallbackModel
+                  ? {
+                      provider: fallbackModel.provider,
+                      id: fallbackModel.id,
+                      name: fallbackModel.name
+                    }
+                  : undefined
+              }
+            } else {
+              nextSessions[sid] = sess
+            }
+          }
+          return { providers, models, sessions: nextSessions }
+        })
+        get().pushToast(`已删除模型供应商「${target.name}」`, 'info')
+        return
+      } catch (err) {
+        get().pushToast(
+          `删除供应商失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+        return
+      }
+    }
 
     set((s) => {
       const nextProviders = s.providers.filter((p) => p.id !== providerId)
       saveProviders(nextProviders)
       const nextModels = flattenProviderModels(nextProviders)
-      const fallbackModel =
-        nextModels.find((m) => m.isDefault) ?? nextModels[0]
+      const fallbackModel = resolveDefaultModel(
+        nextModels,
+        s.settings.defaultModel
+      )
 
       const nextSessions: Record<string, SessionDetail> = {}
       for (const [sid, sess] of Object.entries(s.sessions)) {
@@ -450,15 +1035,64 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) })),
 
   selectSession: (sessionId) => {
-    const session = get().sessions[sessionId]
+    const state = get()
+    const session = state.sessions[sessionId]
     if (!session) return
     set({
       activeSessionId: sessionId,
       activeWorkspaceId: session.workspaceId
     })
+    state.ensureSessionLoaded(sessionId)
   },
 
-  addWorkspace: (name, path) => {
+  ensureSessionLoaded: (sessionId) => {
+    const state = get()
+    const api = getDesktopAPI()
+    if (api && !state.loadedSessionIds[sessionId]) {
+      void api.session
+        .get(sessionId)
+        .then((detail) => {
+          set((s) => ({
+            sessions: {
+              ...s.sessions,
+              [sessionId]: detail
+            },
+            loadedSessionIds: {
+              ...s.loadedSessionIds,
+              [sessionId]: true
+            }
+          }))
+        })
+        .catch((err) => {
+          get().pushToast(
+            `加载会话历史失败：${err instanceof Error ? err.message : String(err)}`,
+            'error'
+          )
+        })
+    }
+  },
+
+  addWorkspace: async (name, path) => {
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        const ws = await api.workspace.add(path, name)
+        set((s) => ({
+          workspaces: [ws, ...s.workspaces.filter((item) => item.id !== ws.id)],
+          activeWorkspaceId: ws.id
+        }))
+        await get().createSession(ws.id)
+        get().pushToast(`已添加工作区「${ws.name}」并创建初始会话`, 'success')
+        return ws
+      } catch (err) {
+        get().pushToast(
+          `添加工作区失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+        return undefined
+      }
+    }
+
     const cleanName = name.trim() || path.split(/[\\/]/).filter(Boolean).pop() || 'New Workspace'
     const ws: Workspace = {
       id: `ws-${Date.now()}`,
@@ -471,18 +1105,25 @@ export const useAppStore = create<AppState>((set, get) => ({
       workspaces: [ws, ...s.workspaces],
       activeWorkspaceId: ws.id
     }))
-    const newSession = get().createSession(ws.id)
+    const newSession = await get().createSession(ws.id)
     get().pushToast(`已添加工作区「${ws.name}」并创建初始会话`, 'success')
-    set({ activeSessionId: newSession.id })
+    if (newSession) {
+      set({ activeSessionId: newSession.id })
+    }
     return ws
   },
 
-  removeWorkspace: (workspaceId) => {
+  removeWorkspace: async (workspaceId) => {
     const state = get()
     if (state.workspaces.length <= 1) {
       state.pushToast('至少需要保留一个工作区', 'warning')
       return
     }
+    const api = getDesktopAPI()
+    if (api) {
+      await api.workspace.remove(workspaceId).catch(() => {})
+    }
+
     const nextWorkspaces = state.workspaces.filter((w) => w.id !== workspaceId)
     const nextSessions = { ...state.sessions }
     for (const [id, sess] of Object.entries(nextSessions)) {
@@ -508,12 +1149,38 @@ export const useAppStore = create<AppState>((set, get) => ({
       activeSessionId: nextActiveSess
     })
     if (!get().sessions[get().activeSessionId]) {
-      get().createSession(nextActiveWs)
+      await get().createSession(nextActiveWs)
     }
     get().pushToast('工作区已移除', 'info')
   },
 
-  createSession: (workspaceId) => {
+  reorderWorkspaces: async (workspaceIds) => {
+    const state = get()
+    if (!workspaceIds.length) return
+    const byId = new Map(state.workspaces.map((w) => [w.id, w]))
+    const ordered: Workspace[] = []
+    const seen = new Set<string>()
+    for (const id of workspaceIds) {
+      const ws = byId.get(id)
+      if (ws && !seen.has(id)) {
+        ordered.push(ws)
+        seen.add(id)
+      }
+    }
+    for (const ws of state.workspaces) {
+      if (!seen.has(ws.id)) ordered.push(ws)
+    }
+    set({ workspaces: ordered })
+
+    const api = getDesktopAPI()
+    if (api) {
+      await api.workspace
+        .reorder(ordered.map((w) => w.id))
+        .catch(() => {})
+    }
+  },
+
+  createSession: async (workspaceId) => {
     const state = get()
     const isStandalone = workspaceId === null || workspaceId === ''
     const targetWsId = isStandalone
@@ -524,36 +1191,117 @@ export const useAppStore = create<AppState>((set, get) => ({
       : undefined
     const resolvedWsId = ws ? ws.id : ''
 
-    // If already in an empty new session under the same target scope, reuse it
+    const isUntouchedEmpty = (s: SessionDetail | undefined): boolean =>
+      Boolean(
+        s &&
+          !s.archived &&
+          s.status === 'idle' &&
+          s.messageCount === 0 &&
+          s.messages.length === 0
+      )
+
+    const pruneOtherEmptySessions = (keepId: string) => {
+      const current = get()
+      const staleIds = Object.values(current.sessions)
+        .filter((s) => s.id !== keepId && isUntouchedEmpty(s))
+        .map((s) => s.id)
+      if (staleIds.length === 0) return
+
+      const api = getDesktopAPI()
+      if (api) {
+        for (const sid of staleIds) {
+          void api.session.delete(sid).catch(() => {})
+        }
+      }
+      set((s) => {
+        const nextSessions = { ...s.sessions }
+        const nextLoaded = { ...s.loadedSessionIds }
+        for (const sid of staleIds) {
+          delete nextSessions[sid]
+          delete nextLoaded[sid]
+        }
+        return {
+          sessions: nextSessions,
+          loadedSessionIds: nextLoaded
+        }
+      })
+    }
+
+    // If already in an empty new session under the same target scope, reuse it and prune other stale empty ones
     const activeSess = state.sessions[state.activeSessionId]
     if (
       activeSess &&
       activeSess.workspaceId === resolvedWsId &&
-      activeSess.messages.length === 0
+      isUntouchedEmpty(activeSess)
     ) {
+      pruneOtherEmptySessions(activeSess.id)
       return activeSess
     }
 
-    // Also reuse an existing untouched empty "新会话" in the same scope to avoid duplicates
+    // Reuse an existing untouched empty "新会话" in the same scope and prune other stale empty ones
     const existingEmpty = Object.values(state.sessions).find(
-      (s) =>
-        s.workspaceId === resolvedWsId &&
-        s.messages.length === 0 &&
-        s.title === '新会话'
+      (s) => s.workspaceId === resolvedWsId && isUntouchedEmpty(s)
     )
     if (existingEmpty) {
-      set({
-        activeWorkspaceId: resolvedWsId,
-        activeSessionId: existingEmpty.id
-      })
+      pruneOtherEmptySessions(existingEmpty.id)
+      state.selectSession(existingEmpty.id)
       return existingEmpty
     }
 
-    const defaultModel =
-      state.models.find((m) => m.isDefault) ?? state.models[0]
+    const defaultModel = resolveDefaultModel(
+      state.models,
+      state.settings.defaultModel
+    )
+
+    const api = getDesktopAPI()
+    if (api) {
+      try {
+        const created = await api.session.create({
+          workspaceId: resolvedWsId,
+          cwd: ws ? ws.path : undefined,
+          model: defaultModel
+            ? {
+                provider: defaultModel.providerId ?? defaultModel.provider,
+                id: defaultModel.id
+              }
+            : undefined,
+          thinkingLevel: state.settings.defaultThinkingLevel
+        })
+        set((s) => {
+          const nextSessions: Record<string, SessionDetail> = {}
+          const nextLoaded: Record<string, boolean> = {}
+          for (const [sid, sess] of Object.entries(s.sessions)) {
+            if (!isUntouchedEmpty(sess)) {
+              nextSessions[sid] = sess
+              if (s.loadedSessionIds[sid]) nextLoaded[sid] = true
+            }
+          }
+          nextSessions[created.id] = created
+          nextLoaded[created.id] = true
+          return {
+            sessions: nextSessions,
+            loadedSessionIds: nextLoaded,
+            activeWorkspaceId: resolvedWsId,
+            activeSessionId: created.id
+          }
+        })
+        return created
+      } catch (err) {
+        get().pushToast(
+          `创建会话失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+        return undefined
+      }
+    }
+
     const nowTs = Date.now()
+    let mockSessionId = generateSessionUuidV4()
+    while (get().sessions[mockSessionId]) {
+      mockSessionId = generateSessionUuidV4()
+    }
     const newSess: SessionDetail = {
-      id: `sess-${nowTs}-${Math.random().toString(36).slice(2, 6)}`,
+      id: mockSessionId,
       workspaceId: resolvedWsId,
       cwd: ws ? ws.path : '~',
       title: '新会话',
@@ -577,62 +1325,215 @@ export const useAppStore = create<AppState>((set, get) => ({
       },
       messages: []
     }
-    set((s) => ({
-      sessions: {
-        ...s.sessions,
-        [newSess.id]: newSess
-      },
-      activeWorkspaceId: resolvedWsId,
-      activeSessionId: newSess.id
-    }))
+    set((s) => {
+      const nextSessions: Record<string, SessionDetail> = {}
+      const nextLoaded: Record<string, boolean> = {}
+      for (const [sid, sess] of Object.entries(s.sessions)) {
+        if (!isUntouchedEmpty(sess)) {
+          nextSessions[sid] = sess
+          if (s.loadedSessionIds[sid]) nextLoaded[sid] = true
+        }
+      }
+      nextSessions[newSess.id] = newSess
+      nextLoaded[newSess.id] = true
+      return {
+        sessions: nextSessions,
+        loadedSessionIds: nextLoaded,
+        activeWorkspaceId: resolvedWsId,
+        activeSessionId: newSess.id
+      }
+    })
     return newSess
   },
 
-  deleteSession: (sessionId) => {
+  deleteSession: async (sessionId) => {
     const state = get()
     const target = state.sessions[sessionId]
     if (!target) return
+
+    const api = getDesktopAPI()
+    if (api) {
+      await api.session.delete(sessionId).catch(() => {})
+    }
+
     const nextSessions = { ...state.sessions }
     delete nextSessions[sessionId]
+    const nextLoaded = { ...state.loadedSessionIds }
+    delete nextLoaded[sessionId]
 
     const remainingInWs = Object.values(nextSessions)
-      .filter((s) => s.workspaceId === target.workspaceId)
+      .filter((s) => !s.archived && s.workspaceId === target.workspaceId)
       .sort((a, b) => b.updatedAt - a.updatedAt)
 
-    const remainingAll = Object.values(nextSessions).sort(
-      (a, b) => b.updatedAt - a.updatedAt
-    )
+    const remainingAll = Object.values(nextSessions)
+      .filter((s) => !s.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
 
     if (state.activeSessionId === sessionId) {
       const next = remainingInWs[0] ?? remainingAll[0]
       if (next) {
         set({
           sessions: nextSessions,
-          activeSessionId: next.id,
-          activeWorkspaceId: next.workspaceId
+          loadedSessionIds: nextLoaded
         })
+        get().selectSession(next.id)
       } else {
-        set({ sessions: nextSessions })
-        get().createSession(target.workspaceId)
+        set({ sessions: nextSessions, loadedSessionIds: nextLoaded })
+        await get().createSession(target.workspaceId || null)
+      }
+    } else {
+      set({ sessions: nextSessions, loadedSessionIds: nextLoaded })
+    }
+  },
+
+  deleteSessions: async (sessionIds) => {
+    const uniqueIds = Array.from(new Set(sessionIds)).filter(Boolean)
+    if (uniqueIds.length === 0) return
+
+    const api = getDesktopAPI()
+    if (api) {
+      await Promise.all(
+        uniqueIds.map((id) => api.session.delete(id).catch(() => {}))
+      )
+    }
+
+    const state = get()
+    const idSet = new Set(uniqueIds)
+    const nextSessions: Record<string, SessionDetail> = {}
+    const nextLoaded: Record<string, boolean> = {}
+    for (const [sid, sess] of Object.entries(state.sessions)) {
+      if (!idSet.has(sid)) {
+        nextSessions[sid] = sess
+        if (state.loadedSessionIds[sid]) nextLoaded[sid] = true
+      }
+    }
+
+    if (idSet.has(state.activeSessionId)) {
+      const remaining = Object.values(nextSessions)
+        .filter((s) => !s.archived)
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+      set({ sessions: nextSessions, loadedSessionIds: nextLoaded })
+      if (remaining[0]) {
+        get().selectSession(remaining[0].id)
+      } else {
+        await get().createSession(state.activeWorkspaceId || null)
+      }
+    } else {
+      set({ sessions: nextSessions, loadedSessionIds: nextLoaded })
+    }
+  },
+
+  archiveSession: async (sessionId) => {
+    const state = get()
+    const target = state.sessions[sessionId]
+    if (!target || target.archived) return
+
+    const api = getDesktopAPI()
+    if (api) {
+      await api.session.setArchived(sessionId, true).catch(() => {})
+    }
+
+    const archivedAt = Date.now()
+    const nextSessions: Record<string, SessionDetail> = {
+      ...state.sessions,
+      [sessionId]: {
+        ...target,
+        archived: true,
+        archivedAt,
+        status: 'idle'
+      }
+    }
+
+    const remainingInWs = Object.values(nextSessions)
+      .filter((s) => !s.archived && s.workspaceId === target.workspaceId)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+    const remainingAll = Object.values(nextSessions)
+      .filter((s) => !s.archived)
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+
+    if (state.activeSessionId === sessionId) {
+      const next = remainingInWs[0] ?? remainingAll[0]
+      set({ sessions: nextSessions })
+      if (next) {
+        get().selectSession(next.id)
+      } else {
+        await get().createSession(target.workspaceId || null)
       }
     } else {
       set({ sessions: nextSessions })
     }
+    get().pushToast(`已归档会话「${target.title}」`, 'info')
   },
 
-  renameSession: (sessionId, title) =>
+  unarchiveSession: async (sessionId) => {
+    const state = get()
+    const target = state.sessions[sessionId]
+    if (!target || !target.archived) return
+
+    const api = getDesktopAPI()
+    if (api) {
+      await api.session.setArchived(sessionId, false).catch(() => {})
+    }
+
+    set((s) => {
+      const curr = s.sessions[sessionId]
+      if (!curr) return s
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: {
+            ...curr,
+            archived: false,
+            archivedAt: undefined
+          }
+        }
+      }
+    })
+    get().pushToast(`已取消归档「${target.title}」`, 'success')
+  },
+
+  renameSession: (sessionId, title, syncBackend = true) => {
+    const clean = title.trim()
+    if (!clean) return
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
       return {
         sessions: {
           ...s.sessions,
-          [sessionId]: { ...sess, title: title.trim() || sess.title }
+          [sessionId]: { ...sess, title: clean }
         }
       }
-    }),
+    })
+    if (syncBackend) {
+      const api = getDesktopAPI()
+      if (api) {
+        void api.session.rename(sessionId, clean).catch(() => {})
+      }
+    }
+  },
 
-  clearSessionMessages: (sessionId) =>
+  clearSessionMessages: (sessionId) => {
+    const api = getDesktopAPI()
+    if (api) {
+      void api.session
+        .clear(sessionId)
+        .then((cleared) => {
+          set((s) => ({
+            sessions: {
+              ...s.sessions,
+              [sessionId]: cleared
+            },
+            loadedSessionIds: {
+              ...s.loadedSessionIds,
+              [sessionId]: true
+            }
+          }))
+        })
+        .catch(() => {})
+      return
+    }
+
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
@@ -658,9 +1559,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       }
-    }),
+    })
+  },
 
-  setSessionModel: (sessionId, model) =>
+  setSessionModel: (sessionId, model) => {
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
@@ -681,9 +1583,22 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       }
-    }),
+    })
 
-  setSessionThinking: (sessionId, thinkingLevel) =>
+    const api = getDesktopAPI()
+    if (api) {
+      void api.session
+        .setModel(sessionId, model.providerId ?? model.provider, model.id)
+        .catch((err) => {
+          get().pushToast(
+            `切换模型失败：${err instanceof Error ? err.message : String(err)}`,
+            'error'
+          )
+        })
+    }
+  },
+
+  setSessionThinking: (sessionId, thinkingLevel) => {
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
@@ -696,7 +1611,12 @@ export const useAppStore = create<AppState>((set, get) => ({
           }
         }
       }
-    }),
+    })
+    const api = getDesktopAPI()
+    if (api) {
+      void api.session.setThinking(sessionId, thinkingLevel).catch(() => {})
+    }
+  },
 
   setSessionStatus: (sessionId, status, statusText) =>
     set((s) => {
@@ -742,15 +1662,16 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
 
-  startAssistantTurn: (sessionId, messageId) =>
+  startAssistantTurn: (sessionId, messageId, model) =>
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
+      if (sess.messages.some((m) => m.id === messageId)) return s
       const msg: AssistantMessage = {
         id: messageId,
         role: 'assistant',
         blocks: [],
-        model: sess.model,
+        model: model ?? sess.model,
         createdAt: Date.now()
       }
       const nextMessages = [...sess.messages, msg]
@@ -932,6 +1853,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (resolver) {
       resolver.resolve(response)
+      return
+    }
+
+    const api = getDesktopAPI()
+    if (api) {
+      void api.ui.respond(requestId, response).catch(() => {})
     }
   },
 

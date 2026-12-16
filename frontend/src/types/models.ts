@@ -1,6 +1,13 @@
 export type AppTheme = 'light' | 'dark' | 'system'
 
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+export type ThinkingLevel =
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
 
 export type SessionStatus =
   | 'idle'
@@ -23,12 +30,26 @@ export type ProviderApiFormat =
   | 'anthropic-messages'
   | 'google-generative-ai'
 
+export type ThinkingLevelMapKey =
+  | 'off'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+
+export type ThinkingLevelMap = Partial<Record<ThinkingLevelMapKey, string | null>>
+
 export interface ProviderModelConfig {
   id: string
   name: string
   reasoning: boolean
   contextWindow?: number
+  maxTokens?: number
   inputModalities?: Array<'text' | 'image'>
+  thinkingLevelMap?: ThinkingLevelMap
+  ownedBy?: string
   isDefault?: boolean
 }
 
@@ -51,7 +72,9 @@ export interface ModelInfo {
   name: string
   reasoning: boolean
   contextWindow?: number
+  maxTokens?: number
   inputModalities?: Array<'text' | 'image'>
+  thinkingLevelMap?: ThinkingLevelMap
   isDefault?: boolean
 }
 
@@ -74,6 +97,8 @@ export interface SessionSummary {
   model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
   thinkingLevel: ThinkingLevel
   messageCount: number
+  archived?: boolean
+  archivedAt?: number
   updatedAt: number
   createdAt: number
 }
@@ -225,6 +250,7 @@ export interface AppSettings {
   theme: AppTheme
   fontSize: 'sm' | 'md' | 'lg'
   sendShortcut: 'enter' | 'mod+enter'
+  defaultModel?: { provider: string; id: string }
   defaultThinkingLevel: ThinkingLevel
   autoCollapseThinking: boolean
   autoExpandRunningTool: boolean

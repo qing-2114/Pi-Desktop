@@ -73,6 +73,251 @@ const MOCK_CHIEF_BOT: BotProfile = {
   updatedAt: Date.now()
 }
 
+const MOCK_BOT_IRIS: BotProfile = {
+  id: 'bot-iris',
+  name: '调研员 Iris',
+  roleSummary: '技术情报与资料调研 · 定时追踪前沿动态与竞品评测',
+  avatar: {
+    mode: 'geometric',
+    shape: 'orb',
+    palette: {
+      primary: '#4F7CFF',
+      secondary: '#7CA0FF',
+      bg: 'transparent',
+      accent: '#FFFFFF'
+    },
+    eyes: 'glasses',
+    accessory: 'antenna',
+    tilt: 4,
+    seed: 'iris-research'
+  },
+  defaultModel: { provider: 'DeepSeek', modelId: 'deepseek-chat', label: 'DeepSeek Chat' },
+  defaultThinkingLevel: 'medium',
+  allowCrossModelSubtask: false,
+  allowedSubtaskModels: [],
+  maxSubtasksPerTurn: 2,
+  forwardToFeishu: true,
+  createdAt: Date.now() - 3400_000,
+  updatedAt: Date.now() - 120_000
+}
+
+const MOCK_BOT_NOVA: BotProfile = {
+  id: 'bot-nova',
+  name: '架构师 Nova',
+  roleSummary: '系统架构与接口方案设计 · 评审边界条件与性能瓶颈',
+  avatar: {
+    mode: 'geometric',
+    shape: 'hexagon',
+    palette: {
+      primary: '#8B5CF6',
+      secondary: '#A78BFA',
+      bg: 'transparent',
+      accent: '#FFFFFF'
+    },
+    eyes: 'visor',
+    accessory: 'sparkle',
+    tilt: -4,
+    seed: 'nova-arch'
+  },
+  defaultModel: {
+    provider: 'Anthropic',
+    modelId: 'claude-sonnet-4-20250514',
+    label: 'Claude Sonnet 4'
+  },
+  defaultThinkingLevel: 'high',
+  allowCrossModelSubtask: true,
+  allowedSubtaskModels: [],
+  maxSubtasksPerTurn: 3,
+  forwardToFeishu: true,
+  createdAt: Date.now() - 3200_000,
+  updatedAt: Date.now() - 90_000
+}
+
+const MOCK_BOT_LEO: BotProfile = {
+  id: 'bot-leo',
+  name: '审校 Leo',
+  roleSummary: '文档润色与发布检查 · 负责 Release Note 与交付物校验',
+  avatar: {
+    mode: 'geometric',
+    shape: 'cat',
+    palette: {
+      primary: '#F59E0B',
+      secondary: '#FBBF24',
+      bg: 'transparent',
+      accent: '#FFFFFF'
+    },
+    eyes: 'happy',
+    accessory: 'headphones',
+    tilt: 6,
+    seed: 'leo-editor'
+  },
+  defaultModel: { provider: 'OpenAI', modelId: 'gpt-4.1', label: 'GPT-4.1' },
+  defaultThinkingLevel: 'low',
+  allowCrossModelSubtask: false,
+  allowedSubtaskModels: [],
+  maxSubtasksPerTurn: 1,
+  forwardToFeishu: false,
+  createdAt: Date.now() - 3000_000,
+  updatedAt: Date.now() - 60_000
+}
+
+const MOCK_GROUP_ID = 'grp-demo-release'
+const MOCK_GROUP_CHAT_ID = groupChatId(MOCK_GROUP_ID)
+
+const MOCK_PREVIEW_SNAPSHOT: PiBotSnapshot = {
+  config: DEFAULT_CONFIG,
+  bots: [MOCK_CHIEF_BOT, MOCK_BOT_IRIS, MOCK_BOT_NOVA, MOCK_BOT_LEO],
+  groups: [
+    {
+      id: MOCK_GROUP_ID,
+      name: '新版本发布协作群',
+      description: '接力协作完成版本调研、架构复核与发布说明定稿',
+      sop: '调研员收集变更亮点 -> 架构师复核兼容性 -> 审校整理最终发布稿并写入共享产物区。',
+      memberBotIds: [CHIEF_BOT_ID, 'bot-iris', 'bot-nova', 'bot-leo'],
+      mode: 'relay',
+      maxHops: 4,
+      autoRoute: true,
+      forwardToFeishu: true,
+      createdAt: Date.now() - 2800_000,
+      updatedAt: Date.now() - 45_000
+    }
+  ],
+  routines: [
+    {
+      id: 'rt-demo-digest',
+      botId: 'bot-iris',
+      targetChatId: dmChatId('bot-iris'),
+      name: '每日 AI 工程动态简报',
+      kind: 'routine',
+      enabled: true,
+      scheduleType: 'cron',
+      cronExpr: '0 9 * * *',
+      prompt: '汇总过去 24 小时值得关注的 AI Agent 工程实践与开源更新',
+      forwardToFeishu: true,
+      lastRunAt: Date.now() - 1800_000,
+      lastStatus: 'ok',
+      lastSummary: '已整理 5 条 AI Agent 与本地工具链更新要点',
+      createdAt: Date.now() - 7200_000,
+      updatedAt: Date.now() - 1800_000
+    }
+  ],
+  runtimeStates: {
+    [CHIEF_BOT_ID]: 'idle',
+    'bot-iris': 'idle',
+    'bot-nova': 'idle',
+    'bot-leo': 'idle'
+  },
+  chatPreviews: {
+    [MOCK_GROUP_CHAT_ID]: {
+      chatId: MOCK_GROUP_CHAT_ID,
+      lastMessageText: '已将最终发布说明写入共享产物 final.md，等待确认发布。',
+      lastMessageAt: Date.now() - 45_000,
+      lastSenderName: '审校 Leo',
+      unreadCount: 0
+    },
+    [dmChatId(CHIEF_BOT_ID)]: {
+      chatId: dmChatId(CHIEF_BOT_ID),
+      lastMessageText: '已为你拉起调研、架构与审校 3 位成员并创建协作群，需要调整分工随时告诉我。',
+      lastMessageAt: Date.now() - 240_000,
+      lastSenderName: '主管 Bot',
+      unreadCount: 0
+    },
+    [dmChatId('bot-iris')]: {
+      chatId: dmChatId('bot-iris'),
+      lastMessageText: '【定时简报】今日共收集 5 条值得关注的 AI Coding Agent 工程动态…',
+      lastMessageAt: Date.now() - 1800_000,
+      lastSenderName: '调研员 Iris',
+      unreadCount: 1
+    }
+  },
+  unreadCounts: {
+    [dmChatId('bot-iris')]: 1
+  },
+  contextUsageByBot: {
+    [CHIEF_BOT_ID]: { contextUsed: 8420, contextWindow: 200000 },
+    'bot-iris': { contextUsed: 12600, contextWindow: 128000 },
+    'bot-nova': { contextUsed: 18400, contextWindow: 200000 },
+    'bot-leo': { contextUsed: 6150, contextWindow: 1000000 }
+  },
+  sharedUserProfile: ''
+}
+
+const MOCK_PREVIEW_MESSAGES: Record<string, BotTimelineMessage[]> = {
+  [MOCK_GROUP_CHAT_ID]: [
+    {
+      id: 'm-grp-1',
+      chatId: MOCK_GROUP_CHAT_ID,
+      kind: 'user',
+      content:
+        '请大家按接力模式准备 v0.1.1 版本发布清单：先梳理核心特性，再复核自动更新与托盘退出边界，最后产出可发布的 Release Notes。',
+      createdAt: Date.now() - 220_000
+    },
+    {
+      id: 'm-grp-2',
+      chatId: MOCK_GROUP_CHAT_ID,
+      kind: 'bot',
+      botId: 'bot-iris',
+      botName: '调研员 Iris',
+      modelLabel: 'DeepSeek Chat',
+      thinkingLevel: 'medium',
+      mentionedBotIds: ['bot-nova'],
+      content:
+        '已梳理本版本 4 项核心增量并写入群共享产物 `brief.md`：\n1. **系统托盘常驻**：关闭窗口隐藏至托盘，仅托盘右键退出彻底释放进程；\n2. **双端插件扩展**：新增 `pi-image-gen` 图像生成与 `pi-web-search` 多源优先级联网搜索；\n3. **自动更新通道**：接入 GitHub Releases 增量检查与重启覆盖安装。\n\n@架构师 Nova 请重点复核托盘拦截关闭与 `quitAndInstall` 的生命周期兼容性。',
+      createdAt: Date.now() - 180_000,
+      completedAt: Date.now() - 170_000
+    },
+    {
+      id: 'm-grp-3',
+      chatId: MOCK_GROUP_CHAT_ID,
+      kind: 'bot',
+      botId: 'bot-nova',
+      botName: '架构师 Nova',
+      modelLabel: 'Claude Sonnet 4',
+      thinkingLevel: 'high',
+      mentionedBotIds: ['bot-leo'],
+      content:
+        '架构边界复核通过 ✅：\n- 安装更新前会先执行 `runQuitCleanup()` 释放终端、Worker 与托盘句柄并置位 `cleanupDone`，确保 `before-quit` 不会拦截 NSIS 重启安装；\n- 数据存储严格隔离在 `%APPDATA%\\pi-desktop`，覆盖升级不丢配置。\n\n@审校 Leo 请据此润色最终发布稿并写入 `final.md`。',
+      createdAt: Date.now() - 120_000,
+      completedAt: Date.now() - 105_000
+    },
+    {
+      id: 'm-grp-4',
+      chatId: MOCK_GROUP_CHAT_ID,
+      kind: 'bot',
+      botId: 'bot-leo',
+      botName: '审校 Leo',
+      modelLabel: 'GPT-4.1',
+      thinkingLevel: 'low',
+      content:
+        '已完成 Release Notes 校对并同步写入群共享产物 `final.md`（支持直接在右上角「产物」面板查阅）。若开启了「摸鱼模式」，后续定时巡检与发布结果也会自动摘要推送至飞书。',
+      createdAt: Date.now() - 55_000,
+      completedAt: Date.now() - 45_000
+    }
+  ],
+  [dmChatId(CHIEF_BOT_ID)]: [
+    {
+      id: 'm-dm-1',
+      chatId: dmChatId(CHIEF_BOT_ID),
+      kind: 'user',
+      content: '帮我组建一个小型发布协作团队，负责调研、架构复核和文档审校。',
+      createdAt: Date.now() - 280_000
+    },
+    {
+      id: 'm-dm-2',
+      chatId: dmChatId(CHIEF_BOT_ID),
+      kind: 'bot',
+      botId: CHIEF_BOT_ID,
+      botName: '主管 Bot',
+      modelLabel: 'Claude Sonnet 4',
+      thinkingLevel: 'medium',
+      content:
+        '已为你拉起 **调研员 Iris**、**架构师 Nova** 与 **审校 Leo** 三位成员，并创建了接力模式的「新版本发布协作群」，同时给 Iris 配好了每日 09:00 的定时动态简报。需要调整分工随时告诉我。',
+      createdAt: Date.now() - 250_000,
+      completedAt: Date.now() - 240_000
+    }
+  ]
+}
+
 const EMPTY_SNAPSHOT: PiBotSnapshot = {
   config: DEFAULT_CONFIG,
   bots: [MOCK_CHIEF_BOT],
@@ -208,7 +453,12 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
           }
         }
       } else {
-        set({ loaded: true })
+        set({
+          snapshot: MOCK_PREVIEW_SNAPSHOT,
+          activeChatId: MOCK_GROUP_CHAT_ID,
+          messagesByChat: MOCK_PREVIEW_MESSAGES,
+          loaded: true
+        })
       }
     } catch (err) {
       console.error('[pi-bot-store] fetchSnapshot failed:', err)

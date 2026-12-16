@@ -81,6 +81,8 @@
 
 点击侧边栏顶部 **`工作区 | Bots`** 即可切入独立的飞书风格 **Bots 智能体团队工作区**，把零散的日常事务、深度调研、多角色讨论与定时巡检交给专属 AI 团队协作完成：
 
+![Pi-Bot 智能体团队与群聊接力协作](docs/assets/bots-workspace.png)
+
 - **内置「主管 Bot（Chief）」一键拉起团队**
   - 默认自带「日常主管 Bot」，除常规对话外，内置 `bot_create`、`bot_update`、`group_create`、`group_manage_members`、`routine_create`、`routine_toggle` 等团队编排工具。
   - 可以直接用自然语言让主管帮你创建专业成员（如架构师、调研员、产品经理、文案审校）并自动建群、配置定时例程。

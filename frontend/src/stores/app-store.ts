@@ -151,6 +151,7 @@ export type SettingsTabId =
   | 'instructions'
   | 'archived'
   | 'about'
+  | `plugin:${string}`
 
 interface PendingUIResolver {
   resolve: (response: UIResponse) => void
@@ -761,6 +762,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!enabled && state.rightDrawerTab === pluginId) {
       set({ rightDrawerTab: 'context' })
     }
+    if (!enabled && state.settingsTab === `plugin:${pluginId}`) {
+      set({ settingsTab: 'plugins' })
+    }
     const api = getDesktopAPI()
     if (api) {
       void api.plugin.setEnabled(pluginId, enabled).catch(() => {})
@@ -784,6 +788,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
     if (state.rightDrawerTab === pluginId) {
       set({ rightDrawerTab: 'context' })
+    }
+    if (state.settingsTab === `plugin:${pluginId}`) {
+      set({ settingsTab: 'plugins' })
     }
     const api = getDesktopAPI()
     if (api) {

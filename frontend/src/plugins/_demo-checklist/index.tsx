@@ -68,7 +68,7 @@ function ChecklistSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
   const { showCompleted, setShowCompleted } = useChecklistStore()
 
   return (
-    <div className="mt-3 space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3">
+    <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
       <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
         Checklist 插件专属配置（settingsTab 插槽）
       </div>
@@ -119,5 +119,7 @@ export const demoChecklistPlugin: RendererPlugin = {
       }
     }
   ],
-  settingsTab: ChecklistSettingsTab
+  settingsTab: ChecklistSettingsTab,
+  settingsTabLabel: '任务清单',
+  settingsTabIcon: ListChecks
 }

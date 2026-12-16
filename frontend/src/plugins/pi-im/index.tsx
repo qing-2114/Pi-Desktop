@@ -68,7 +68,7 @@ function PiImSidebarPresenceToggle(_props: { ctx: RendererPluginContext }) {
             ? isConnected
               ? '飞书已连接 · 摸鱼模式下会话完成将自动推送 50 字摘要'
               : `飞书状态：${snapshot.connectionState}`
-            : '尚未绑定飞书 · 请前往「设置 → 插件管理 → pi-im」扫码绑定'
+            : '尚未绑定飞书 · 请前往「设置 → 飞书IM助理」扫码绑定'
         }
         className="grid grid-cols-2 gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 p-1"
       >
@@ -257,7 +257,7 @@ function PiImSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
   })()
 
   return (
-    <div className="mt-3 space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5">
+    <div className="space-y-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
       {/* Header & Connection Status */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -628,9 +628,11 @@ export const piImPlugin: RendererPlugin = {
       source: 'plugin',
       pluginName: '飞书 IM',
       run: () => {
-        useAppStore.getState().setSettingsOpen(true, 'plugins')
+        useAppStore.getState().setSettingsOpen(true, 'plugin:pi-im')
       }
     }
   ],
-  settingsTab: PiImSettingsTab
+  settingsTab: PiImSettingsTab,
+  settingsTabLabel: '飞书IM助理',
+  settingsTabIcon: FeishuIcon
 }

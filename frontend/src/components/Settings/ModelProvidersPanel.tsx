@@ -16,6 +16,7 @@ import {
   Wifi,
   X
 } from 'lucide-react'
+import { inferModelConfigFromRaw } from '@shared/model-presets'
 import type {
   ModelProvider,
   ProviderApiFormat,
@@ -46,102 +47,37 @@ const API_FORMAT_LABELS: Record<ProviderApiFormat, string> = {
 
 const SAMPLE_MODELS_BY_FORMAT: Record<ProviderApiFormat, ProviderModelConfig[]> = {
   'openai-completions': [
-    {
-      id: 'deepseek-chat',
-      name: 'DeepSeek Chat',
-      reasoning: false,
-      contextWindow: 128000,
-      maxTokens: 8192,
-      inputModalities: ['text'],
-      ownedBy: 'deepseek'
-    },
-    {
-      id: 'deepseek-reasoner',
-      name: 'DeepSeek Reasoner',
-      reasoning: true,
-      contextWindow: 128000,
-      maxTokens: 64000,
-      inputModalities: ['text'],
-      ownedBy: 'deepseek'
-    }
+    inferModelConfigFromRaw('deepseek-flash', undefined, undefined, 'deepseek'),
+    inferModelConfigFromRaw('deepseek-v4-pro', undefined, undefined, 'deepseek'),
+    inferModelConfigFromRaw('glm-5.4', undefined, undefined, 'glm'),
+    inferModelConfigFromRaw('glm-5.3-flash', undefined, undefined, 'glm'),
+    inferModelConfigFromRaw('qwen4-max', undefined, undefined, 'qwen'),
+    inferModelConfigFromRaw('qwen3.8-max', undefined, undefined, 'qwen')
   ],
   'openai-responses': [
-    {
-      id: 'gpt-4.1',
-      name: 'GPT-4.1',
-      reasoning: false,
-      contextWindow: 1000000,
-      maxTokens: 32768,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'openai'
-    },
-    {
-      id: 'o3',
-      name: 'o3',
-      reasoning: true,
-      contextWindow: 200000,
-      maxTokens: 100000,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'openai'
-    },
-    {
-      id: 'o4-mini',
-      name: 'o4-mini',
-      reasoning: true,
-      contextWindow: 200000,
-      maxTokens: 100000,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'openai'
-    }
+    inferModelConfigFromRaw('gpt-6.3-astra', undefined, undefined, 'openai'),
+    inferModelConfigFromRaw('gpt-6.2-sol', undefined, undefined, 'openai'),
+    inferModelConfigFromRaw('gpt-5.6-luna', undefined, undefined, 'openai'),
+    inferModelConfigFromRaw('gpt-5.4', undefined, undefined, 'openai'),
+    inferModelConfigFromRaw('gpt-4.1', undefined, undefined, 'openai'),
+    inferModelConfigFromRaw('o3', undefined, undefined, 'openai'),
+    inferModelConfigFromRaw('o4-mini', undefined, undefined, 'openai')
   ],
   'anthropic-messages': [
-    {
-      id: 'claude-sonnet-4-20250514',
-      name: 'Claude Sonnet 4',
-      reasoning: true,
-      contextWindow: 200000,
-      maxTokens: 64000,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'anthropic'
-    },
-    {
-      id: 'claude-opus-4-20250514',
-      name: 'Claude Opus 4',
-      reasoning: true,
-      contextWindow: 200000,
-      maxTokens: 32000,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'anthropic'
-    },
-    {
-      id: 'claude-3-5-haiku-latest',
-      name: 'Claude 3.5 Haiku',
-      reasoning: false,
-      contextWindow: 200000,
-      maxTokens: 8192,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'anthropic'
-    }
+    inferModelConfigFromRaw('claude-fable-5-2', undefined, undefined, 'anthropic'),
+    inferModelConfigFromRaw('claude-opus-5-5', undefined, undefined, 'anthropic'),
+    inferModelConfigFromRaw('claude-sonnet-5-5', undefined, undefined, 'anthropic'),
+    inferModelConfigFromRaw('claude-haiku-5-5', undefined, undefined, 'anthropic'),
+    inferModelConfigFromRaw('claude-opus-4-6', undefined, undefined, 'anthropic'),
+    inferModelConfigFromRaw('claude-sonnet-4-6', undefined, undefined, 'anthropic')
   ],
   'google-generative-ai': [
-    {
-      id: 'gemini-2.5-pro',
-      name: 'Gemini 2.5 Pro',
-      reasoning: true,
-      contextWindow: 1000000,
-      maxTokens: 65536,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'google'
-    },
-    {
-      id: 'gemini-2.5-flash',
-      name: 'Gemini 2.5 Flash',
-      reasoning: true,
-      contextWindow: 1000000,
-      maxTokens: 65536,
-      inputModalities: ['text', 'image'],
-      ownedBy: 'google'
-    }
+    inferModelConfigFromRaw('gemini-4-neon', undefined, undefined, 'google'),
+    inferModelConfigFromRaw('gemini-4-hydrogen', undefined, undefined, 'google'),
+    inferModelConfigFromRaw('gemini-3.8-flash', undefined, undefined, 'google'),
+    inferModelConfigFromRaw('gemini-3.1-pro-preview', undefined, undefined, 'google'),
+    inferModelConfigFromRaw('gemini-2.5-pro', undefined, undefined, 'google'),
+    inferModelConfigFromRaw('gemini-2.5-flash', undefined, undefined, 'google')
   ]
 }
 

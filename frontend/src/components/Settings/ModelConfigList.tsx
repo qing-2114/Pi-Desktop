@@ -3,8 +3,13 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronUp,
+  Sparkles,
   Trash2
 } from 'lucide-react'
+import {
+  getModelSupportedThinkingLevels,
+  matchOfficialModelPreset
+} from '@shared/model-presets'
 import type {
   ProviderModelConfig,
   ThinkingLevelMap,
@@ -157,6 +162,10 @@ export function ModelConfigList({
           const isExpanded = Boolean(expandedKeys[m._key])
           const isThinkingSectionOpen = Boolean(thinkingOpenMap[m._key])
           const supportsImage = Boolean(m.inputModalities?.includes('image'))
+          const matchedPreset = m.id.trim()
+            ? matchOfficialModelPreset(m.id)
+            : null
+          const supportedThinking = getModelSupportedThinkingLevels(m)
 
           return (
             <div key={m._key} className="space-y-2">
@@ -215,39 +224,70 @@ export function ModelConfigList({
               {/* Expanded Detail Panel */}
               {isExpanded && (
                 <div className="ml-3 border-l border-[var(--border-subtle)] pl-5 pb-2 pt-1 space-y-3.5 animate-fade-in-up">
-                  {/* Capability Switches */}
-                  <div className="flex flex-wrap items-center gap-5">
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-xs text-[var(--text-primary)]">
-                        支持扩展思考
-                      </span>
-                      <ToggleSwitch
-                        checked={m.reasoning}
-                        ariaLabel="支持扩展思考"
-                        onChange={(nextReasoning) => {
-                          onChangeModel(m._key, (prev) => ({
-                            ...prev,
-                            reasoning: nextReasoning
-                          }))
-                        }}
-                      />
+                  {/* Capability Switches + Official Preset Match */}
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-5">
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xs text-[var(--text-primary)]">
+                          支持扩展思考
+                        </span>
+                        <ToggleSwitch
+                          checked={m.reasoning}
+                          ariaLabel="支持扩展思考"
+                          onChange={(nextReasoning) => {
+                            onChangeModel(m._key, (prev) => ({
+                              ...prev,
+                              reasoning: nextReasoning
+                            }))
+                          }}
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-2.5">
+                        <span className="text-xs text-[var(--text-primary)]">
+                          支持图片输入
+                        </span>
+                        <ToggleSwitch
+                          checked={supportsImage}
+                          ariaLabel="支持图片输入"
+                          onChange={(nextImage) => {
+                            onChangeModel(m._key, (prev) => ({
+                              ...prev,
+                              inputModalities: nextImage ? ['text', 'image'] : ['text']
+                            }))
+                          }}
+                        />
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-xs text-[var(--text-primary)]">
-                        支持图片输入
-                      </span>
-                      <ToggleSwitch
-                        checked={supportsImage}
-                        ariaLabel="支持图片输入"
-                        onChange={(nextImage) => {
+                    {matchedPreset && (
+                      <button
+                        type="button"
+                        onClick={() => {
                           onChangeModel(m._key, (prev) => ({
                             ...prev,
-                            inputModalities: nextImage ? ['text', 'image'] : ['text']
+                            name:
+                              !prev.name.trim() || prev.name.trim() === prev.id.trim()
+                                ? matchedPreset.name ?? prev.name
+                                : prev.name,
+                            contextWindow: matchedPreset.contextWindow,
+                            maxTokens: matchedPreset.maxTokens,
+                            reasoning: matchedPreset.reasoning,
+                            inputModalities: matchedPreset.supportsImage
+                              ? ['text', 'image']
+                              : ['text'],
+                            thinkingLevelMap: matchedPreset.thinkingLevelMap
+                              ? { ...matchedPreset.thinkingLevelMap }
+                              : undefined
                           }))
                         }}
-                      />
-                    </div>
+                        title="按官网文档填充上下文窗口、最大输出 Token、思考档位与图片支持"
+                        className="inline-flex h-6.5 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        <Sparkles className="h-3 w-3" />
+                        <span>匹配官网参数</span>
+                      </button>
+                    )}
                   </div>
 
                   {/* Context Window & Max Output Tokens */}
@@ -306,9 +346,12 @@ export function ModelConfigList({
                             [m._key]: !prev[m._key]
                           }))
                         }
-                        className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+                        className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
                       >
                         <span>思考档位</span>
+                        <span className="font-mono text-[10.5px] font-normal text-[var(--text-muted)]">
+                          ({supportedThinking.join(' / ')})
+                        </span>
                         {isThinkingSectionOpen ? (
                           <ChevronUp className="h-3.5 w-3.5" />
                         ) : (

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState, type ComponentType } from 'react'
 import {
   Archive,
   CheckCircle2,
@@ -44,10 +44,19 @@ const THINKING_LEVEL_OPTIONS: Array<SelectOption<ThinkingLevel>> = [
   { value: 'max', label: 'Max' }
 ]
 
-const TABS: Array<{ id: SettingsTabId; label: string; icon: typeof Sliders }> = [
+interface SettingsNavTab {
+  id: SettingsTabId
+  label: string
+  icon: ComponentType<{ className?: string }>
+}
+
+const BASE_TABS_BEFORE_PLUGINS: SettingsNavTab[] = [
   { id: 'general', label: '通用设置', icon: Sliders },
   { id: 'models', label: '模型供应商', icon: Cpu },
-  { id: 'plugins', label: '插件管理', icon: Puzzle },
+  { id: 'plugins', label: '插件管理', icon: Puzzle }
+]
+
+const BASE_TABS_AFTER_PLUGINS: SettingsNavTab[] = [
   { id: 'instructions', label: '个性化指令', icon: FileText },
   { id: 'archived', label: '已归档会话', icon: Archive },
   { id: 'about', label: '关于版本', icon: Info }
@@ -109,6 +118,46 @@ export function SettingsModal() {
     | { status: 'latest'; checkedAt: string }
   >({ status: 'idle' })
 
+  const enabledPluginSettingsTabs = useMemo(() => {
+    const deletedSet = new Set(settings.deletedPlugins ?? [])
+    return ALL_PLUGINS.filter((plugin) => {
+      if (deletedSet.has(plugin.manifest.id)) return false
+      if (!plugin.settingsTab) return false
+      return (
+        settings.enabledPlugins[plugin.manifest.id] ??
+        plugin.manifest.defaultEnabled ??
+        false
+      )
+    })
+  }, [settings.deletedPlugins, settings.enabledPlugins])
+
+  const navTabs = useMemo<SettingsNavTab[]>(() => {
+    const pluginNavTabs: SettingsNavTab[] = enabledPluginSettingsTabs.map((plugin) => ({
+      id: `plugin:${plugin.manifest.id}`,
+      label: plugin.settingsTabLabel ?? plugin.manifest.name,
+      icon: plugin.settingsTabIcon ?? Puzzle
+    }))
+    return [
+      ...BASE_TABS_BEFORE_PLUGINS,
+      ...pluginNavTabs,
+      ...BASE_TABS_AFTER_PLUGINS
+    ]
+  }, [enabledPluginSettingsTabs])
+
+  const activePluginForTab = useMemo(() => {
+    if (!settingsTab.startsWith('plugin:')) return null
+    const pluginId = settingsTab.slice('plugin:'.length)
+    return (
+      enabledPluginSettingsTabs.find((p) => p.manifest.id === pluginId) ?? null
+    )
+  }, [settingsTab, enabledPluginSettingsTabs])
+
+  useEffect(() => {
+    if (settingsTab.startsWith('plugin:') && !activePluginForTab) {
+      setSettingsOpen(true, 'plugins')
+    }
+  }, [settingsTab, activePluginForTab, setSettingsOpen])
+
   const handleCheckUpdate = () => {
     if (updateState.status === 'checking') return
     setUpdateState({ status: 'checking' })
@@ -162,7 +211,7 @@ export function SettingsModal() {
             Pi Desktop 设置
           </div>
           <div className="space-y-1">
-            {TABS.map((t) => {
+            {navTabs.map((t) => {
               const Icon = t.icon
               const active = settingsTab === t.id
               return (
@@ -176,8 +225,8 @@ export function SettingsModal() {
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
                   }`}
                 >
-                  <Icon className="h-3.5 w-3.5" />
-                  <span>{t.label}</span>
+                  <Icon className="h-3.5 w-3.5 shrink-0" />
+                  <span className="truncate">{t.label}</span>
                 </button>
               )
             })}
@@ -188,7 +237,7 @@ export function SettingsModal() {
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5">
             <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-              {TABS.find((t) => t.id === settingsTab)?.label}
+              {navTabs.find((t) => t.id === settingsTab)?.label}
             </h2>
             <button
               type="button"
@@ -345,11 +394,7 @@ export function SettingsModal() {
             )}
 
             {settingsTab === 'plugins' && (
-              <div className="space-y-3.5">
-                <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                  开启或关闭应用级插件会实时动态挂载/卸载其自定义工具卡片、右侧面板插槽与斜杠命令。
-                </p>
-
+              <div className="space-y-3">
                 {(() => {
                   const deletedSet = new Set(settings.deletedPlugins ?? [])
                   const visiblePlugins = ALL_PLUGINS.filter(
@@ -376,7 +421,6 @@ export function SettingsModal() {
                       false
                     const isConfirmingDelete =
                       confirmDeletePluginId === plugin.manifest.id
-                    const SettingsTabComp = plugin.settingsTab
 
                     return (
                       <div
@@ -399,24 +443,6 @@ export function SettingsModal() {
                             <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
                               {plugin.manifest.description}
                             </p>
-                            <div className="mt-2 flex flex-wrap gap-1.5 text-[10.5px] text-[var(--text-muted)]">
-                              {plugin.toolRenderers && (
-                                <span className="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5">
-                                  Tool 卡片: {Object.keys(plugin.toolRenderers).join(', ')}
-                                </span>
-                              )}
-                              {plugin.panels && plugin.panels.length > 0 && (
-                                <span className="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5">
-                                  右侧面板: {plugin.panels.map((p) => p.title).join(', ')}
-                                </span>
-                              )}
-                              {plugin.slashCommands && plugin.slashCommands.length > 0 && (
-                                <span className="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono">
-                                  命令:{' '}
-                                  {plugin.slashCommands.map((c) => `/${c.name}`).join(', ')}
-                                </span>
-                              )}
-                            </div>
                           </div>
 
                           <div className="flex shrink-0 flex-col items-end gap-2">
@@ -466,18 +492,21 @@ export function SettingsModal() {
                             )}
                           </div>
                         </div>
-
-                        {enabled && SettingsTabComp && (
-                          <SettingsTabComp
-                            ctx={createPluginContext(plugin.manifest.id)}
-                          />
-                        )}
                       </div>
                     )
                   })
                 })()}
               </div>
             )}
+
+            {activePluginForTab?.settingsTab && (() => {
+              const PluginSettingsComp = activePluginForTab.settingsTab
+              return (
+                <PluginSettingsComp
+                  ctx={createPluginContext(activePluginForTab.manifest.id)}
+                />
+              )
+            })()}
 
             {settingsTab === 'about' && (
               <div className="space-y-5">

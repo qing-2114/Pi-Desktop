@@ -8,6 +8,7 @@ import type {
   ProviderModelConfig,
   ThinkingLevelMap
 } from '../shared/models'
+import { inferModelConfigFromRaw } from '../shared/model-presets'
 import type { ConnectivityResult, FetchModelsRequest } from '../shared/protocol'
 import type { PiModelRuntimeAdapter } from './adapters/pi-adapter'
 import type { IsolatedAppPaths } from './paths'
@@ -92,68 +93,6 @@ function isLocalBaseUrl(baseUrl: string): boolean {
 
 function normalizeBaseUrl(baseUrl: string): string {
   return baseUrl.trim().replace(/\/+$/, '')
-}
-
-function inferModelMeta(
-  id: string,
-  displayName?: string,
-  raw?: Record<string, unknown>,
-  fallbackOwner?: string
-): ProviderModelConfig {
-  const lower = id.toLowerCase()
-  const reasoning =
-    typeof raw?.reasoning === 'boolean'
-      ? raw.reasoning
-      : /(^|[/-])(o1|o3|o4|r1|reasoner|thinking|claude-3-7|claude-sonnet-4|claude-opus-4|gemini-2\.5|qwq|deepseek-r1|gpt-5|gpt-6)/i.test(
-          lower
-        )
-
-  const ctxRaw =
-    raw?.context_length ??
-    raw?.contextWindow ??
-    raw?.inputTokenLimit ??
-    raw?.max_context_length
-  let contextWindow =
-    typeof ctxRaw === 'number' && Number.isFinite(ctxRaw) && ctxRaw > 0
-      ? ctxRaw
-      : 128000
-  if (ctxRaw === undefined) {
-    if (lower.includes('gemini-2') || lower.includes('gemini-1.5') || lower.includes('gpt-4.1')) {
-      contextWindow = 1000000
-    } else if (lower.includes('claude')) {
-      contextWindow = 200000
-    }
-  }
-
-  const maxOutRaw =
-    raw?.max_output_tokens ??
-    raw?.maxTokens ??
-    raw?.outputTokenLimit ??
-    raw?.max_tokens
-  const maxTokens =
-    typeof maxOutRaw === 'number' && Number.isFinite(maxOutRaw) && maxOutRaw > 0
-      ? maxOutRaw
-      : reasoning
-        ? 32768
-        : 16384
-
-  const supportsImage =
-    /(claude|gpt-4|gpt-5|gpt-6|o3|o4|gemini|vision|vl|pixtral|llama-4)/i.test(lower)
-
-  const ownedBy =
-    typeof raw?.owned_by === 'string' && raw.owned_by.trim()
-      ? raw.owned_by.trim()
-      : fallbackOwner
-
-  return {
-    id,
-    name: displayName?.trim() || id,
-    reasoning,
-    contextWindow,
-    maxTokens,
-    inputModalities: supportsImage ? ['text', 'image'] : ['text'],
-    ownedBy
-  }
 }
 
 export class ProviderService {
@@ -435,7 +374,7 @@ export class ProviderService {
           }
           seen.add(id)
           out.push(
-            inferModelMeta(
+            inferModelConfigFromRaw(
               id,
               typeof rec.displayName === 'string' ? rec.displayName : id,
               rec,
@@ -464,7 +403,7 @@ export class ProviderService {
                 : id
           const fallbackOwner =
             draft.apiFormat === 'anthropic-messages' ? 'anthropic' : 'openai'
-          out.push(inferModelMeta(id, displayName, rec, fallbackOwner))
+          out.push(inferModelConfigFromRaw(id, displayName, rec, fallbackOwner))
         }
       }
 

@@ -1,12 +1,23 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Check, Loader2, RefreshCw, Search } from 'lucide-react'
+import { getModelSupportedThinkingLevels } from '@shared/model-presets'
 import type { ProviderModelConfig } from '@/types/models'
 
-function formatCompactCtx(tokens?: number): string | null {
+function formatCompactTokens(tokens?: number): string | null {
   if (!tokens || tokens <= 0) return null
+  // Handle common binary-aligned sizes cleanly (e.g. 1048576 -> 1M, 2097152 -> 2M, 131072 -> 128K, 65536 -> 64K)
+  if (tokens === 1048576 || tokens === 1047576) return '1M'
+  if (tokens === 2097152) return '2M'
+  if (tokens === 262144) return '256K'
+  if (tokens === 131072) return '128K'
+  if (tokens === 65536) return '64K'
+  if (tokens === 32768) return '32K'
+  if (tokens === 16384) return '16K'
+  if (tokens === 8192) return '8K'
+  if (tokens === 4096) return '4K'
   if (tokens >= 1000000) {
     const m = tokens / 1000000
-    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`
+    return `${Number.isInteger(m) ? m : Number(m.toFixed(2))}M`
   }
   if (tokens >= 1000) {
     return `${Math.round(tokens / 1000)}K`
@@ -129,7 +140,7 @@ export function ModelPickerModal({
       }}
     >
       <div
-        className="flex w-full max-w-[540px] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 animate-fade-in-up"
+        className="flex w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-5 animate-fade-in-up"
         style={{ boxShadow: 'var(--shadow-lg)' }}
       >
         {/* Header */}
@@ -241,16 +252,31 @@ export function ModelPickerModal({
               {filteredModels.map((m) => {
                 const checked = selectedSet.has(m.id)
                 const tags: string[] = []
-                const ctx = formatCompactCtx(m.contextWindow)
-                if (ctx) tags.push(ctx)
+                const ctx = formatCompactTokens(m.contextWindow)
+                const maxOut = formatCompactTokens(m.maxTokens)
+                if (ctx && maxOut) {
+                  tags.push(`${ctx} / ${maxOut}`)
+                } else if (ctx) {
+                  tags.push(ctx)
+                }
+                const supportedThinking = getModelSupportedThinkingLevels(m)
                 if (m.reasoning) tags.push('推理')
                 if (m.inputModalities?.includes('image')) tags.push('图片')
                 const owner = m.ownedBy || fallbackOwnerLabel || ''
+                const tooltipParts = [
+                  `上下文: ${(m.contextWindow ?? 128000).toLocaleString()}`,
+                  `最大输出: ${(m.maxTokens ?? 16384).toLocaleString()}`,
+                  m.reasoning
+                    ? `思考强度: ${supportedThinking.join(' / ')}`
+                    : '思考强度: 不支持',
+                  `图片输入: ${m.inputModalities?.includes('image') ? '支持' : '不支持'}`
+                ]
 
                 return (
                   <button
                     key={m.id}
                     type="button"
+                    title={tooltipParts.join(' · ')}
                     onClick={() => toggleItem(m.id)}
                     className="flex w-full items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--bg-surface)]/75"
                   >

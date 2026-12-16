@@ -60,4 +60,6 @@ export interface RendererPlugin {
   slashCommands?: SlashCommandDefinition[]
   sidebarTopSlot?: ComponentType<{ ctx: RendererPluginContext }>
   settingsTab?: ComponentType<{ ctx: RendererPluginContext }>
+  settingsTabLabel?: string
+  settingsTabIcon?: ComponentType<{ className?: string }>
 }

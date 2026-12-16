@@ -301,6 +301,14 @@ export class BotMemoryManager {
       '- 如需沉淀新的长期事实、偏好或待办约定，可调用 `bot_memory_write`；如需整理长篇专题资料，可调用 `bot_note_write`。',
       '- 如需主动向用户发送重要提醒（带红点与系统/飞书通知），可调用 `bot_notify_user`。'
     ]
+    if (bot.isChief) {
+      capLines.push(
+        '- 作为主管 Bot，你拥有完整的团队与群聊管理权限：',
+        '  - Bot 增删改查：`bot_list_models`、`bot_list`、`bot_get`、`bot_create`、`bot_update`、`bot_delete`（主管自身不可删除）。',
+        '  - 群聊增删改查：`group_list`、`group_get`、`group_create`、`group_update`、`group_manage_members`、`group_delete`。',
+        '  - 团队通信与进度跟进：`bot_send_message`（给手下 Bot 发私聊消息并触发回复）、`group_send_message`（向群聊发消息并触发协作接力）、`chat_read_history`（查看单聊或群聊近期记录）。'
+      )
+    }
     if (opts?.readOnly) {
       capLines.push('- 当前为只读分析模式，禁止修改任何本地文件或执行破坏性命令。')
     }

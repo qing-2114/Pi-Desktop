@@ -297,6 +297,38 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
     return updated
   }
 
+  const deleteBotInternal = async (
+    botId: string
+  ): Promise<{ deleted: boolean; bot?: BotProfile }> => {
+    if (!storage || !runtime) throw new Error('pi-bot 尚未初始化')
+    const target = bots.find((b) => b.id === botId)
+    if (!target) return { deleted: false }
+    if (target.id === CHIEF_BOT_ID || target.isChief) {
+      throw new Error('主管 Bot 不可删除，但你可以修改它的名称、头像、人设或模型')
+    }
+    if (pluginCtx) {
+      await runtime.abortDm(pluginCtx, botId)
+      if (target.activeSessionId) {
+        await pluginCtx.host.deleteSession(target.activeSessionId).catch(() => {})
+      }
+    }
+    bots = bots.filter((b) => b.id !== botId)
+    storage.saveBots(bots)
+    // Remove bot from any groups and routines
+    groups = groups.map((g) => ({
+      ...g,
+      memberBotIds: g.memberBotIds.filter((id) => id !== botId)
+    }))
+    storage.saveGroups(groups)
+    routines = routines.filter((r) => r.botId !== botId)
+    storage.saveRoutines(routines)
+    delete unreadCounts[dmChatId(botId)]
+    storage.saveUnreadCounts(unreadCounts)
+    storage.deleteBotData(botId)
+    emitSnapshot()
+    return { deleted: true, bot: target }
+  }
+
   const createGroupInternal = (input: BotGroupCreateInput): BotGroup => {
     if (!storage) throw new Error('pi-bot 尚未初始化')
     const name = input.name.trim()
@@ -344,6 +376,73 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
 
     emitSnapshot()
     return group
+  }
+
+  const updateGroupInternal = (
+    groupId: string,
+    patch: BotGroupUpdateInput
+  ): BotGroup => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const idx = groups.findIndex((g) => g.id === groupId)
+    if (idx === -1) throw new Error(`未找到群聊：${groupId}`)
+    const cur = groups[idx]
+    const nextMembers = patch.memberBotIds
+      ? Array.from(
+          new Set(patch.memberBotIds.filter((id) => bots.some((b) => b.id === id)))
+        )
+      : cur.memberBotIds
+    const nextMode: BotGroupMode =
+      patch.mode !== undefined
+        ? patch.mode
+        : patch.autoRoute !== undefined
+          ? patch.autoRoute
+            ? 'relay'
+            : 'mention_only'
+          : (cur.mode ?? (cur.autoRoute === false ? 'mention_only' : 'relay'))
+    groups[idx] = {
+      ...cur,
+      name: patch.name !== undefined ? patch.name.trim() || cur.name : cur.name,
+      description:
+        patch.description !== undefined
+          ? patch.description.trim() || undefined
+          : cur.description,
+      sop: patch.sop !== undefined ? patch.sop.trim() || undefined : cur.sop,
+      memberBotIds: nextMembers,
+      mode: nextMode,
+      maxHops:
+        patch.maxHops !== undefined
+          ? Math.min(5, Math.max(1, patch.maxHops))
+          : cur.maxHops,
+      autoRoute: nextMode !== 'mention_only',
+      forwardToFeishu:
+        patch.forwardToFeishu !== undefined
+          ? patch.forwardToFeishu
+          : cur.forwardToFeishu,
+      defaultWorkspaceId:
+        patch.defaultWorkspaceId !== undefined
+          ? patch.defaultWorkspaceId || undefined
+          : cur.defaultWorkspaceId,
+      updatedAt: Date.now()
+    }
+    storage.saveGroups(groups)
+    emitSnapshot()
+    return groups[idx]
+  }
+
+  const deleteGroupInternal = (
+    groupId: string
+  ): { deleted: boolean; group?: BotGroup } => {
+    if (!storage || !groupOrchestrator) throw new Error('pi-bot 尚未初始化')
+    const target = groups.find((g) => g.id === groupId)
+    if (!target) return { deleted: false }
+    groupOrchestrator.abortGroup(groupId)
+    groups = groups.filter((g) => g.id !== groupId)
+    storage.saveGroups(groups)
+    delete unreadCounts[groupChatId(groupId)]
+    storage.saveUnreadCounts(unreadCounts)
+    storage.deleteGroupData(groupId)
+    emitSnapshot()
+    return { deleted: true, group: target }
   }
 
   const manageGroupMembersInternal = (
@@ -452,12 +551,31 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
     }),
     listBots: () => bots,
     getBot: (id) => bots.find((b) => b.id === id),
+    readBotPersona: (botId) => storage?.readPersona(botId) ?? '',
     createBot: (input) => createBotInternal(input),
     updateBot: (botId, patch) => updateBotInternal(botId, patch),
+    deleteBot: (botId) => deleteBotInternal(botId),
     listGroups: () => groups,
+    getGroup: (id) => groups.find((g) => g.id === id),
     createGroup: (input) => createGroupInternal(input),
+    updateGroup: (groupId, patch) => updateGroupInternal(groupId, patch),
+    deleteGroup: (groupId) => deleteGroupInternal(groupId),
     manageGroupMembers: (groupId, addIds, removeIds) =>
       manageGroupMembersInternal(groupId, addIds, removeIds),
+    isGroupRunning: (groupId) => groupOrchestrator?.isGroupRunning(groupId) ?? false,
+    sendGroupMessage: (ctx, groupId, text, mentionedBotIds, senderBot) => {
+      if (!groupOrchestrator) throw new Error('pi-bot 尚未初始化')
+      return groupOrchestrator.sendGroupMessage(
+        ctx,
+        groupId,
+        text,
+        mentionedBotIds,
+        undefined,
+        { senderBot }
+      )
+    },
+    readChatMessages: (chatId, limit) => storage?.readChatMessages(chatId, limit) ?? [],
+    listRoutines: () => routines,
     createRoutine: (input) => createRoutineInternal(input),
     toggleRoutine: (routineId, enabled) => toggleRoutineInternal(routineId, enabled),
     emitNotification: (payload) => dispatchNotification(payload),
@@ -575,30 +693,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       async deleteBot(payload, ctx) {
         ensureInitialized(ctx)
         const p = (payload ?? {}) as { botId?: string }
-        const botId = String(p.botId ?? '')
-        const target = bots.find((b) => b.id === botId)
-        if (!target) return { ok: true }
-        if (target.id === CHIEF_BOT_ID || target.isChief) {
-          throw new Error('主管 Bot 不可删除，但你可以修改它的名称、头像、人设或模型')
-        }
-        await runtime!.abortDm(ctx, botId)
-        if (target.activeSessionId) {
-          await ctx.host.deleteSession(target.activeSessionId).catch(() => {})
-        }
-        bots = bots.filter((b) => b.id !== botId)
-        storage!.saveBots(bots)
-        // Remove bot from any groups and routines
-        groups = groups.map((g) => ({
-          ...g,
-          memberBotIds: g.memberBotIds.filter((id) => id !== botId)
-        }))
-        storage!.saveGroups(groups)
-        routines = routines.filter((r) => r.botId !== botId)
-        storage!.saveRoutines(routines)
-        delete unreadCounts[dmChatId(botId)]
-        storage!.saveUnreadCounts(unreadCounts)
-        storage!.deleteBotData(botId)
-        emitSnapshot()
+        await deleteBotInternal(String(p.botId ?? ''))
         return { ok: true }
       },
 
@@ -734,65 +829,13 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       async updateGroup(payload, ctx) {
         ensureInitialized(ctx)
         const p = (payload ?? {}) as { groupId: string; patch: BotGroupUpdateInput }
-        const idx = groups.findIndex((g) => g.id === p.groupId)
-        if (idx === -1) throw new Error(`未找到群聊：${p.groupId}`)
-        const cur = groups[idx]
-        const nextMembers = p.patch?.memberBotIds
-          ? Array.from(
-              new Set(p.patch.memberBotIds.filter((id) => bots.some((b) => b.id === id)))
-            )
-          : cur.memberBotIds
-        const nextMode: BotGroupMode =
-          p.patch?.mode !== undefined
-            ? p.patch.mode
-            : p.patch?.autoRoute !== undefined
-              ? p.patch.autoRoute
-                ? 'relay'
-                : 'mention_only'
-              : (cur.mode ?? (cur.autoRoute === false ? 'mention_only' : 'relay'))
-        groups[idx] = {
-          ...cur,
-          name: p.patch?.name !== undefined ? p.patch.name.trim() || cur.name : cur.name,
-          description:
-            p.patch?.description !== undefined
-              ? p.patch.description.trim() || undefined
-              : cur.description,
-          sop:
-            p.patch?.sop !== undefined
-              ? p.patch.sop.trim() || undefined
-              : cur.sop,
-          memberBotIds: nextMembers,
-          mode: nextMode,
-          maxHops:
-            p.patch?.maxHops !== undefined
-              ? Math.min(5, Math.max(1, p.patch.maxHops))
-              : cur.maxHops,
-          autoRoute: nextMode !== 'mention_only',
-          forwardToFeishu:
-            p.patch?.forwardToFeishu !== undefined
-              ? p.patch.forwardToFeishu
-              : cur.forwardToFeishu,
-          defaultWorkspaceId:
-            p.patch?.defaultWorkspaceId !== undefined
-              ? p.patch.defaultWorkspaceId || undefined
-              : cur.defaultWorkspaceId,
-          updatedAt: Date.now()
-        }
-        storage!.saveGroups(groups)
-        emitSnapshot()
-        return groups[idx]
+        return updateGroupInternal(p.groupId, p.patch ?? {})
       },
 
       async deleteGroup(payload, ctx) {
         ensureInitialized(ctx)
         const p = (payload ?? {}) as { groupId: string }
-        groupOrchestrator!.abortGroup(p.groupId)
-        groups = groups.filter((g) => g.id !== p.groupId)
-        storage!.saveGroups(groups)
-        delete unreadCounts[groupChatId(p.groupId)]
-        storage!.saveUnreadCounts(unreadCounts)
-        storage!.deleteGroupData(p.groupId)
-        emitSnapshot()
+        deleteGroupInternal(p.groupId)
         return { ok: true }
       },
 

@@ -84,13 +84,27 @@ export class GroupOrchestrator {
     groupId: string,
     text: string,
     explicitMentionIds?: string[],
-    attachments?: Attachment[]
-  ): Promise<void> {
+    attachments?: Attachment[],
+    opts?: {
+      senderBot?: BotProfile
+    }
+  ): Promise<{
+    chatId: string
+    messageId?: string
+    replies: Array<{ botId: string; botName: string; content: string }>
+  }> {
     const group = this.callbacks.getGroup(groupId)
     if (!group) throw new Error(`未找到群聊：${groupId}`)
 
+    const chatId = groupChatId(group.id)
     const trimmed = text.trim()
-    if (!trimmed && (!attachments || attachments.length === 0)) return
+    if (!trimmed && (!attachments || attachments.length === 0)) {
+      return { chatId, replies: [] }
+    }
+
+    if (opts?.senderBot && this.isGroupRunning(groupId)) {
+      throw new Error(`群聊「${group.name}」当前正在进行讨论，请等待本轮结束后再发送消息`)
+    }
 
     // Abort previous active relay chain in this group if user sends a new message
     this.abortGroup(groupId)
@@ -99,29 +113,49 @@ export class GroupOrchestrator {
       .map((id) => this.callbacks.getBot(id))
       .filter((b): b is BotProfile => Boolean(b))
 
-    const chatId = groupChatId(group.id)
     const now = Date.now()
 
-    const mentionedFromText = this.extractMentionedBots(trimmed, members)
+    const eligibleMembers = opts?.senderBot
+      ? members.filter((m) => m.id !== opts.senderBot!.id)
+      : members
+
+    const mentionedFromText = this.extractMentionedBots(trimmed, eligibleMembers)
     const mentionedSet = new Set<string>([
-      ...(explicitMentionIds ?? []).filter((id) => members.some((m) => m.id === id)),
+      ...(explicitMentionIds ?? []).filter((id) =>
+        eligibleMembers.some((m) => m.id === id)
+      ),
       ...mentionedFromText.map((b) => b.id)
     ])
 
-    const userMsg: BotTimelineMessage = {
-      id: `gu-${now}-${randomUUID().slice(0, 6)}`,
-      chatId,
-      kind: 'user',
-      content: trimmed,
-      attachments: attachments?.length ? attachments : undefined,
-      mentionedBotIds: mentionedSet.size > 0 ? Array.from(mentionedSet) : undefined,
-      createdAt: now
-    }
-    this.storage.appendChatMessage(chatId, userMsg)
-    ctx.emit('chat_message', { chatId, message: userMsg })
+    const incomingMsg: BotTimelineMessage = opts?.senderBot
+      ? {
+          id: `gb-chief-${now}-${randomUUID().slice(0, 6)}`,
+          chatId,
+          kind: 'bot',
+          botId: opts.senderBot.id,
+          botName: opts.senderBot.name,
+          content: trimmed,
+          mentionedBotIds: mentionedSet.size > 0 ? Array.from(mentionedSet) : undefined,
+          badge: 'delegation',
+          createdAt: now,
+          completedAt: now
+        }
+      : {
+          id: `gu-${now}-${randomUUID().slice(0, 6)}`,
+          chatId,
+          kind: 'user',
+          content: trimmed,
+          attachments: attachments?.length ? attachments : undefined,
+          mentionedBotIds: mentionedSet.size > 0 ? Array.from(mentionedSet) : undefined,
+          createdAt: now
+        }
+    this.storage.appendChatMessage(chatId, incomingMsg)
+    ctx.emit('chat_message', { chatId, message: incomingMsg })
     this.callbacks.onStateChanged()
 
-    if (members.length === 0) return
+    if (eligibleMembers.length === 0) {
+      return { chatId, messageId: incomingMsg.id, replies: [] }
+    }
 
     const mode = resolveGroupMode(group)
 
@@ -129,33 +163,50 @@ export class GroupOrchestrator {
     this.activeControllers.set(groupId, controller)
     ctx.emit('group_running', { groupId, running: true })
 
+    const replies: Array<{ botId: string; botName: string; content: string }> = []
+
     try {
       // Layer 1: Explicit @mentions always take strict priority
       let initialSpeakers: BotProfile[] = []
       const hasExplicitMentions = mentionedSet.size > 0
       if (hasExplicitMentions) {
         initialSpeakers = Array.from(mentionedSet)
-          .map((id) => members.find((m) => m.id === id))
+          .map((id) => eligibleMembers.find((m) => m.id === id))
           .filter((b): b is BotProfile => Boolean(b))
       } else if (mode === 'mention_only') {
         // Mention-only mode: stay silent unless explicitly @mentioned
-        return
+        return { chatId, messageId: incomingMsg.id, replies }
       } else if (mode === 'roundtable') {
-        // Roundtable mode: every member speaks sequentially (may [PASS] if nothing new to add)
-        initialSpeakers = [...members]
+        // Roundtable mode: every eligible member speaks sequentially (may [PASS] if nothing new to add)
+        initialSpeakers = [...eligibleMembers]
       } else {
         // Relay mode: pick the best starter Bot to own step 1, then @relay up to maxHops
-        initialSpeakers = await this.routeNaturalSpeakers(ctx, group, members, chatId)
+        initialSpeakers = await this.routeNaturalSpeakers(
+          ctx,
+          group,
+          eligibleMembers,
+          chatId
+        )
       }
 
       if (initialSpeakers.length === 0 || controller.signal.aborted) {
-        return
+        return { chatId, messageId: incomingMsg.id, replies }
       }
 
-      await this.runRelayChain(ctx, group, members, chatId, initialSpeakers, controller, {
-        mode,
-        allowPassOnFirstHop: mode === 'roundtable' && !hasExplicitMentions
-      })
+      await this.runRelayChain(
+        ctx,
+        group,
+        members,
+        chatId,
+        initialSpeakers,
+        controller,
+        {
+          mode,
+          allowPassOnFirstHop: mode === 'roundtable' && !hasExplicitMentions,
+          collectReplies: replies
+        }
+      )
+      return { chatId, messageId: incomingMsg.id, replies }
     } finally {
       if (this.activeControllers.get(groupId) === controller) {
         this.activeControllers.delete(groupId)
@@ -214,6 +265,7 @@ export class GroupOrchestrator {
       mode: BotGroupMode
       allowPassOnFirstHop: boolean
       nudgedFirstSpeaker?: boolean
+      collectReplies?: Array<{ botId: string; botName: string; content: string }>
     }
   ): Promise<void> {
     const maxHops = Math.min(5, Math.max(1, group.maxHops || 5))
@@ -244,6 +296,12 @@ export class GroupOrchestrator {
         )
 
         if (!replyText || controller.signal.aborted) continue
+
+        opts.collectReplies?.push({
+          botId: speaker.id,
+          botName: speaker.name,
+          content: replyText
+        })
 
         // Layer 3: Bot-to-bot @mention relay (circuit-broken by maxHops, up to 5 rounds)
         if (hop < maxHops) {

@@ -2,16 +2,20 @@ import { randomUUID } from 'node:crypto'
 import type { ThinkingLevel } from '../../../shared/models'
 import type { AppToolDefinition, WorkerPluginContext } from '../../../shared/plugin-types'
 import {
+  CHIEF_BOT_ID,
   dmChatId,
   groupChatId,
+  resolveGroupMode,
   type BotCreateInput,
   type BotGroup,
   type BotGroupCreateInput,
   type BotGroupMode,
+  type BotGroupUpdateInput,
   type BotNotificationPayload,
   type BotProfile,
   type BotRoutine,
   type BotRoutineCreateInput,
+  type BotTimelineMessage,
   type BotUpdateInput,
   type GroupArtifactDetail,
   type GroupArtifactSummary
@@ -25,15 +29,34 @@ export interface BotToolsDeps {
   memory: BotMemoryManager
   listBots: () => BotProfile[]
   getBot: (botId: string) => BotProfile | undefined
+  readBotPersona: (botId: string) => string
   createBot: (input: BotCreateInput) => BotProfile
   updateBot: (botId: string, patch: BotUpdateInput) => Promise<BotProfile>
+  deleteBot: (botId: string) => Promise<{ deleted: boolean; bot?: BotProfile }>
   listGroups: () => BotGroup[]
+  getGroup: (groupId: string) => BotGroup | undefined
   createGroup: (input: BotGroupCreateInput) => BotGroup
+  updateGroup: (groupId: string, patch: BotGroupUpdateInput) => BotGroup
+  deleteGroup: (groupId: string) => { deleted: boolean; group?: BotGroup }
   manageGroupMembers: (
     groupId: string,
     addBotIds?: string[],
     removeBotIds?: string[]
   ) => BotGroup
+  isGroupRunning: (groupId: string) => boolean
+  sendGroupMessage: (
+    ctx: WorkerPluginContext,
+    groupId: string,
+    text: string,
+    mentionedBotIds?: string[],
+    senderBot?: BotProfile
+  ) => Promise<{
+    chatId: string
+    messageId?: string
+    replies: Array<{ botId: string; botName: string; content: string }>
+  }>
+  readChatMessages: (chatId: string, limit?: number) => BotTimelineMessage[]
+  listRoutines: () => BotRoutine[]
   createRoutine: (input: BotRoutineCreateInput) => BotRoutine
   toggleRoutine: (routineId: string, enabled: boolean) => BotRoutine
   emitNotification: (payload: BotNotificationPayload) => void
@@ -67,6 +90,60 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     const binding = deps.runtime.getBinding(meta.sessionId)
     return Boolean(binding?.chatId.startsWith('group_'))
   }
+
+  const resolveBot = (raw: unknown): BotProfile | undefined => {
+    const token = String(raw ?? '').trim()
+    if (!token) return undefined
+    const direct = deps.getBot(token)
+    if (direct) return direct
+    const lower = token.toLowerCase()
+    return deps.listBots().find((b) => b.name.toLowerCase() === lower)
+  }
+
+  const resolveGroup = (raw: unknown): BotGroup | undefined => {
+    const token = String(raw ?? '').trim()
+    if (!token) return undefined
+    const stripped = token.startsWith('group_') ? token.slice(6) : token
+    const direct = deps.getGroup(stripped)
+    if (direct) return direct
+    const lower = stripped.toLowerCase()
+    return deps.listGroups().find((g) => g.name.toLowerCase() === lower)
+  }
+
+  const formatHistoryItems = (messages: BotTimelineMessage[]) =>
+    messages
+      .filter((m) => m.kind === 'user' || m.kind === 'bot' || m.kind === 'system')
+      .map((m) => {
+        if (m.kind === 'user') {
+          return {
+            id: m.id,
+            sender: '用户',
+            kind: 'user',
+            content: m.content,
+            createdAt: new Date(m.createdAt).toISOString()
+          }
+        }
+        if (m.kind === 'bot') {
+          return {
+            id: m.id,
+            sender: m.botName,
+            botId: m.botId,
+            kind: 'bot',
+            badge: m.badge,
+            content: m.content,
+            isStreaming: Boolean(m.isStreaming),
+            error: m.error,
+            createdAt: new Date(m.createdAt).toISOString()
+          }
+        }
+        return {
+          id: m.id,
+          sender: '系统',
+          kind: 'system',
+          content: m.content,
+          createdAt: new Date(m.createdAt).toISOString()
+        }
+      })
 
   // ============================================================================
   // 1. Universal Bot Tools (scope: 'pi-bot')
@@ -407,7 +484,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     {
       name: 'bot_list',
       label: '列出所有 Bot',
-      description: '列出当前 Pi-Bot 工作区中所有 Bot 的 ID、名称、职责、默认模型、思考强度与运行态。',
+      description: '列出当前 Pi-Bot 工作区中所有 Bot 及群聊概览（ID、名称、职责、默认模型、思考强度、运行态等）。',
       scope: 'pi-bot',
       matchSession: isChiefSession,
       parameters: {
@@ -418,26 +495,86 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         const states = deps.runtime.getRuntimeStates()
         const bots = deps.listBots().map((b) => ({
           id: b.id,
+          chatId: dmChatId(b.id),
           name: b.name,
           isChief: Boolean(b.isChief),
+          pinned: Boolean(b.pinned),
           roleSummary: b.roleSummary,
           defaultModel: b.defaultModel
             ? `${b.defaultModel.provider}/${b.defaultModel.modelId}`
             : '跟随应用默认',
           defaultThinkingLevel: b.defaultThinkingLevel,
+          defaultWorkspaceId: b.defaultWorkspaceId,
           allowCrossModelSubtask: b.allowCrossModelSubtask,
           forwardToFeishu: b.forwardToFeishu,
           state: states[b.id] ?? 'idle'
         }))
         const groups = deps.listGroups().map((g) => ({
           id: g.id,
+          chatId: groupChatId(g.id),
           name: g.name,
+          description: g.description,
+          mode: resolveGroupMode(g),
           memberBotIds: g.memberBotIds,
-          maxHops: g.maxHops
+          maxHops: g.maxHops,
+          running: deps.isGroupRunning(g.id)
         }))
         return {
           content: JSON.stringify({ bots, groups }, null, 2),
           details: { botCount: bots.length, groupCount: groups.length }
+        }
+      }
+    },
+
+    {
+      name: 'bot_get',
+      label: '查看 Bot 完整详情',
+      description:
+        '查看指定 Bot 的完整配置与状态，包括人设提示词（persona.md）、默认模型、思考强度、关联工作区、长期记忆、专项笔记索引、关联定时例程及最近私聊消息。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          botId: { type: 'string', description: '目标 Bot ID 或名称' },
+          includeRecentMessages: {
+            type: 'boolean',
+            description: '是否附带最近 10 条私聊记录，默认 true'
+          }
+        },
+        required: ['botId']
+      },
+      async execute(args) {
+        const bot = resolveBot(args.botId)
+        if (!bot) {
+          return { content: `未找到 Bot：${String(args.botId ?? '')}`, isError: true }
+        }
+        const states = deps.runtime.getRuntimeStates()
+        const includeRecent = args.includeRecentMessages !== false
+        const chatId = dmChatId(bot.id)
+        const payload = {
+          id: bot.id,
+          chatId,
+          name: bot.name,
+          isChief: Boolean(bot.isChief),
+          pinned: Boolean(bot.pinned),
+          roleSummary: bot.roleSummary,
+          persona: deps.readBotPersona(bot.id),
+          defaultModel: bot.defaultModel ?? null,
+          defaultThinkingLevel: bot.defaultThinkingLevel,
+          defaultWorkspaceId: bot.defaultWorkspaceId,
+          forwardToFeishu: bot.forwardToFeishu,
+          state: states[bot.id] ?? 'idle',
+          memories: deps.memory.listMemories(bot.id).slice(0, 30),
+          notes: deps.memory.listNotes(bot.id),
+          routines: deps.listRoutines().filter((r) => r.botId === bot.id),
+          recentMessages: includeRecent
+            ? formatHistoryItems(deps.readChatMessages(chatId, 10))
+            : undefined
+        }
+        return {
+          content: JSON.stringify(payload, null, 2),
+          details: { botId: bot.id }
         }
       }
     },
@@ -464,7 +601,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           },
           allowCrossModelSubtask: {
             type: 'boolean',
-            description: '是否允许新建子会话调用其他模型，默认 true'
+            description: '是否允许新建子会话调用其他模型，默认 false'
           },
           defaultWorkspaceId: {
             type: 'string',
@@ -519,32 +656,46 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     {
       name: 'bot_update',
       label: '更新 Bot 配置',
-      description: '修改已有 Bot 的名称、职责、提示词、默认模型、思考强度或跨模型权限。',
+      description:
+        '修改已有 Bot 的名称、职责、提示词、默认模型、思考强度、默认工作区、置顶状态或飞书转发设置。',
       scope: 'pi-bot',
       matchSession: isChiefSession,
       parameters: {
         type: 'object',
         properties: {
-          botId: { type: 'string', description: '目标 Bot ID（可用 bot_list 查询）' },
+          botId: { type: 'string', description: '目标 Bot ID 或名称（可用 bot_list 查询）' },
           name: { type: 'string', description: '新名称' },
           roleSummary: { type: 'string', description: '新职责简介' },
           persona: { type: 'string', description: '新提示词全文' },
           provider: { type: 'string', description: '新默认模型供应商' },
           modelId: { type: 'string', description: '新默认模型 ID' },
+          resetDefaultModel: {
+            type: 'boolean',
+            description: '设为 true 时清除自定义默认模型，恢复跟随应用默认'
+          },
           thinkingLevel: { type: 'string', enum: VALID_THINKING },
+          defaultWorkspaceId: {
+            type: 'string',
+            description: '默认关联工作区 workspaceId（传空字符串可清除）'
+          },
+          pinned: { type: 'boolean', description: '是否置顶到列表顶部' },
           allowCrossModelSubtask: { type: 'boolean' },
           forwardToFeishu: { type: 'boolean' }
         },
         required: ['botId']
       },
       async execute(args) {
-        const botId = String(args.botId ?? '').trim()
-        if (!botId) return { content: '缺少 botId', isError: true }
+        const target = resolveBot(args.botId)
+        if (!target) {
+          return { content: `未找到 Bot：${String(args.botId ?? '')}`, isError: true }
+        }
         const patch: BotUpdateInput = {}
         if (args.name !== undefined) patch.name = String(args.name).trim()
         if (args.roleSummary !== undefined) patch.roleSummary = String(args.roleSummary).trim()
         if (args.persona !== undefined) patch.persona = String(args.persona)
-        if (args.provider && args.modelId) {
+        if (args.resetDefaultModel === true) {
+          patch.defaultModel = null
+        } else if (args.provider && args.modelId) {
           patch.defaultModel = {
             provider: String(args.provider).trim(),
             modelId: String(args.modelId).trim()
@@ -553,16 +704,165 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         if (args.thinkingLevel !== undefined) {
           patch.defaultThinkingLevel = parseThinking(args.thinkingLevel, 'medium')
         }
+        if (args.defaultWorkspaceId !== undefined) {
+          patch.defaultWorkspaceId = String(args.defaultWorkspaceId).trim()
+        }
+        if (args.pinned !== undefined) {
+          patch.pinned = Boolean(args.pinned)
+        }
         if (args.allowCrossModelSubtask !== undefined) {
           patch.allowCrossModelSubtask = Boolean(args.allowCrossModelSubtask)
         }
         if (args.forwardToFeishu !== undefined) {
           patch.forwardToFeishu = Boolean(args.forwardToFeishu)
         }
-        const updated = await deps.updateBot(botId, patch)
+        const updated = await deps.updateBot(target.id, patch)
         return {
           content: `已更新 Bot「${updated.name}」(${updated.id})`,
           details: updated
+        }
+      }
+    },
+
+    {
+      name: 'bot_delete',
+      label: '删除指定 Bot',
+      description:
+        '永久删除一个手下 Bot（会中止其进行中的对话、自动从所有群聊移出并清理其例程、记忆与聊天记录）。主管 Bot 自身不可删除。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          botId: { type: 'string', description: '要删除的 Bot ID 或名称' }
+        },
+        required: ['botId']
+      },
+      async execute(args) {
+        const target = resolveBot(args.botId)
+        if (!target) {
+          return { content: `未找到 Bot：${String(args.botId ?? '')}`, isError: true }
+        }
+        if (target.id === CHIEF_BOT_ID || target.isChief) {
+          return {
+            content: '主管 Bot 自身不可删除，但可以修改其名称、人设或默认模型。',
+            isError: true
+          }
+        }
+        try {
+          const res = await deps.deleteBot(target.id)
+          if (!res.deleted) {
+            return { content: `未找到 Bot：${target.id}`, isError: true }
+          }
+          return {
+            content: JSON.stringify(
+              {
+                ok: true,
+                deletedBotId: target.id,
+                deletedBotName: target.name
+              },
+              null,
+              2
+            ),
+            details: { botId: target.id, name: target.name }
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
+        }
+      }
+    },
+
+    {
+      name: 'group_list',
+      label: '列出所有 Bot 群聊',
+      description:
+        '列出所有 Bot 协作群聊的完整信息，包括群 ID、chatId、名称、简介、SOP、协作模式、接力上限、成员名单、共享产物数量与当前是否运行中。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {}
+      },
+      async execute() {
+        const groups = deps.listGroups().map((g) => ({
+          id: g.id,
+          chatId: groupChatId(g.id),
+          name: g.name,
+          description: g.description,
+          sop: g.sop,
+          mode: resolveGroupMode(g),
+          maxHops: g.maxHops,
+          forwardToFeishu: g.forwardToFeishu,
+          defaultWorkspaceId: g.defaultWorkspaceId,
+          members: g.memberBotIds.map((id) => ({
+            id,
+            name: deps.getBot(id)?.name ?? id
+          })),
+          artifactCount: deps.listGroupArtifacts(g.id).length,
+          running: deps.isGroupRunning(g.id)
+        }))
+        return {
+          content: JSON.stringify({ groups }, null, 2),
+          details: { count: groups.length }
+        }
+      }
+    },
+
+    {
+      name: 'group_get',
+      label: '查看群聊完整详情',
+      description:
+        '查看指定 Bot 群聊的完整配置、SOP、成员列表、共享产物列表以及近期聊天记录。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          groupId: { type: 'string', description: '目标群聊 ID 或群名称' },
+          recentLimit: {
+            type: 'integer',
+            description: '附带的最近消息条数（0-50，默认 15）'
+          }
+        },
+        required: ['groupId']
+      },
+      async execute(args) {
+        const group = resolveGroup(args.groupId)
+        if (!group) {
+          return { content: `未找到群聊：${String(args.groupId ?? '')}`, isError: true }
+        }
+        const rawLimit = args.recentLimit === undefined ? 15 : Number(args.recentLimit)
+        const limit = Number.isFinite(rawLimit) ? Math.min(50, Math.max(0, Math.floor(rawLimit))) : 15
+        const chatId = groupChatId(group.id)
+        const payload = {
+          id: group.id,
+          chatId,
+          name: group.name,
+          description: group.description,
+          sop: group.sop,
+          mode: resolveGroupMode(group),
+          maxHops: group.maxHops,
+          forwardToFeishu: group.forwardToFeishu,
+          defaultWorkspaceId: group.defaultWorkspaceId,
+          running: deps.isGroupRunning(group.id),
+          members: group.memberBotIds.map((id) => {
+            const b = deps.getBot(id)
+            return {
+              id,
+              name: b?.name ?? id,
+              roleSummary: b?.roleSummary
+            }
+          }),
+          artifacts: deps.listGroupArtifacts(group.id),
+          recentMessages:
+            limit > 0 ? formatHistoryItems(deps.readChatMessages(chatId, limit)) : []
+        }
+        return {
+          content: JSON.stringify(payload, null, 2),
+          details: { groupId: group.id }
         }
       }
     },
@@ -589,12 +889,20 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           },
           memberBotIds: {
             type: 'array',
-            description: '拉入群聊的 Bot ID 列表',
+            description: '拉入群聊的 Bot ID 或名称列表',
             items: { type: 'string' }
           },
           maxHops: {
             type: 'integer',
             description: 'Bot 之间接力回复上限（1-5，默认 5）'
+          },
+          defaultWorkspaceId: {
+            type: 'string',
+            description: '可选：群聊默认关联工作区 workspaceId'
+          },
+          forwardToFeishu: {
+            type: 'boolean',
+            description: '摸鱼模式是否允许转发飞书，默认 true'
           }
         },
         required: ['name', 'memberBotIds']
@@ -608,14 +916,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           return { content: '请提供群聊名称和至少一位成员 Bot ID', isError: true }
         }
         const resolvedIds = rawIds
-          .map((token) => {
-            const direct = deps.getBot(token)
-            if (direct) return direct.id
-            const byName = deps
-              .listBots()
-              .find((b) => b.name.toLowerCase() === token.toLowerCase())
-            return byName?.id
-          })
+          .map((token) => resolveBot(token)?.id)
           .filter((id): id is string => Boolean(id))
 
         if (resolvedIds.length === 0) {
@@ -632,7 +933,12 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           sop: args.sop ? String(args.sop).trim() : undefined,
           mode,
           memberBotIds: Array.from(new Set(resolvedIds)),
-          maxHops: args.maxHops ? Number(args.maxHops) : 5
+          maxHops: args.maxHops ? Number(args.maxHops) : 5,
+          defaultWorkspaceId: args.defaultWorkspaceId
+            ? String(args.defaultWorkspaceId).trim()
+            : undefined,
+          forwardToFeishu:
+            args.forwardToFeishu === undefined ? true : Boolean(args.forwardToFeishu)
         })
 
         return {
@@ -653,41 +959,544 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     },
 
     {
-      name: 'group_manage_members',
-      label: '管理群聊成员',
-      description: '向已有群聊拉入或移出指定 Bot。',
+      name: 'group_update',
+      label: '更新群聊配置',
+      description:
+        '修改已有群聊的名称、简介、协作规范 SOP、发言模式（relay/roundtable/mention_only）、接力上限、完整成员列表、默认工作区或飞书转发设置。',
       scope: 'pi-bot',
       matchSession: isChiefSession,
       parameters: {
         type: 'object',
         properties: {
-          groupId: { type: 'string', description: '目标群聊 ID' },
-          addBotIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '要拉入群的 Bot ID 列表'
+          groupId: { type: 'string', description: '目标群聊 ID 或名称' },
+          name: { type: 'string', description: '新群聊名称' },
+          description: { type: 'string', description: '新群简介（传空字符串可清除）' },
+          sop: { type: 'string', description: '新群协作规范 SOP（传空字符串可清除）' },
+          mode: {
+            type: 'string',
+            enum: ['relay', 'roundtable', 'mention_only'],
+            description: '群聊协作模式'
           },
-          removeBotIds: {
+          maxHops: {
+            type: 'integer',
+            description: 'Bot 间最大接力次数（1-5）'
+          },
+          memberBotIds: {
             type: 'array',
             items: { type: 'string' },
-            description: '要移出群的 Bot ID 列表'
+            description: '可选：整体替换群成员的 Bot ID 或名称列表'
+          },
+          defaultWorkspaceId: {
+            type: 'string',
+            description: '默认关联工作区 workspaceId（传空字符串可清除）'
+          },
+          forwardToFeishu: {
+            type: 'boolean',
+            description: '摸鱼模式是否允许转发飞书'
           }
         },
         required: ['groupId']
       },
       async execute(args) {
-        const groupId = String(args.groupId ?? '').trim()
-        if (!groupId) return { content: '缺少 groupId', isError: true }
+        const group = resolveGroup(args.groupId)
+        if (!group) {
+          return { content: `未找到群聊：${String(args.groupId ?? '')}`, isError: true }
+        }
+        const patch: BotGroupUpdateInput = {}
+        if (args.name !== undefined) patch.name = String(args.name).trim()
+        if (args.description !== undefined) patch.description = String(args.description)
+        if (args.sop !== undefined) patch.sop = String(args.sop)
+        if (args.mode !== undefined) {
+          const rawMode = String(args.mode).trim()
+          if (
+            rawMode === 'relay' ||
+            rawMode === 'roundtable' ||
+            rawMode === 'mention_only'
+          ) {
+            patch.mode = rawMode
+          }
+        }
+        if (args.maxHops !== undefined) {
+          const n = Number(args.maxHops)
+          if (Number.isFinite(n)) patch.maxHops = n
+        }
+        if (Array.isArray(args.memberBotIds)) {
+          const resolvedIds = args.memberBotIds
+            .map((token) => resolveBot(token)?.id)
+            .filter((id): id is string => Boolean(id))
+          if (resolvedIds.length === 0) {
+            return { content: 'memberBotIds 未匹配到任何有效的 Bot', isError: true }
+          }
+          patch.memberBotIds = Array.from(new Set(resolvedIds))
+        }
+        if (args.defaultWorkspaceId !== undefined) {
+          patch.defaultWorkspaceId = String(args.defaultWorkspaceId).trim()
+        }
+        if (args.forwardToFeishu !== undefined) {
+          patch.forwardToFeishu = Boolean(args.forwardToFeishu)
+        }
+        const updated = deps.updateGroup(group.id, patch)
+        return {
+          content: JSON.stringify(
+            {
+              ok: true,
+              groupId: updated.id,
+              name: updated.name,
+              mode: resolveGroupMode(updated),
+              maxHops: updated.maxHops,
+              memberBotIds: updated.memberBotIds
+            },
+            null,
+            2
+          ),
+          details: updated
+        }
+      }
+    },
+
+    {
+      name: 'group_manage_members',
+      label: '管理群聊成员',
+      description: '向已有群聊拉入或移出指定 Bot（支持传 Bot ID 或名称）。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          groupId: { type: 'string', description: '目标群聊 ID 或名称' },
+          addBotIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要拉入群的 Bot ID 或名称列表'
+          },
+          removeBotIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '要移出群的 Bot ID 或名称列表'
+          }
+        },
+        required: ['groupId']
+      },
+      async execute(args) {
+        const group = resolveGroup(args.groupId)
+        if (!group) {
+          return { content: `未找到群聊：${String(args.groupId ?? '')}`, isError: true }
+        }
         const addIds = Array.isArray(args.addBotIds)
-          ? args.addBotIds.map((x) => String(x).trim())
+          ? args.addBotIds
+              .map((x) => resolveBot(x)?.id ?? String(x).trim())
+              .filter(Boolean)
           : undefined
         const removeIds = Array.isArray(args.removeBotIds)
-          ? args.removeBotIds.map((x) => String(x).trim())
+          ? args.removeBotIds
+              .map((x) => resolveBot(x)?.id ?? String(x).trim())
+              .filter(Boolean)
           : undefined
-        const updated = deps.manageGroupMembers(groupId, addIds, removeIds)
+        const updated = deps.manageGroupMembers(group.id, addIds, removeIds)
         return {
           content: `已更新群聊「${updated.name}」成员（当前共 ${updated.memberBotIds.length} 人）`,
           details: updated
+        }
+      }
+    },
+
+    {
+      name: 'group_delete',
+      label: '删除指定群聊',
+      description:
+        '永久解散并删除一个 Bot 群聊（会中止群内进行中的讨论，并清理该群的聊天记录与共享产物）。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          groupId: { type: 'string', description: '要删除的群聊 ID 或名称' }
+        },
+        required: ['groupId']
+      },
+      async execute(args, toolCtx) {
+        const group = resolveGroup(args.groupId)
+        if (!group) {
+          return { content: `未找到群聊：${String(args.groupId ?? '')}`, isError: true }
+        }
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        if (binding?.chatId === groupChatId(group.id)) {
+          return {
+            content: '当前正在该群聊会话中发言，无法在群内直接删除本群，请在主管 Bot 私聊中执行删除。',
+            isError: true
+          }
+        }
+        const res = deps.deleteGroup(group.id)
+        if (!res.deleted) {
+          return { content: `未找到群聊：${group.id}`, isError: true }
+        }
+        return {
+          content: JSON.stringify(
+            {
+              ok: true,
+              deletedGroupId: group.id,
+              deletedGroupName: group.name
+            },
+            null,
+            2
+          ),
+          details: { groupId: group.id, name: group.name }
+        }
+      }
+    },
+
+    {
+      name: 'bot_send_message',
+      label: '给手下 Bot 发私聊消息',
+      description:
+        '以主管 Bot 身份向指定手下 Bot 发送私聊消息并触发对方执行与回复（消息与回复都会真实保存在该 Bot 的私聊对话中）。默认等待对方回复完成后返回其回复正文；若只需下发任务不必阻塞等待，可将 waitForReply 设为 false。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          botId: { type: 'string', description: '目标手下 Bot 的 ID 或名称' },
+          message: { type: 'string', description: '要发送给该 Bot 的消息/任务指令' },
+          waitForReply: {
+            type: 'boolean',
+            description: '是否等待对方本轮回复完成后再返回结果，默认 true；设为 false 则异步发送立即返回'
+          },
+          timeoutSeconds: {
+            type: 'integer',
+            description: '等待回复的超时秒数（10-300，默认 120）；超时后对方仍会在后台继续完成'
+          }
+        },
+        required: ['botId', 'message']
+      },
+      async execute(args, toolCtx) {
+        const ctx = deps.getPluginCtx()
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        const callerBot = binding ? deps.getBot(binding.botId) : undefined
+        if (!ctx || !binding || !callerBot) {
+          return { content: '无法定位当前主管 Bot 上下文', isError: true }
+        }
+
+        const targetBot = resolveBot(args.botId)
+        if (!targetBot) {
+          return { content: `未找到手下 Bot：${String(args.botId ?? '')}`, isError: true }
+        }
+        if (targetBot.id === callerBot.id || targetBot.isChief) {
+          return { content: '不能给自己（主管 Bot）发送私聊消息', isError: true }
+        }
+        const message = String(args.message ?? '').trim()
+        if (!message) {
+          return { content: '消息内容不能为空', isError: true }
+        }
+
+        const waitForReply = args.waitForReply !== false
+        const rawTimeout = Number(args.timeoutSeconds ?? 120)
+        const timeoutMs =
+          (Number.isFinite(rawTimeout) ? Math.min(300, Math.max(10, rawTimeout)) : 120) *
+          1000
+
+        try {
+          const res = await deps.runtime.sendDmMessage(ctx, targetBot.id, message, undefined, {
+            senderBot: callerBot,
+            waitForCompletion: waitForReply,
+            timeoutMs,
+            signal: toolCtx.signal
+          })
+          return {
+            content: JSON.stringify(
+              {
+                ok: !res.error,
+                botId: targetBot.id,
+                botName: targetBot.name,
+                chatId: res.chatId,
+                waiting: waitForReply,
+                completed: Boolean(res.completed),
+                timedOut: Boolean(res.timedOut),
+                reply: res.replyText ?? '',
+                error: res.error,
+                note: !waitForReply
+                  ? '消息已异步发送，稍后可调用 chat_read_history 查看回复。'
+                  : res.timedOut
+                    ? '等待超时，对方仍在后台继续处理，稍后可调用 chat_read_history 查看完整回复。'
+                    : undefined
+              },
+              null,
+              2
+            ),
+            details: { botId: targetBot.id, chatId: res.chatId, completed: res.completed }
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
+        }
+      }
+    },
+
+    {
+      name: 'group_send_message',
+      label: '向 Bot 群聊发消息',
+      description:
+        '以主管 Bot 身份向指定 Bot 群聊发送消息并触发群成员回复/接力协作（支持 @成员名 或通过 mentionedBotIds 指定先发言的成员；消息与各成员回复都会真实保存在群聊对话中）。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          groupId: { type: 'string', description: '目标群聊 ID 或群名称' },
+          message: {
+            type: 'string',
+            description: '要发到群里的消息内容（可在正文里写 @成员名 定向点名）'
+          },
+          mentionedBotIds: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '可选：显式 @ 的群成员 Bot ID 或名称列表'
+          },
+          waitForReply: {
+            type: 'boolean',
+            description: '是否等待本轮群聊发言与接力完成后返回各成员回复汇总，默认 true；设为 false 则异步发群后立即返回'
+          },
+          timeoutSeconds: {
+            type: 'integer',
+            description: '等待群聊本轮完成的超时秒数（15-300，默认 180）；超时后群聊仍会在后台继续完成'
+          }
+        },
+        required: ['groupId', 'message']
+      },
+      async execute(args, toolCtx) {
+        const ctx = deps.getPluginCtx()
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        const callerBot = binding ? deps.getBot(binding.botId) : undefined
+        if (!ctx || !binding || !callerBot) {
+          return { content: '无法定位当前主管 Bot 上下文', isError: true }
+        }
+
+        const group = resolveGroup(args.groupId)
+        if (!group) {
+          return { content: `未找到群聊：${String(args.groupId ?? '')}`, isError: true }
+        }
+        if (binding.chatId === groupChatId(group.id)) {
+          return {
+            content:
+              '你当前正处于该群聊会话中，直接输出群聊回复内容（可 @其他成员）即可，无需调用 group_send_message。',
+            isError: true
+          }
+        }
+        const message = String(args.message ?? '').trim()
+        if (!message) {
+          return { content: '消息内容不能为空', isError: true }
+        }
+        if (deps.isGroupRunning(group.id)) {
+          return {
+            content: `群聊「${group.name}」当前正在进行讨论，请等待本轮结束后再发送消息。`,
+            isError: true
+          }
+        }
+
+        const mentionedIds = Array.isArray(args.mentionedBotIds)
+          ? args.mentionedBotIds
+              .map((token) => resolveBot(token)?.id)
+              .filter((id): id is string => Boolean(id))
+          : undefined
+
+        const waitForReply = args.waitForReply !== false
+
+        if (!waitForReply) {
+          void deps
+            .sendGroupMessage(ctx, group.id, message, mentionedIds, callerBot)
+            .catch((err) => {
+              console.error('[pi-bot] chief group_send_message async error:', err)
+            })
+          return {
+            content: JSON.stringify(
+              {
+                ok: true,
+                groupId: group.id,
+                groupName: group.name,
+                chatId: groupChatId(group.id),
+                waiting: false,
+                note: '消息已发送到群聊并在后台触发成员回复，稍后可调用 chat_read_history 查看讨论进展。'
+              },
+              null,
+              2
+            ),
+            details: { groupId: group.id, chatId: groupChatId(group.id) }
+          }
+        }
+
+        const rawTimeout = Number(args.timeoutSeconds ?? 180)
+        const timeoutMs =
+          (Number.isFinite(rawTimeout) ? Math.min(300, Math.max(15, rawTimeout)) : 180) *
+          1000
+
+        try {
+          const runPromise = deps.sendGroupMessage(
+            ctx,
+            group.id,
+            message,
+            mentionedIds,
+            callerBot
+          )
+          // Swallow unhandled rejection if timeout/abort wins the race
+          runPromise.catch((err) => {
+            console.error('[pi-bot] chief group_send_message background error:', err)
+          })
+
+          type RaceOutcome =
+            | {
+                kind: 'done'
+                value: {
+                  chatId: string
+                  messageId?: string
+                  replies: Array<{ botId: string; botName: string; content: string }>
+                }
+              }
+            | { kind: 'timeout' }
+            | { kind: 'aborted' }
+
+          const outcome = await new Promise<RaceOutcome>((resolve, reject) => {
+            const timer = setTimeout(() => {
+              cleanup()
+              resolve({ kind: 'timeout' })
+            }, timeoutMs)
+            const onAbort = () => {
+              cleanup()
+              resolve({ kind: 'aborted' })
+            }
+            const cleanup = () => {
+              clearTimeout(timer)
+              toolCtx.signal?.removeEventListener('abort', onAbort)
+            }
+            if (toolCtx.signal) {
+              if (toolCtx.signal.aborted) {
+                onAbort()
+                return
+              }
+              toolCtx.signal.addEventListener('abort', onAbort, { once: true })
+            }
+            runPromise.then(
+              (value) => {
+                cleanup()
+                resolve({ kind: 'done', value })
+              },
+              (err) => {
+                cleanup()
+                reject(err)
+              }
+            )
+          })
+
+          if (outcome.kind === 'done') {
+            return {
+              content: JSON.stringify(
+                {
+                  ok: true,
+                  groupId: group.id,
+                  groupName: group.name,
+                  chatId: outcome.value.chatId,
+                  completed: true,
+                  replyCount: outcome.value.replies.length,
+                  replies: outcome.value.replies
+                },
+                null,
+                2
+              ),
+              details: {
+                groupId: group.id,
+                chatId: outcome.value.chatId,
+                replyCount: outcome.value.replies.length
+              }
+            }
+          }
+
+          return {
+            content: JSON.stringify(
+              {
+                ok: true,
+                groupId: group.id,
+                groupName: group.name,
+                chatId: groupChatId(group.id),
+                completed: false,
+                timedOut: outcome.kind === 'timeout',
+                note:
+                  outcome.kind === 'timeout'
+                    ? '群聊消息已发出，群成员仍在后台接力回复中，稍后可调用 chat_read_history 查看完整讨论结果。'
+                    : '已停止等待，群聊消息已发出。'
+              },
+              null,
+              2
+            ),
+            details: { groupId: group.id, chatId: groupChatId(group.id), completed: false }
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
+        }
+      }
+    },
+
+    {
+      name: 'chat_read_history',
+      label: '查看 Bot 或群聊近期消息',
+      description:
+        '读取指定手下 Bot 私聊或指定群聊的近期聊天记录，用于跟进异步消息或检查团队讨论进展。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          botId: { type: 'string', description: '目标 Bot ID 或名称（与 groupId / chatId 三选一）' },
+          groupId: { type: 'string', description: '目标群聊 ID 或名称（与 botId / chatId 三选一）' },
+          chatId: {
+            type: 'string',
+            description: '可选：直接传 chatId（如 dm_<botId> 或 group_<groupId>）'
+          },
+          limit: {
+            type: 'integer',
+            description: '读取最近消息条数（1-50，默认 20）'
+          }
+        }
+      },
+      async execute(args) {
+        let chatId = ''
+        let title = ''
+        if (args.chatId) {
+          chatId = String(args.chatId).trim()
+          title = chatId
+        } else if (args.botId) {
+          const bot = resolveBot(args.botId)
+          if (!bot) return { content: `未找到 Bot：${String(args.botId)}`, isError: true }
+          chatId = dmChatId(bot.id)
+          title = `私聊 · ${bot.name}`
+        } else if (args.groupId) {
+          const group = resolveGroup(args.groupId)
+          if (!group) return { content: `未找到群聊：${String(args.groupId)}`, isError: true }
+          chatId = groupChatId(group.id)
+          title = `群聊 · ${group.name}`
+        } else {
+          return { content: '请提供 botId、groupId 或 chatId 之一', isError: true }
+        }
+
+        const rawLimit = Number(args.limit ?? 20)
+        const limit = Number.isFinite(rawLimit)
+          ? Math.min(50, Math.max(1, Math.floor(rawLimit)))
+          : 20
+        const messages = formatHistoryItems(deps.readChatMessages(chatId, limit))
+        return {
+          content: JSON.stringify(
+            {
+              chatId,
+              title,
+              count: messages.length,
+              messages
+            },
+            null,
+            2
+          ),
+          details: { chatId, count: messages.length }
         }
       }
     },

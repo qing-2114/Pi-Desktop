@@ -100,6 +100,9 @@ export class BotThreadRuntime {
         await ctx.host.disposeSession(sessionId).catch(() => {})
       }
     }
+    for (const stream of this.activeStreams.values()) {
+      stream.resolveTurn?.()
+    }
     this.sessionBindings.clear()
     this.activeStreams.clear()
     this.runtimeStates.clear()
@@ -237,11 +240,21 @@ export class BotThreadRuntime {
     ctx: WorkerPluginContext,
     botId: string,
     text: string,
-    attachments?: Attachment[]
+    attachments?: Attachment[],
+    opts?: {
+      senderBot?: BotProfile
+      waitForCompletion?: boolean
+      timeoutMs?: number
+      signal?: AbortSignal
+    }
   ): Promise<{
     chatId: string
     userMessage?: BotTimelineMessage
     botMessage?: BotTimelineMessage
+    completed?: boolean
+    timedOut?: boolean
+    replyText?: string
+    error?: string
   }> {
     const bot = this.callbacks.getBot(botId)
     if (!bot) throw new Error(`未找到 Bot：${botId}`)
@@ -252,8 +265,8 @@ export class BotThreadRuntime {
       return { chatId }
     }
 
-    // Handle /new manual Fold / Session Rotation command
-    if (trimmed === '/new' || trimmed.startsWith('/new ')) {
+    // Handle /new manual Fold / Session Rotation command (user-initiated only)
+    if (!opts?.senderBot && (trimmed === '/new' || trimmed.startsWith('/new '))) {
       const followText = trimmed.slice(4).trim()
       await this.rotateBotContext(ctx, bot.id, 'manual')
       if (followText) {
@@ -262,17 +275,39 @@ export class BotThreadRuntime {
       return { chatId }
     }
 
+    // Guard against concurrent DM streams on the same bot
+    for (const s of this.activeStreams.values()) {
+      if (s.botId === bot.id) {
+        if (opts?.senderBot) {
+          throw new Error(`Bot「${bot.name}」当前正在回复其他消息，请稍后再试`)
+        }
+        break
+      }
+    }
+
     const now = Date.now()
 
-    // 1. Append user message to continuous UI timeline
-    const userMsg: BotTimelineMessage = {
-      id: `u-${now}-${randomUUID().slice(0, 6)}`,
-      chatId,
-      kind: 'user',
-      content: trimmed,
-      attachments: attachments?.length ? attachments : undefined,
-      createdAt: now
-    }
+    // 1. Append incoming message to continuous UI timeline
+    const userMsg: BotTimelineMessage = opts?.senderBot
+      ? {
+          id: `bd-${now}-${randomUUID().slice(0, 6)}`,
+          chatId,
+          kind: 'bot',
+          botId: opts.senderBot.id,
+          botName: opts.senderBot.name,
+          content: trimmed,
+          badge: 'delegation',
+          createdAt: now,
+          completedAt: now
+        }
+      : {
+          id: `u-${now}-${randomUUID().slice(0, 6)}`,
+          chatId,
+          kind: 'user',
+          content: trimmed,
+          attachments: attachments?.length ? attachments : undefined,
+          createdAt: now
+        }
     this.storage.appendChatMessage(chatId, userMsg)
     ctx.emit('chat_message', { chatId, message: userMsg })
     this.callbacks.onStateChanged()
@@ -315,20 +350,32 @@ export class BotThreadRuntime {
       binding.activeMessageId = botMsgId
     }
 
+    let resolveTurn: (() => void) | undefined
+    const turnDonePromise = opts?.waitForCompletion
+      ? new Promise<void>((resolve) => {
+          resolveTurn = resolve
+        })
+      : undefined
+
     this.activeStreams.set(sessionId, {
       botId: bot.id,
       chatId,
       sessionId,
-      message: botMsg
+      message: botMsg,
+      resolveTurn
     })
 
     this.setBotState(ctx, bot.id, 'thinking')
     ctx.emit('chat_message', { chatId, message: botMsg })
 
+    const promptText = opts?.senderBot
+      ? `[来自主管 Bot（${opts.senderBot.name}）的私聊消息]\n${trimmed}`
+      : trimmed || '请查看附件并回复。'
+
     try {
       await ctx.host.prompt({
         sessionId,
-        text: trimmed || '请查看附件并回复。',
+        text: promptText,
         attachments
       })
     } catch (err) {
@@ -336,7 +383,9 @@ export class BotThreadRuntime {
       botMsg.isStreaming = false
       botMsg.error = errMsg
       botMsg.completedAt = Date.now()
+      const failedStream = this.activeStreams.get(sessionId)
       this.activeStreams.delete(sessionId)
+      failedStream?.resolveTurn?.()
       this.storage.appendChatMessage(chatId, botMsg)
       ctx.emit('chat_message_update', { chatId, message: botMsg })
       this.setBotState(ctx, bot.id, 'error')
@@ -346,12 +395,64 @@ export class BotThreadRuntime {
         }
       }, 4000)
       this.callbacks.onStateChanged()
+      return {
+        chatId,
+        userMessage: userMsg,
+        botMessage: botMsg,
+        completed: true,
+        replyText: botMsg.content,
+        error: errMsg
+      }
+    }
+
+    if (opts?.waitForCompletion && turnDonePromise) {
+      const timeoutMs = Math.min(300_000, Math.max(10_000, opts.timeoutMs ?? 120_000))
+      let timedOut = false
+      let abortedWait = false
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          timedOut = true
+          cleanup()
+          resolve()
+        }, timeoutMs)
+        const onAbort = () => {
+          abortedWait = true
+          cleanup()
+          resolve()
+        }
+        const cleanup = () => {
+          clearTimeout(timer)
+          opts.signal?.removeEventListener('abort', onAbort)
+        }
+        if (opts.signal) {
+          if (opts.signal.aborted) {
+            onAbort()
+            return
+          }
+          opts.signal.addEventListener('abort', onAbort, { once: true })
+        }
+        void turnDonePromise.then(() => {
+          cleanup()
+          resolve()
+        })
+      })
+
+      return {
+        chatId,
+        userMessage: userMsg,
+        botMessage: botMsg,
+        completed: !timedOut && !abortedWait,
+        timedOut,
+        replyText: botMsg.content,
+        error: botMsg.error
+      }
     }
 
     return {
       chatId,
       userMessage: userMsg,
-      botMessage: botMsg
+      botMessage: botMsg,
+      completed: false
     }
   }
 
@@ -378,6 +479,7 @@ export class BotThreadRuntime {
           stream.message.content = '（已中止回复）'
         }
         this.activeStreams.delete(bot.activeSessionId)
+        stream.resolveTurn?.()
         this.storage.appendChatMessage(chatId, stream.message)
         ctx.emit('chat_message_update', { chatId, message: stream.message })
       }
@@ -424,8 +526,10 @@ export class BotThreadRuntime {
 
       const oldSessionId = bot.activeSessionId
       if (oldSessionId) {
+        const oldStream = this.activeStreams.get(oldSessionId)
         this.sessionBindings.delete(oldSessionId)
         this.activeStreams.delete(oldSessionId)
+        oldStream?.resolveTurn?.()
         await ctx.host.deleteSession(oldSessionId).catch(() => {})
       }
 
@@ -882,6 +986,7 @@ export class BotThreadRuntime {
           stream.message.content = '（已中止回复）'
         }
         this.activeStreams.delete(sessionId)
+        stream.resolveTurn?.()
         this.storage.appendChatMessage(stream.chatId, stream.message)
         ctx.emit('chat_message_update', {
           chatId: stream.chatId,

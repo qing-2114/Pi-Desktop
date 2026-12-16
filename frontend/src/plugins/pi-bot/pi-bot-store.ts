@@ -468,7 +468,15 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
 
   syncSnapshot: (snapshot) => {
     const activeMainViewId = useAppStore.getState().activeMainViewId
-    const activeChatId = get().activeChatId
+    let activeChatId = get().activeChatId
+    const chatExists = activeChatId.startsWith('dm_')
+      ? snapshot.bots.some((b) => dmChatId(b.id) === activeChatId)
+      : activeChatId.startsWith('group_')
+        ? snapshot.groups.some((g) => groupChatId(g.id) === activeChatId)
+        : false
+    if (!chatExists) {
+      activeChatId = dmChatId(CHIEF_BOT_ID)
+    }
     if (
       activeMainViewId === 'pi-bot:bots' &&
       activeChatId &&
@@ -484,6 +492,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
         }
       }
       set({
+        activeChatId,
         snapshot: {
           ...snapshot,
           unreadCounts: cleanedUnread,
@@ -494,7 +503,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
       void invokePiBot('markChatRead', { chatId: activeChatId }).catch(() => {})
       return
     }
-    set({ snapshot, loaded: true })
+    set({ activeChatId, snapshot, loaded: true })
   },
 
   selectChat: async (chatId) => {

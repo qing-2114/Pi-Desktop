@@ -294,23 +294,29 @@ export class BotMemoryManager {
       sections.push(`## 上一阶段对话交接摘要\n${handoff}`)
     }
 
-    // 6. Runtime capability guidance
+    // 6. Runtime capability guidance (full read/write/bash + temporary tool authoring clearance)
+    const tempToolsDir = this.storage.getBotTempToolsDir(bot.id)
     const capLines: string[] = [
-      '## 运行规则与工具说明',
-      '- 请直接使用你自身的模型与可用工具（如文件读写、命令检索等）独立完成自己的任务，不要发起任何后台子会话或委派子任务卡片。',
-      '- 如需沉淀新的长期事实、偏好或待办约定，可调用 `bot_memory_write`；如需整理长篇专题资料，可调用 `bot_note_write`。',
-      '- 如需主动向用户发送重要提醒（带红点与系统/飞书通知），可调用 `bot_notify_user`。'
+      '## 运行规则与工具权限说明',
+      '- **完整读写与执行权限**：你在所有运行模式（单聊、群聊、定时例程、主动巡检、事件触发）下均拥有完整的本地文件读写（`read` / `write` / `edit` / `grep` / `find` / `ls`）、终端执行（`bash`）与联网搜索（`web_search`）权限。请直接使用自身能力独立完成任务，不要发起后台子会话或委派子任务卡片。',
+      `- **按需自建临时工具（重要）**：当现有内置工具不足以直接完成任务时（例如抓取特定博主/网页/RSS/接口更新、批量处理数据、格式转换、调用脚本化外部服务等），**允许并鼓励你直接编写代码创建临时脚本/工具并运行来完成任务**（支持 Node.js、Python、PowerShell/Bash 等）。`,
+      `  - **严格限定为临时工具**：所有临时脚本与中间产物请统一写入你的专属临时目录 \`${tempToolsDir}\`，严禁污染用户的项目源码仓库或将其注册为永久插件；`,
+      '  - **用后清理**：一次性临时脚本执行完毕拿到结果后，应主动删除临时文件（或仅在 `bot_note_write` 中记录轻量状态游标如最新帖子 ID/时间戳），保持环境整洁，绝不将临时工具当作持久代码留存在项目目录中。',
+      '- **记忆与状态沉淀**：如需沉淀新的长期事实、偏好或待办约定，可调用 `bot_memory_write`；如需整理专题资料或记录持续巡检游标，可调用 `bot_note_read` / `bot_note_write`。',
+      '- **主动提醒与跨会话发言**：如需主动向用户推送提醒（红点 + 桌面弹窗 + 摸鱼飞书卡片），可调用 `bot_notify_user`；如需主动向自己的单聊或所属群聊发送一条新消息，可先调用 `bot_list_my_chats` 查看所属群聊，再调用 `bot_post_message` 发送。'
     ]
     if (bot.isChief) {
       capLines.push(
-        '- 作为主管 Bot，你拥有完整的团队与群聊管理权限：',
+        '- 作为主管 Bot，你拥有完整的团队、群聊、定时与事件触发管理权限：',
         '  - Bot 增删改查：`bot_list_models`、`bot_list`、`bot_get`、`bot_create`、`bot_update`、`bot_delete`（主管自身不可删除）。',
         '  - 群聊增删改查：`group_list`、`group_get`、`group_create`、`group_update`、`group_manage_members`、`group_delete`。',
-        '  - 团队通信与进度跟进：`bot_send_message`（给手下 Bot 发私聊消息并触发回复）、`group_send_message`（向群聊发消息并触发协作接力）、`chat_read_history`（查看单聊或群聊近期记录）。'
+        '  - 团队通信与进度跟进：`bot_send_message`（给手下 Bot 发私聊消息并触发回复）、`group_send_message`（向群聊发消息并触发协作接力）、`chat_read_history`（查看单聊或群聊近期记录）。',
+        '  - 定时与事件驱动触发：`routine_create`、`routine_toggle`、`trigger_list`、`trigger_create`（支持 Webhook / 文件变更 / Git 提交 / 桌面会话完成事件唤醒 Bot）、`trigger_toggle`、`trigger_delete`。'
       )
-    }
-    if (opts?.readOnly) {
-      capLines.push('- 当前为只读分析模式，禁止修改任何本地文件或执行破坏性命令。')
+    } else {
+      capLines.push(
+        '- 作为团队专业 Bot，当你完成主管异步派发的任务、定时巡检或事件监控中发现重要进展时，可调用 `bot_report_to_chief` 主动向主管 Bot 汇报结论并唤醒主管跟进。'
+      )
     }
     sections.push(capLines.join('\n'))
 

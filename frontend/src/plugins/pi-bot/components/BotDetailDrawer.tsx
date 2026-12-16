@@ -17,13 +17,16 @@ import {
   Trash2,
   UserMinus,
   UserPlus,
-  Users
+  Users,
+  Webhook,
+  Zap
 } from 'lucide-react'
 import {
   PI_BOT_MEMORY_MAX_ITEMS,
   resolveGroupMode,
   type BotGroupMode,
   type BotProfile,
+  type EventTriggerType,
   type RoutineKind,
   type RoutineScheduleType
 } from '@shared/pi-bot-types'
@@ -77,6 +80,10 @@ export function BotDetailDrawer({
   const toggleRoutine = usePiBotStore((s) => s.toggleRoutine)
   const deleteRoutine = usePiBotStore((s) => s.deleteRoutine)
   const runRoutineNow = usePiBotStore((s) => s.runRoutineNow)
+  const createTrigger = usePiBotStore((s) => s.createTrigger)
+  const toggleTrigger = usePiBotStore((s) => s.toggleTrigger)
+  const deleteTrigger = usePiBotStore((s) => s.deleteTrigger)
+  const testTriggerNow = usePiBotStore((s) => s.testTriggerNow)
   const updateGroup = usePiBotStore((s) => s.updateGroup)
   const deleteGroup = usePiBotStore((s) => s.deleteGroup)
   const nudgeGroupBot = usePiBotStore((s) => s.nudgeGroupBot)
@@ -120,6 +127,21 @@ export function BotDetailDrawer({
   const [rtnMinScore, setRtnMinScore] = useState(7)
   const [rtnForward, setRtnForward] = useState(true)
 
+  // Event trigger creator
+  const [addingTrigger, setAddingTrigger] = useState(false)
+  const [trgName, setTrgName] = useState('')
+  const [trgType, setTrgType] = useState<EventTriggerType>('webhook')
+  const [trgPrompt, setTrgPrompt] = useState('')
+  const [trgWebhookSlug, setTrgWebhookSlug] = useState('')
+  const [trgWebhookSecret, setTrgWebhookSecret] = useState('')
+  const [trgWatchPath, setTrgWatchPath] = useState('')
+  const [trgFileFilter, setTrgFileFilter] = useState('')
+  const [trgRepoPath, setTrgRepoPath] = useState('')
+  const [trgCooldownSec, setTrgCooldownSec] = useState(30)
+  const [trgUseGate, setTrgUseGate] = useState(false)
+  const [trgReportChief, setTrgReportChief] = useState(false)
+  const [copiedTriggerId, setCopiedTriggerId] = useState<string | null>(null)
+
   // Group editor & shared artifacts
   const [grpNameDraft, setGrpNameDraft] = useState('')
   const [grpDescDraft, setGrpDescDraft] = useState('')
@@ -156,6 +178,11 @@ export function BotDetailDrawer({
   const botRoutines = useMemo(
     () => snapshot.routines.filter((r) => r.botId === activeBotId),
     [snapshot.routines, activeBotId]
+  )
+
+  const botTriggers = useMemo(
+    () => (snapshot.triggers ?? []).filter((t) => t.botId === activeBotId),
+    [snapshot.triggers, activeBotId]
   )
 
   if (!drawerOpen) return null
@@ -1341,6 +1368,295 @@ export function BotDetailDrawer({
                   </div>
                 ))
               )}
+            </div>
+
+            {/* Event-Driven Triggers Section */}
+            <div className="mt-4 border-t border-[var(--border-subtle)] pt-4 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+                  <Zap className="h-3.5 w-3.5 text-rose-400" />
+                  外部事件触发器
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setAddingTrigger((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  新建触发
+                </button>
+              </div>
+
+              {addingTrigger && (
+                <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs">
+                  <input
+                    type="text"
+                    value={trgName}
+                    onChange={(e) => setTrgName(e.target.value)}
+                    placeholder="触发器名称（如：RSSHub Webhook 推送 / 代码提交审查）"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 text-xs"
+                  />
+
+                  <select
+                    value={trgType}
+                    onChange={(e) => setTrgType(e.target.value as EventTriggerType)}
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1.5 text-xs"
+                  >
+                    <option value="webhook">🌐 Webhook HTTP 回调</option>
+                    <option value="file_change">📄 文件/目录变更监听</option>
+                    <option value="git_commit">🔀 Git 新提交监听</option>
+                    <option value="session_done">💻 桌面/飞书主会话完成</option>
+                  </select>
+
+                  {trgType === 'webhook' && (
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        value={trgWebhookSlug}
+                        onChange={(e) => setTrgWebhookSlug(e.target.value)}
+                        placeholder="路径 slug（可选）"
+                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1.5 font-mono text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={trgWebhookSecret}
+                        onChange={(e) => setTrgWebhookSecret(e.target.value)}
+                        placeholder="密钥 secret（可选）"
+                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-1.5 font-mono text-xs"
+                      />
+                    </div>
+                  )}
+
+                  {trgType === 'file_change' && (
+                    <div className="space-y-1.5">
+                      <input
+                        type="text"
+                        value={trgWatchPath}
+                        onChange={(e) => setTrgWatchPath(e.target.value)}
+                        placeholder="监听文件或目录绝对路径（必填）"
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 font-mono text-xs"
+                      />
+                      <input
+                        type="text"
+                        value={trgFileFilter}
+                        onChange={(e) => setTrgFileFilter(e.target.value)}
+                        placeholder="后缀/关键词过滤，如 .md,.ts（可选）"
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 font-mono text-xs"
+                      />
+                    </div>
+                  )}
+
+                  {trgType === 'git_commit' && (
+                    <input
+                      type="text"
+                      value={trgRepoPath}
+                      onChange={(e) => setTrgRepoPath(e.target.value)}
+                      placeholder="Git 仓库路径（留空默认取 Bot 关联工作区）"
+                      className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2.5 py-1.5 font-mono text-xs"
+                    />
+                  )}
+
+                  <textarea
+                    rows={3}
+                    value={trgPrompt}
+                    onChange={(e) => setTrgPrompt(e.target.value)}
+                    placeholder="事件触发时让 Bot 执行的分析与上报指令…"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] p-2 text-xs"
+                  />
+
+                  <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
+                    <span>冷却时间（秒）</span>
+                    <input
+                      type="number"
+                      min={5}
+                      value={trgCooldownSec}
+                      onChange={(e) =>
+                        setTrgCooldownSec(Math.max(5, Number(e.target.value) || 30))
+                      }
+                      className="w-16 rounded border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-center text-xs"
+                    />
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between text-[11px]">
+                    <span>低价值事件静默过滤（Muse 评分门控）</span>
+                    <input
+                      type="checkbox"
+                      checked={trgUseGate}
+                      onChange={(e) => setTrgUseGate(e.target.checked)}
+                      className="accent-indigo-500"
+                    />
+                  </label>
+
+                  {!activeBot.isChief && (
+                    <label className="flex cursor-pointer items-center justify-between text-[11px]">
+                      <span>上报同时自动抄送主管 Bot</span>
+                      <input
+                        type="checkbox"
+                        checked={trgReportChief}
+                        onChange={(e) => setTrgReportChief(e.target.checked)}
+                        className="accent-indigo-500"
+                      />
+                    </label>
+                  )}
+
+                  <div className="flex justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setAddingTrigger(false)}
+                      className="px-2 py-1 text-[11px] text-[var(--text-muted)]"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        !trgName.trim() ||
+                        !trgPrompt.trim() ||
+                        (trgType === 'file_change' && !trgWatchPath.trim())
+                      }
+                      onClick={async () => {
+                        await createTrigger({
+                          botId: activeBot.id,
+                          name: trgName.trim(),
+                          type: trgType,
+                          prompt: trgPrompt.trim(),
+                          webhookSlug: trgWebhookSlug.trim() || undefined,
+                          webhookSecret: trgWebhookSecret.trim() || undefined,
+                          watchPath: trgWatchPath.trim() || undefined,
+                          fileFilter: trgFileFilter.trim() || undefined,
+                          repoPath: trgRepoPath.trim() || undefined,
+                          cooldownSeconds: trgCooldownSec,
+                          useValueGate: trgUseGate,
+                          reportToChief: !activeBot.isChief && trgReportChief,
+                          forwardToFeishu: true
+                        })
+                        setAddingTrigger(false)
+                        setTrgName('')
+                        setTrgPrompt('')
+                        setTrgWebhookSlug('')
+                        setTrgWebhookSecret('')
+                        setTrgWatchPath('')
+                        setTrgFileFilter('')
+                        setTrgRepoPath('')
+                      }}
+                      className="rounded-lg bg-[var(--accent)] px-3 py-1 text-[11px] font-medium text-[var(--accent-foreground)] disabled:opacity-40"
+                    >
+                      保存触发器
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {botTriggers.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-3 text-center text-xs text-[var(--text-muted)]">
+                    暂无事件触发器（支持 Webhook、文件变更、Git 提交与桌面会话完成）。
+                  </div>
+                ) : (
+                  botTriggers.map((t) => {
+                    const webhookUrl =
+                      t.type === 'webhook'
+                        ? `${snapshot.webhookServer?.baseUrl ?? 'http://127.0.0.1:19820'}/hooks/${t.webhookSlug || t.id}`
+                        : null
+                    const typeLabel =
+                      t.type === 'webhook'
+                        ? 'Webhook'
+                        : t.type === 'file_change'
+                          ? '文件变更'
+                          : t.type === 'git_commit'
+                            ? 'Git 提交'
+                            : '主会话完成'
+                    return (
+                      <div
+                        key={t.id}
+                        className="space-y-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              {t.type === 'webhook' ? (
+                                <Webhook className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                              ) : (
+                                <Zap className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                              )}
+                              <span className="truncate font-medium text-[var(--text-primary)]">
+                                {t.name}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                              {typeLabel} · 冷却 {t.cooldownSeconds}s
+                              {t.triggerCount ? ` · 已触发 ${t.triggerCount} 次` : ''}
+                            </div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={t.enabled}
+                            onChange={(e) => void toggleTrigger(t.id, e.target.checked)}
+                            className="h-4 w-4 accent-indigo-500"
+                          />
+                        </div>
+
+                        {webhookUrl && (
+                          <div className="flex items-center justify-between gap-1 rounded bg-[var(--bg-surface)] px-2 py-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                            <span className="truncate">{webhookUrl}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void navigator.clipboard.writeText(webhookUrl).then(() => {
+                                  setCopiedTriggerId(t.id)
+                                  setTimeout(() => setCopiedTriggerId(null), 1500)
+                                })
+                              }}
+                              className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              title="复制 Webhook URL"
+                            >
+                              {copiedTriggerId === t.id ? (
+                                <Check className="h-3 w-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="h-3 w-3" />
+                              )}
+                            </button>
+                          </div>
+                        )}
+
+                        {t.watchPath && (
+                          <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+                            监听：{t.watchPath}
+                          </div>
+                        )}
+
+                        <p className="line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                          {t.prompt}
+                        </p>
+
+                        {t.lastSummary && (
+                          <div className="rounded bg-[var(--bg-surface)]/70 px-2 py-1 text-[10.5px] text-[var(--text-muted)]">
+                            最近：{t.lastSummary}
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-end gap-1.5 pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void testTriggerNow(t.id)}
+                            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                          >
+                            <Play className="h-3 w-3" />
+                            测试触发
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteTrigger(t.id)}
+                            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+              </div>
             </div>
           </>
         )}

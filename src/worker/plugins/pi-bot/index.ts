@@ -8,6 +8,8 @@ import {
   groupChatId,
   type BotCreateInput,
   type BotDetailPayload,
+  type BotEventTrigger,
+  type BotEventTriggerCreateInput,
   type BotGroup,
   type BotGroupCreateInput,
   type BotGroupMode,
@@ -23,6 +25,7 @@ import {
   type PiBotSnapshot
 } from '../../../shared/pi-bot-types'
 import { createPiBotTools } from './bot-tools'
+import { BotEventTriggerEngine } from './event-triggers'
 import { GroupOrchestrator } from './group-orchestrator'
 import { BotMemoryManager } from './memory-manager'
 import { BotScheduler } from './scheduler'
@@ -57,16 +60,18 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
   let runtime: BotThreadRuntime | null = null
   let groupOrchestrator: GroupOrchestrator | null = null
   let scheduler: BotScheduler | null = null
+  let eventTriggers: BotEventTriggerEngine | null = null
 
   let config: PiBotConfig = { ...DEFAULT_PI_BOT_CONFIG }
   let bots: BotProfile[] = []
   let groups: BotGroup[] = []
   let routines: BotRoutine[] = []
+  let triggers: BotEventTrigger[] = []
   let unreadCounts: Record<string, number> = {}
 
   const ensureInitialized = (ctx: WorkerPluginContext): void => {
     pluginCtx = ctx
-    if (storage && memory && runtime && groupOrchestrator && scheduler) return
+    if (storage && memory && runtime && groupOrchestrator && scheduler && eventTriggers) return
 
     storage = new PiBotStorage(ctx.pluginDataDir)
     memory = new BotMemoryManager(storage)
@@ -75,11 +80,13 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
     bots = storage.loadBots()
     groups = storage.loadGroups()
     routines = storage.loadRoutines()
+    triggers = storage.loadTriggers()
     unreadCounts = storage.loadUnreadCounts()
 
     runtime = new BotThreadRuntime(storage, memory, {
       getConfig: () => config,
       getBot: (id) => bots.find((b) => b.id === id),
+      getChiefBot: () => bots.find((b) => b.isChief || b.id === CHIEF_BOT_ID),
       updateBotInternal: (botId, updater) => {
         const idx = bots.findIndex((b) => b.id === botId)
         if (idx >= 0) {
@@ -114,6 +121,22 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       onNotification: (payload) => dispatchNotification(payload),
       onStateChanged: () => emitSnapshot()
     })
+
+    eventTriggers = new BotEventTriggerEngine(storage, memory, runtime, {
+      getConfig: () => config,
+      getTriggers: () => triggers,
+      updateTriggerInternal: (triggerId, updater) => {
+        const idx = triggers.findIndex((t) => t.id === triggerId)
+        if (idx >= 0) {
+          triggers[idx] = updater(triggers[idx])
+          storage?.saveTriggers(triggers)
+        }
+      },
+      getBot: (id) => bots.find((b) => b.id === id),
+      getGroup: (id) => groups.find((g) => g.id === id),
+      onNotification: (payload) => dispatchNotification(payload),
+      onStateChanged: () => emitSnapshot()
+    })
   }
 
   const buildSnapshot = (): PiBotSnapshot => {
@@ -136,6 +159,13 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       }),
       groups: [...groups].sort((a, b) => b.updatedAt - a.updatedAt),
       routines: [...routines].sort((a, b) => b.createdAt - a.createdAt),
+      triggers: [...triggers].sort((a, b) => b.createdAt - a.createdAt),
+      webhookServer: eventTriggers?.getWebhookServerState() ?? {
+        running: false,
+        port: config.webhookServerPort || 19820,
+        baseUrl: `http://127.0.0.1:${config.webhookServerPort || 19820}`,
+        activeWebhooks: triggers.filter((t) => t.enabled && t.type === 'webhook').length
+      },
       runtimeStates: runtime?.getRuntimeStates() ?? {},
       chatPreviews: storage?.buildChatPreviews(chatIds, unreadCounts) ?? {},
       unreadCounts: { ...unreadCounts },
@@ -322,6 +352,9 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
     storage.saveGroups(groups)
     routines = routines.filter((r) => r.botId !== botId)
     storage.saveRoutines(routines)
+    triggers = triggers.filter((t) => t.botId !== botId)
+    storage.saveTriggers(triggers)
+    eventTriggers?.sync()
     delete unreadCounts[dmChatId(botId)]
     storage.saveUnreadCounts(unreadCounts)
     storage.deleteBotData(botId)
@@ -531,6 +564,94 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
     return routines[idx]
   }
 
+  const createTriggerInternal = (input: BotEventTriggerCreateInput): BotEventTrigger => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    if (!bots.some((b) => b.id === input.botId)) {
+      throw new Error(`未找到目标 Bot：${input.botId}`)
+    }
+    const now = Date.now()
+    const id = `trg-${randomUUID().slice(0, 8)}`
+    const cleanSlug = input.webhookSlug
+      ? input.webhookSlug
+          .trim()
+          .toLowerCase()
+          .replace(/^\/+|\/+$/g, '')
+          .replace(/[^a-z0-9_-]+/g, '-')
+          .slice(0, 64)
+      : undefined
+
+    const trigger: BotEventTrigger = {
+      id,
+      botId: input.botId,
+      targetChatId: input.targetChatId || dmChatId(input.botId),
+      name: input.name.trim() || '未命名事件触发器',
+      type: input.type,
+      enabled: input.enabled ?? true,
+      prompt: input.prompt.trim(),
+      webhookSlug: input.type === 'webhook' ? cleanSlug || id : undefined,
+      webhookSecret:
+        input.type === 'webhook' ? input.webhookSecret?.trim() || undefined : undefined,
+      watchPath:
+        input.type === 'file_change' ? input.watchPath?.trim() || undefined : undefined,
+      fileFilter:
+        input.type === 'file_change' ? input.fileFilter?.trim() || undefined : undefined,
+      repoPath:
+        input.type === 'git_commit' ? input.repoPath?.trim() || undefined : undefined,
+      workspaceId: input.workspaceId?.trim() || undefined,
+      sessionStatuses:
+        input.type === 'session_done'
+          ? input.sessionStatuses?.length
+            ? input.sessionStatuses
+            : ['done', 'error']
+          : undefined,
+      useValueGate: Boolean(input.useValueGate),
+      minScore: input.useValueGate
+        ? Math.min(10, Math.max(1, input.minScore ?? config.defaultProactiveMinScore))
+        : undefined,
+      cooldownSeconds: Math.max(5, Number(input.cooldownSeconds ?? 30) || 30),
+      model: input.model ?? null,
+      thinkingLevel: input.thinkingLevel,
+      forwardToFeishu: input.forwardToFeishu ?? true,
+      reportToChief: Boolean(input.reportToChief),
+      triggerCount: 0,
+      createdAt: now,
+      updatedAt: now
+    }
+    triggers = [trigger, ...triggers]
+    storage.saveTriggers(triggers)
+    eventTriggers?.sync()
+    emitSnapshot()
+    return trigger
+  }
+
+  const toggleTriggerInternal = (triggerId: string, enabled: boolean): BotEventTrigger => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const idx = triggers.findIndex((t) => t.id === triggerId)
+    if (idx === -1) throw new Error(`未找到事件触发器：${triggerId}`)
+    triggers[idx] = {
+      ...triggers[idx],
+      enabled,
+      updatedAt: Date.now()
+    }
+    storage.saveTriggers(triggers)
+    eventTriggers?.sync()
+    emitSnapshot()
+    return triggers[idx]
+  }
+
+  const deleteTriggerInternal = (
+    triggerId: string
+  ): { deleted: boolean; trigger?: BotEventTrigger } => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const target = triggers.find((t) => t.id === triggerId)
+    if (!target) return { deleted: false }
+    triggers = triggers.filter((t) => t.id !== triggerId)
+    storage.saveTriggers(triggers)
+    eventTriggers?.sync()
+    emitSnapshot()
+    return { deleted: true, trigger: target }
+  }
+
   // Lazy-proxy tools so tools array is registered immediately at WorkerPluginHost boot
   // while delegating safely to initialized runtime/memory instances.
   const tools = createPiBotTools({
@@ -578,6 +699,13 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
     listRoutines: () => routines,
     createRoutine: (input) => createRoutineInternal(input),
     toggleRoutine: (routineId, enabled) => toggleRoutineInternal(routineId, enabled),
+    listTriggers: () => triggers,
+    createTrigger: (input) => createTriggerInternal(input),
+    toggleTrigger: (triggerId, enabled) => toggleTriggerInternal(triggerId, enabled),
+    deleteTrigger: (triggerId) => deleteTriggerInternal(triggerId),
+    getWebhookBaseUrl: () =>
+      eventTriggers?.getWebhookServerState().baseUrl ??
+      `http://127.0.0.1:${config.webhookServerPort || 19820}`,
     emitNotification: (payload) => dispatchNotification(payload),
     listGroupArtifacts: (groupId) => storage?.listGroupArtifacts(groupId) ?? [],
     readGroupArtifact: (groupId, slug) => storage?.readGroupArtifact(groupId, slug) ?? null,
@@ -613,12 +741,14 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       ensureInitialized(ctx)
       runtime?.startIdleReaper(() => (isActive ? pluginCtx : null))
       scheduler?.start(() => (isActive ? pluginCtx : null))
+      eventTriggers?.start(() => (isActive ? pluginCtx : null))
       emitSnapshot()
     },
 
     async onDeactivate() {
       isActive = false
       scheduler?.stop()
+      eventTriggers?.stop()
       groupOrchestrator?.abortAll()
       await runtime?.disposeAll(pluginCtx)
     },
@@ -627,6 +757,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       if (!isActive) return
       pluginCtx = ctx
       runtime?.handleAppEvent(event, ctx)
+      eventTriggers?.handleAppEvent(event, ctx)
     },
 
     actions: {
@@ -675,6 +806,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
           notes: memory!.listNotes(bot.id),
           journal: memory!.readJournal(bot.id, 30),
           routines: routines.filter((r) => r.botId === bot.id),
+          triggers: triggers.filter((t) => t.botId === bot.id),
           contextUsage: runtime!.getContextUsages()[bot.id]
         }
       },
@@ -985,6 +1117,103 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
         return scheduler!.runRoutineNow(ctx, p.routineId)
       },
 
+      // Event-Driven Triggers (Webhook / File Watch / Git Commit / Session Done)
+      async createTrigger(payload, ctx) {
+        ensureInitialized(ctx)
+        return createTriggerInternal((payload ?? {}) as BotEventTriggerCreateInput)
+      },
+
+      async updateTrigger(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as {
+          triggerId: string
+          patch: Partial<BotEventTriggerCreateInput>
+        }
+        const idx = triggers.findIndex((t) => t.id === p.triggerId)
+        if (idx === -1) throw new Error(`未找到事件触发器：${p.triggerId}`)
+        const cur = triggers[idx]
+        triggers[idx] = {
+          ...cur,
+          name: p.patch?.name !== undefined ? p.patch.name.trim() || cur.name : cur.name,
+          type: p.patch?.type ?? cur.type,
+          enabled: p.patch?.enabled ?? cur.enabled,
+          prompt: p.patch?.prompt !== undefined ? p.patch.prompt.trim() : cur.prompt,
+          targetChatId: p.patch?.targetChatId ?? cur.targetChatId,
+          webhookSlug:
+            p.patch?.webhookSlug !== undefined
+              ? p.patch.webhookSlug.trim() || cur.id
+              : cur.webhookSlug,
+          webhookSecret:
+            p.patch?.webhookSecret !== undefined
+              ? p.patch.webhookSecret.trim() || undefined
+              : cur.webhookSecret,
+          watchPath:
+            p.patch?.watchPath !== undefined
+              ? p.patch.watchPath.trim() || undefined
+              : cur.watchPath,
+          fileFilter:
+            p.patch?.fileFilter !== undefined
+              ? p.patch.fileFilter.trim() || undefined
+              : cur.fileFilter,
+          repoPath:
+            p.patch?.repoPath !== undefined
+              ? p.patch.repoPath.trim() || undefined
+              : cur.repoPath,
+          workspaceId:
+            p.patch?.workspaceId !== undefined
+              ? p.patch.workspaceId.trim() || undefined
+              : cur.workspaceId,
+          sessionStatuses:
+            p.patch?.sessionStatuses !== undefined
+              ? p.patch.sessionStatuses
+              : cur.sessionStatuses,
+          useValueGate:
+            p.patch?.useValueGate !== undefined ? p.patch.useValueGate : cur.useValueGate,
+          minScore:
+            p.patch?.minScore !== undefined
+              ? Math.min(10, Math.max(1, p.patch.minScore))
+              : cur.minScore,
+          cooldownSeconds:
+            p.patch?.cooldownSeconds !== undefined
+              ? Math.max(5, Number(p.patch.cooldownSeconds) || 30)
+              : cur.cooldownSeconds,
+          model: p.patch?.model !== undefined ? p.patch.model : cur.model,
+          thinkingLevel: p.patch?.thinkingLevel ?? cur.thinkingLevel,
+          forwardToFeishu:
+            p.patch?.forwardToFeishu !== undefined
+              ? p.patch.forwardToFeishu
+              : cur.forwardToFeishu,
+          reportToChief:
+            p.patch?.reportToChief !== undefined
+              ? p.patch.reportToChief
+              : cur.reportToChief,
+          updatedAt: Date.now()
+        }
+        storage!.saveTriggers(triggers)
+        eventTriggers?.sync()
+        emitSnapshot()
+        return triggers[idx]
+      },
+
+      async deleteTrigger(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { triggerId: string }
+        deleteTriggerInternal(p.triggerId)
+        return { ok: true }
+      },
+
+      async toggleTrigger(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { triggerId: string; enabled: boolean }
+        return toggleTriggerInternal(p.triggerId, Boolean(p.enabled))
+      },
+
+      async testTriggerNow(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { triggerId: string; samplePayload?: string }
+        return eventTriggers!.testTriggerNow(ctx, p.triggerId, p.samplePayload)
+      },
+
       // Global Plugin Config & Shared User Profile
       async updateConfig(payload, ctx) {
         ensureInitialized(ctx)
@@ -998,6 +1227,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
           }
         }
         storage!.saveConfig(config)
+        eventTriggers?.sync()
         emitSnapshot()
         return config
       },

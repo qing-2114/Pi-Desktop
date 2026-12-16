@@ -412,7 +412,13 @@ export class WorkerPluginHost {
         for (const tool of plugin.tools) {
           if (tool.scope === 'feishu' && meta?.source !== 'feishu') continue
           if (tool.scope === 'pi-bot' && meta?.source !== 'pi-bot') continue
-          if (meta?.source === 'pi-bot' && tool.scope !== 'pi-bot') continue
+          if (
+            meta?.source === 'pi-bot' &&
+            tool.scope !== 'pi-bot' &&
+            tool.scope !== 'all'
+          ) {
+            continue
+          }
           if (tool.scope === 'non_bot' && meta?.source === 'pi-bot') continue
           if (
             tool.scope === 'main_only_non_bot' &&

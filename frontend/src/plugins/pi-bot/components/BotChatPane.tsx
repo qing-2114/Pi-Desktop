@@ -68,7 +68,9 @@ function HelperThreadCard({
         ? '定时例程'
         : helper.kind === 'proactive'
           ? 'Muse 巡检'
-          : '委派子任务'
+          : helper.kind === 'event'
+            ? '事件触发'
+            : '委派子任务'
 
   const totalTokens = (helper.inputTokens ?? 0) + (helper.outputTokens ?? 0)
 
@@ -338,6 +340,18 @@ function BotMessageBubble({
             <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-400">
               <Zap className="h-2.5 w-2.5" />
               主管派发
+            </span>
+          )}
+          {msg.badge === 'report' && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-300">
+              <Sparkles className="h-2.5 w-2.5" />
+              主动汇报
+            </span>
+          )}
+          {msg.badge === 'event' && (
+            <span className="inline-flex items-center gap-0.5 rounded-full bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-300">
+              <Zap className="h-2.5 w-2.5" />
+              事件触发
             </span>
           )}
           {msg.modelLabel && (

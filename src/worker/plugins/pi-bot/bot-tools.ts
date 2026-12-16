@@ -7,6 +7,8 @@ import {
   groupChatId,
   resolveGroupMode,
   type BotCreateInput,
+  type BotEventTrigger,
+  type BotEventTriggerCreateInput,
   type BotGroup,
   type BotGroupCreateInput,
   type BotGroupMode,
@@ -17,6 +19,7 @@ import {
   type BotRoutineCreateInput,
   type BotTimelineMessage,
   type BotUpdateInput,
+  type EventTriggerType,
   type GroupArtifactDetail,
   type GroupArtifactSummary
 } from '../../../shared/pi-bot-types'
@@ -59,6 +62,11 @@ export interface BotToolsDeps {
   listRoutines: () => BotRoutine[]
   createRoutine: (input: BotRoutineCreateInput) => BotRoutine
   toggleRoutine: (routineId: string, enabled: boolean) => BotRoutine
+  listTriggers: () => BotEventTrigger[]
+  createTrigger: (input: BotEventTriggerCreateInput) => BotEventTrigger
+  toggleTrigger: (triggerId: string, enabled: boolean) => BotEventTrigger
+  deleteTrigger: (triggerId: string) => { deleted: boolean; trigger?: BotEventTrigger }
+  getWebhookBaseUrl: () => string
   emitNotification: (payload: BotNotificationPayload) => void
   listGroupArtifacts: (groupId: string) => GroupArtifactSummary[]
   readGroupArtifact: (groupId: string, slug: string) => GroupArtifactDetail | null
@@ -82,12 +90,17 @@ function parseThinking(raw: unknown, fallback: ThinkingLevel): ThinkingLevel {
 
 export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
   const isChiefSession = (meta: { sessionId: string }): boolean => {
-    const binding = deps.runtime.getBinding(meta.sessionId)
+    const binding = deps.runtime.getBinding?.(meta.sessionId)
     return Boolean(binding?.isChief)
   }
 
+  const isNonChiefSession = (meta: { sessionId: string }): boolean => {
+    const binding = deps.runtime.getBinding?.(meta.sessionId)
+    return Boolean(binding && !binding.isChief)
+  }
+
   const isGroupSession = (meta: { sessionId: string }): boolean => {
-    const binding = deps.runtime.getBinding(meta.sessionId)
+    const binding = deps.runtime.getBinding?.(meta.sessionId)
     return Boolean(binding?.chatId.startsWith('group_'))
   }
 
@@ -471,6 +484,336 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
 
         return {
           content: `已向用户推送提醒：「${title}」`
+        }
+      }
+    },
+
+    {
+      name: 'bot_list_my_chats',
+      label: '查看我的可用会话与群聊',
+      description:
+        '列出当前 Bot 自己的单聊、主管 Bot 信息以及自己所属的所有协作群聊（含 groupId、chatId、群名与成员），便于跨会话主动发言或向主管汇报。',
+      scope: 'pi-bot',
+      parameters: {
+        type: 'object',
+        properties: {}
+      },
+      async execute(_args, toolCtx) {
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        const selfBot = binding ? deps.getBot(binding.botId) : undefined
+        if (!binding || !selfBot) {
+          return { content: '无法定位当前 Bot 上下文', isError: true }
+        }
+        const chief =
+          deps.listBots().find((b) => b.isChief || b.id === CHIEF_BOT_ID) ?? null
+        const myGroups = deps
+          .listGroups()
+          .filter((g) => selfBot.isChief || g.memberBotIds.includes(selfBot.id))
+          .map((g) => ({
+            groupId: g.id,
+            chatId: groupChatId(g.id),
+            name: g.name,
+            description: g.description,
+            mode: resolveGroupMode(g),
+            members: g.memberBotIds.map((id) => ({
+              id,
+              name: deps.getBot(id)?.name ?? id
+            }))
+          }))
+
+        return {
+          content: JSON.stringify(
+            {
+              self: {
+                botId: selfBot.id,
+                name: selfBot.name,
+                isChief: Boolean(selfBot.isChief),
+                selfDmChatId: dmChatId(selfBot.id),
+                currentChatId: binding.chatId
+              },
+              chief: chief
+                ? {
+                    botId: chief.id,
+                    name: chief.name,
+                    chatId: dmChatId(chief.id)
+                  }
+                : null,
+              groups: myGroups
+            },
+            null,
+            2
+          ),
+          details: { groupCount: myGroups.length }
+        }
+      }
+    },
+
+    {
+      name: 'bot_post_message',
+      label: '跨会话主动发言',
+      description:
+        '向当前 Bot 自己的单聊（self_dm）或自己所属的某个群聊（group）主动发送一条新消息并写入对话时间线，同时可选触发通知提醒或唤醒群成员回复（支持在群消息中 @其他成员）。',
+      scope: 'pi-bot',
+      parameters: {
+        type: 'object',
+        properties: {
+          target: {
+            type: 'string',
+            enum: ['self_dm', 'group'],
+            description: '目标会话类型：self_dm=自己的单聊，group=自己所属的群聊'
+          },
+          groupId: {
+            type: 'string',
+            description: '当 target 为 group 时必填：目标群聊 ID 或群名称（可用 bot_list_my_chats 查询）'
+          },
+          message: {
+            type: 'string',
+            description: '要主动发送的 Markdown 消息正文'
+          },
+          triggerReplies: {
+            type: 'boolean',
+            description:
+              '仅 target=group 时有效：是否触发群内其他成员接力回复（支持正文 @成员名）。默认 false 仅发布主动消息，避免引发多余群聊循环'
+          },
+          urgency: {
+            type: 'string',
+            enum: ['low', 'normal', 'high'],
+            description: '通知紧急度：low / normal / high，默认 normal'
+          },
+          notifyUser: {
+            type: 'boolean',
+            description: '是否同时触发红点、桌面通知与摸鱼飞书卡片，默认 true'
+          }
+        },
+        required: ['target', 'message']
+      },
+      async execute(args, toolCtx) {
+        const ctx = deps.getPluginCtx()
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        const callerBot = binding ? deps.getBot(binding.botId) : undefined
+        if (!ctx || !binding || !callerBot) {
+          return { content: '无法定位当前 Bot 上下文', isError: true }
+        }
+
+        const target = String(args.target ?? '').trim()
+        const message = String(args.message ?? '').trim()
+        if (!message) {
+          return { content: '消息内容不能为空', isError: true }
+        }
+        const urgencyRaw = String(args.urgency ?? 'normal')
+        const urgency: 'low' | 'normal' | 'high' =
+          urgencyRaw === 'low' || urgencyRaw === 'high' ? urgencyRaw : 'normal'
+        const notifyUser = args.notifyUser !== false
+
+        if (target === 'self_dm') {
+          const selfChat = dmChatId(callerBot.id)
+          const msg = deps.runtime.postDirectMessage(ctx, callerBot, {
+            chatId: selfChat,
+            chatType: 'dm',
+            chatTitle: callerBot.name,
+            content: message,
+            badge: 'proactive',
+            urgency,
+            notifyUser,
+            forwardToFeishu: callerBot.forwardToFeishu
+          })
+          return {
+            content: JSON.stringify(
+              {
+                ok: true,
+                target: 'self_dm',
+                chatId: selfChat,
+                messageId: msg.id
+              },
+              null,
+              2
+            ),
+            details: { chatId: selfChat, messageId: msg.id }
+          }
+        }
+
+        if (target === 'group') {
+          const group = resolveGroup(args.groupId)
+          if (!group) {
+            return {
+              content: `未找到目标群聊：${String(args.groupId ?? '')}（请先调用 bot_list_my_chats 确认）`,
+              isError: true
+            }
+          }
+          if (!callerBot.isChief && !group.memberBotIds.includes(callerBot.id)) {
+            return {
+              content: `你不是群聊「${group.name}」的成员，无权向该群发言`,
+              isError: true
+            }
+          }
+
+          const gChatId = groupChatId(group.id)
+          const triggerReplies = Boolean(args.triggerReplies)
+
+          if (triggerReplies) {
+            if (binding.chatId === gChatId) {
+              return {
+                content:
+                  '你当前正处于该群聊的讨论回合中，直接输出回复正文（可 @其他成员）即可，无需递归调用 bot_post_message(triggerReplies=true)。',
+                isError: true
+              }
+            }
+            if (binding.subtaskDepth >= 2) {
+              return {
+                content: '当前处于深层嵌套任务中，为防止循环风暴禁止触发群聊接力；请将 triggerReplies 设为 false 仅投递消息。',
+                isError: true
+              }
+            }
+            if (deps.isGroupRunning(group.id)) {
+              return {
+                content: `群聊「${group.name}」当前正在讨论中，无法立即触发接力；可改设 triggerReplies: false 直接投递消息。`,
+                isError: true
+              }
+            }
+
+            void deps
+              .sendGroupMessage(ctx, group.id, message, undefined, callerBot)
+              .catch((err) => {
+                console.error('[pi-bot] bot_post_message group relay error:', err)
+              })
+
+            return {
+              content: JSON.stringify(
+                {
+                  ok: true,
+                  target: 'group',
+                  groupId: group.id,
+                  groupName: group.name,
+                  chatId: gChatId,
+                  triggeredReplies: true
+                },
+                null,
+                2
+              ),
+              details: { groupId: group.id, chatId: gChatId, triggeredReplies: true }
+            }
+          }
+
+          const msg = deps.runtime.postDirectMessage(ctx, callerBot, {
+            chatId: gChatId,
+            chatType: 'group',
+            chatTitle: group.name,
+            content: message,
+            badge: 'proactive',
+            urgency,
+            notifyUser,
+            forwardToFeishu: group.forwardToFeishu && callerBot.forwardToFeishu
+          })
+
+          return {
+            content: JSON.stringify(
+              {
+                ok: true,
+                target: 'group',
+                groupId: group.id,
+                groupName: group.name,
+                chatId: gChatId,
+                messageId: msg.id,
+                triggeredReplies: false
+              },
+              null,
+              2
+            ),
+            details: { groupId: group.id, chatId: gChatId, messageId: msg.id }
+          }
+        }
+
+        return {
+          content: `不支持的 target 参数：${target}（应为 self_dm 或 group）`,
+          isError: true
+        }
+      }
+    },
+
+    {
+      name: 'bot_report_to_chief',
+      label: '主动向主管 Bot 汇报',
+      description:
+        '（手下 Bot 专属）主动向主管 Bot（Chief Bot）汇报任务完成结果、定时/巡检高价值发现或异常风险。汇报会真实写入主管私聊时间线，并默认唤醒主管 Bot 进行汇总研判与后续编排。',
+      scope: 'pi-bot',
+      matchSession: isNonChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          title: {
+            type: 'string',
+            description: '简短明确的汇报标题（如「博主 A 发布了新文章」「异步调研已完成」）'
+          },
+          content: {
+            type: 'string',
+            description: '完整的汇报正文（Markdown，包含关键结论、证据/链接与建议动作）'
+          },
+          urgency: {
+            type: 'string',
+            enum: ['low', 'normal', 'high'],
+            description: '紧急程度：low / normal / high，默认 normal'
+          },
+          wakeChief: {
+            type: 'boolean',
+            description: '是否唤醒主管 Bot 立即阅读并汇总回复，默认 true；仅留档不唤醒可设为 false'
+          }
+        },
+        required: ['title', 'content']
+      },
+      async execute(args, toolCtx) {
+        const ctx = deps.getPluginCtx()
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        const callerBot = binding ? deps.getBot(binding.botId) : undefined
+        if (!ctx || !binding || !callerBot) {
+          return { content: '无法定位当前 Bot 上下文', isError: true }
+        }
+        if (callerBot.isChief || callerBot.id === CHIEF_BOT_ID) {
+          return { content: '主管 Bot 无需向自己汇报', isError: true }
+        }
+
+        const title = String(args.title ?? '').trim()
+        const content = String(args.content ?? '').trim()
+        if (!title || !content) {
+          return { content: '汇报标题与正文均不能为空', isError: true }
+        }
+        const urgencyRaw = String(args.urgency ?? 'normal')
+        const urgency: 'low' | 'normal' | 'high' =
+          urgencyRaw === 'low' || urgencyRaw === 'high' ? urgencyRaw : 'normal'
+        const wakeChief = args.wakeChief !== false
+
+        try {
+          const res = await deps.runtime.deliverReportToChief(ctx, callerBot, {
+            title,
+            content,
+            urgency,
+            wakeChief
+          })
+          const statusNote: Record<typeof res.wakeStatus, string> = {
+            woken: '汇报已送达主管私聊，并已唤醒主管 Bot 立即处理。',
+            queued: '汇报已送达主管私聊；主管当前忙碌，已排队待本轮结束后自动唤醒处理。',
+            skipped_sync_wait:
+              '汇报已记录到主管私聊（主管当前正在同步等待你的本轮回复，无需重复唤醒）。',
+            skipped_rate_limit:
+              '汇报已记录到主管私聊（短时间内唤醒频次达上限，已跳过自动唤醒以防循环）。',
+            disabled: '汇报已留档到主管私聊（未唤醒主管）。'
+          }
+          return {
+            content: JSON.stringify(
+              {
+                ok: true,
+                ...res,
+                note: statusNote[res.wakeStatus]
+              },
+              null,
+              2
+            ),
+            details: res
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
         }
       }
     }
@@ -1605,6 +1948,250 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         return {
           content: `已${updated.enabled ? '启用' : '暂停'}规则「${updated.name}」`,
           details: updated
+        }
+      }
+    },
+
+    {
+      name: 'trigger_list',
+      label: '列出所有外部事件触发器',
+      description:
+        '列出所有已配置的外部事件驱动触发器（Webhook、文件变更、Git 提交、桌面主会话完成），包含 Webhook 访问地址、目标 Bot、启停状态与最近触发记录。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {}
+      },
+      async execute() {
+        const baseUrl = deps.getWebhookBaseUrl()
+        const items = deps.listTriggers().map((t) => ({
+          id: t.id,
+          name: t.name,
+          botId: t.botId,
+          botName: deps.getBot(t.botId)?.name ?? t.botId,
+          type: t.type,
+          enabled: t.enabled,
+          targetChatId: t.targetChatId || dmChatId(t.botId),
+          webhookUrl:
+            t.type === 'webhook'
+              ? `${baseUrl}/hooks/${t.webhookSlug || t.id}`
+              : undefined,
+          hasSecret: Boolean(t.webhookSecret),
+          watchPath: t.watchPath,
+          fileFilter: t.fileFilter,
+          repoPath: t.repoPath,
+          workspaceId: t.workspaceId,
+          sessionStatuses: t.sessionStatuses,
+          useValueGate: Boolean(t.useValueGate),
+          minScore: t.minScore,
+          cooldownSeconds: t.cooldownSeconds,
+          reportToChief: Boolean(t.reportToChief),
+          triggerCount: t.triggerCount ?? 0,
+          lastStatus: t.lastStatus,
+          lastSummary: t.lastSummary
+        }))
+        return {
+          content: JSON.stringify({ webhookBaseUrl: baseUrl, triggers: items }, null, 2),
+          details: { count: items.length }
+        }
+      }
+    },
+
+    {
+      name: 'trigger_create',
+      label: '创建外部事件触发器',
+      description:
+        '为指定 Bot 创建外部事件驱动唤醒规则，支持四类事件：webhook（本地 HTTP 回调）、file_change（文件/目录变更）、git_commit（Git 仓库新提交）、session_done（桌面/飞书主会话完成或出错）。触发后自动唤醒目标 Bot 分析并主动上报。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          botId: { type: 'string', description: '负责响应的 Bot ID 或名称' },
+          name: { type: 'string', description: '触发器名称' },
+          type: {
+            type: 'string',
+            enum: ['webhook', 'file_change', 'git_commit', 'session_done'],
+            description: '事件类型：webhook / file_change / git_commit / session_done'
+          },
+          prompt: {
+            type: 'string',
+            description: '事件触发时交给 Bot 执行的分析与上报指令'
+          },
+          targetChatId: {
+            type: 'string',
+            description: '可选：结果投递的目标会话 ID（默认投递到该 Bot 单聊）'
+          },
+          webhookSlug: {
+            type: 'string',
+            description: 'type=webhook 时可选：自定义路径标识（/hooks/<slug>）'
+          },
+          webhookSecret: {
+            type: 'string',
+            description: 'type=webhook 时可选：鉴权密钥（Bearer / X-Webhook-Secret / ?secret=）'
+          },
+          watchPath: {
+            type: 'string',
+            description: 'type=file_change 时必填：要监听的本地文件或目录绝对路径'
+          },
+          fileFilter: {
+            type: 'string',
+            description: 'type=file_change 时可选：逗号分隔的文件后缀或关键词过滤（如 .md,.ts）'
+          },
+          repoPath: {
+            type: 'string',
+            description: 'type=git_commit 时可选：Git 仓库目录路径（留空默认取 Bot/应用工作区）'
+          },
+          workspaceId: {
+            type: 'string',
+            description: 'type=session_done 或 git_commit 时可选：限定监听的 workspaceId'
+          },
+          sessionStatuses: {
+            type: 'array',
+            items: { type: 'string', enum: ['done', 'error'] },
+            description: 'type=session_done 时可选：触发状态列表，默认 ["done","error"]'
+          },
+          useValueGate: {
+            type: 'boolean',
+            description: '是否启用 Muse 价值评分门控（低价值事件静默跳过），默认 false'
+          },
+          minScore: {
+            type: 'integer',
+            description: 'useValueGate=true 时的最低评分阈值（1-10，默认 7）'
+          },
+          cooldownSeconds: {
+            type: 'integer',
+            description: '触发冷却秒数（最小 5，默认 30），防止事件风暴'
+          },
+          forwardToFeishu: {
+            type: 'boolean',
+            description: '摸鱼模式是否转发飞书，默认 true'
+          },
+          reportToChief: {
+            type: 'boolean',
+            description: '手下 Bot 触发上报后，是否同时自动向主管 Bot 汇报，默认 false'
+          }
+        },
+        required: ['botId', 'name', 'type', 'prompt']
+      },
+      async execute(args) {
+        const bot = resolveBot(args.botId)
+        if (!bot) {
+          return { content: `未找到 Bot：${String(args.botId ?? '')}`, isError: true }
+        }
+        const rawType = String(args.type ?? '').trim() as EventTriggerType
+        if (
+          rawType !== 'webhook' &&
+          rawType !== 'file_change' &&
+          rawType !== 'git_commit' &&
+          rawType !== 'session_done'
+        ) {
+          return { content: `无效的事件类型：${rawType}`, isError: true }
+        }
+        const prompt = String(args.prompt ?? '').trim()
+        if (!prompt) {
+          return { content: '触发指令 prompt 不能为空', isError: true }
+        }
+        if (rawType === 'file_change' && !String(args.watchPath ?? '').trim()) {
+          return { content: 'file_change 类型触发器必须提供 watchPath 监听路径', isError: true }
+        }
+
+        const statusesRaw = Array.isArray(args.sessionStatuses)
+          ? args.sessionStatuses.filter((s): s is 'done' | 'error' => s === 'done' || s === 'error')
+          : undefined
+
+        const created = deps.createTrigger({
+          botId: bot.id,
+          targetChatId: args.targetChatId ? String(args.targetChatId).trim() : undefined,
+          name: String(args.name ?? '').trim() || '未命名事件触发器',
+          type: rawType,
+          prompt,
+          webhookSlug: args.webhookSlug ? String(args.webhookSlug).trim() : undefined,
+          webhookSecret: args.webhookSecret ? String(args.webhookSecret).trim() : undefined,
+          watchPath: args.watchPath ? String(args.watchPath).trim() : undefined,
+          fileFilter: args.fileFilter ? String(args.fileFilter).trim() : undefined,
+          repoPath: args.repoPath ? String(args.repoPath).trim() : undefined,
+          workspaceId: args.workspaceId ? String(args.workspaceId).trim() : undefined,
+          sessionStatuses: statusesRaw?.length ? statusesRaw : undefined,
+          useValueGate: Boolean(args.useValueGate),
+          minScore: args.minScore !== undefined ? Number(args.minScore) : undefined,
+          cooldownSeconds:
+            args.cooldownSeconds !== undefined ? Number(args.cooldownSeconds) : 30,
+          forwardToFeishu:
+            args.forwardToFeishu === undefined ? true : Boolean(args.forwardToFeishu),
+          reportToChief: Boolean(args.reportToChief)
+        })
+
+        const baseUrl = deps.getWebhookBaseUrl()
+        return {
+          content: JSON.stringify(
+            {
+              ok: true,
+              triggerId: created.id,
+              name: created.name,
+              type: created.type,
+              botId: created.botId,
+              botName: bot.name,
+              webhookUrl:
+                created.type === 'webhook'
+                  ? `${baseUrl}/hooks/${created.webhookSlug || created.id}`
+                  : undefined
+            },
+            null,
+            2
+          ),
+          details: created
+        }
+      }
+    },
+
+    {
+      name: 'trigger_toggle',
+      label: '启停外部事件触发器',
+      description: '开启或暂停指定的外部事件触发器。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          triggerId: { type: 'string', description: '触发器 ID' },
+          enabled: { type: 'boolean', description: 'true=启用，false=暂停' }
+        },
+        required: ['triggerId', 'enabled']
+      },
+      async execute(args) {
+        const triggerId = String(args.triggerId ?? '').trim()
+        const updated = deps.toggleTrigger(triggerId, Boolean(args.enabled))
+        return {
+          content: `已${updated.enabled ? '启用' : '暂停'}事件触发器「${updated.name}」`,
+          details: updated
+        }
+      }
+    },
+
+    {
+      name: 'trigger_delete',
+      label: '删除外部事件触发器',
+      description: '永久删除指定的外部事件触发器并释放其文件/Webhook/Git 监听。',
+      scope: 'pi-bot',
+      matchSession: isChiefSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          triggerId: { type: 'string', description: '要删除的触发器 ID' }
+        },
+        required: ['triggerId']
+      },
+      async execute(args) {
+        const triggerId = String(args.triggerId ?? '').trim()
+        const res = deps.deleteTrigger(triggerId)
+        if (!res.deleted) {
+          return { content: `未找到事件触发器：${triggerId}`, isError: true }
+        }
+        return {
+          content: `已删除事件触发器「${res.trigger?.name ?? triggerId}」`,
+          details: { triggerId }
         }
       }
     }

@@ -3,6 +3,7 @@ import type { Attachment, SessionUsage, ThinkingLevel } from '../../../shared/mo
 import type { WorkerPluginContext } from '../../../shared/plugin-types'
 import type { AppEvent } from '../../../shared/protocol'
 import {
+  CHIEF_BOT_ID,
   dmChatId,
   type BotHelperThreadData,
   type BotHelperToolCall,
@@ -23,7 +24,7 @@ export interface BotSessionBinding {
   isChief: boolean
   subtaskDepth: number
   subtaskCountInTurn: number
-  kind: 'dm_main' | 'group_turn' | 'subtask' | 'routine' | 'proactive' | 'delegation'
+  kind: 'dm_main' | 'group_turn' | 'subtask' | 'routine' | 'proactive' | 'delegation' | 'event'
   /** Active timeline bot message ID if streaming directly into a chat */
   activeMessageId?: string
   /** Active helper thread ID if this is a side/helper session */
@@ -43,9 +44,19 @@ interface ActiveDmStream {
 export interface ThreadRuntimeCallbacks {
   getConfig: () => PiBotConfig
   getBot: (botId: string) => BotProfile | undefined
+  getChiefBot?: () => BotProfile | undefined
   updateBotInternal: (botId: string, updater: (bot: BotProfile) => BotProfile) => void
   onNotification: (payload: BotNotificationPayload) => void
   onStateChanged: () => void
+}
+
+interface PendingChiefReport {
+  reporterBotId: string
+  reporterBotName: string
+  title: string
+  content: string
+  urgency: 'low' | 'normal' | 'high'
+  timestamp: number
 }
 
 export class BotThreadRuntime {
@@ -65,6 +76,9 @@ export class BotThreadRuntime {
     }
   >()
   private pendingRotations = new Set<string>()
+  private syncWaitingBotIds = new Set<string>()
+  private pendingChiefReports: PendingChiefReport[] = []
+  private chiefWakeTimestamps: number[] = []
   private idleTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
@@ -106,6 +120,15 @@ export class BotThreadRuntime {
     this.sessionBindings.clear()
     this.activeStreams.clear()
     this.runtimeStates.clear()
+    this.syncWaitingBotIds.clear()
+    this.pendingChiefReports = []
+  }
+
+  isBotBusy(botId: string): boolean {
+    for (const s of this.activeStreams.values()) {
+      if (s.botId === botId) return true
+    }
+    return false
   }
 
   getBinding(sessionId: string): BotSessionBinding | undefined {
@@ -135,13 +158,13 @@ export class BotThreadRuntime {
     ctx?.emit('bot_state', { botId, state })
   }
 
-  resolveBotCwd(ctx: WorkerPluginContext, bot: BotProfile, overrideCwd?: string): string | undefined {
+  resolveBotCwd(ctx: WorkerPluginContext, bot: BotProfile, overrideCwd?: string): string {
     if (overrideCwd?.trim()) return overrideCwd.trim()
     if (bot.defaultWorkspaceId) {
       const ws = ctx.host.listWorkspaces().find((w) => w.id === bot.defaultWorkspaceId)
       if (ws) return ws.path
     }
-    return ctx.host.listWorkspaces()[0]?.path
+    return ctx.host.listWorkspaces()[0]?.path ?? this.storage.getBotTempToolsDir(bot.id)
   }
 
   resolveModelLabel(
@@ -369,8 +392,14 @@ export class BotThreadRuntime {
     ctx.emit('chat_message', { chatId, message: botMsg })
 
     const promptText = opts?.senderBot
-      ? `[来自主管 Bot（${opts.senderBot.name}）的私聊消息]\n${trimmed}`
+      ? opts.waitForCompletion === false
+        ? `[来自主管 Bot（${opts.senderBot.name}）的异步派发任务]\n${trimmed}\n\n（提示：主管以异步方式下发了本任务，完成后请调用 \`bot_report_to_chief\` 将结论与关键产出主动汇报给主管。）`
+        : `[来自主管 Bot（${opts.senderBot.name}）的私聊消息]\n${trimmed}`
       : trimmed || '请查看附件并回复。'
+
+    if (opts?.senderBot && opts.waitForCompletion) {
+      this.syncWaitingBotIds.add(bot.id)
+    }
 
     try {
       await ctx.host.prompt({
@@ -379,6 +408,9 @@ export class BotThreadRuntime {
         attachments
       })
     } catch (err) {
+      if (opts?.senderBot && opts.waitForCompletion) {
+        this.syncWaitingBotIds.delete(bot.id)
+      }
       const errMsg = err instanceof Error ? err.message : String(err)
       botMsg.isStreaming = false
       botMsg.error = errMsg
@@ -409,33 +441,39 @@ export class BotThreadRuntime {
       const timeoutMs = Math.min(300_000, Math.max(10_000, opts.timeoutMs ?? 120_000))
       let timedOut = false
       let abortedWait = false
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(() => {
-          timedOut = true
-          cleanup()
-          resolve()
-        }, timeoutMs)
-        const onAbort = () => {
-          abortedWait = true
-          cleanup()
-          resolve()
-        }
-        const cleanup = () => {
-          clearTimeout(timer)
-          opts.signal?.removeEventListener('abort', onAbort)
-        }
-        if (opts.signal) {
-          if (opts.signal.aborted) {
-            onAbort()
-            return
+      try {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            timedOut = true
+            cleanup()
+            resolve()
+          }, timeoutMs)
+          const onAbort = () => {
+            abortedWait = true
+            cleanup()
+            resolve()
           }
-          opts.signal.addEventListener('abort', onAbort, { once: true })
-        }
-        void turnDonePromise.then(() => {
-          cleanup()
-          resolve()
+          const cleanup = () => {
+            clearTimeout(timer)
+            opts.signal?.removeEventListener('abort', onAbort)
+          }
+          if (opts.signal) {
+            if (opts.signal.aborted) {
+              onAbort()
+              return
+            }
+            opts.signal.addEventListener('abort', onAbort, { once: true })
+          }
+          void turnDonePromise.then(() => {
+            cleanup()
+            resolve()
+          })
         })
-      })
+      } finally {
+        if (opts.senderBot) {
+          this.syncWaitingBotIds.delete(bot.id)
+        }
+      }
 
       return {
         chatId,
@@ -493,6 +531,319 @@ export class BotThreadRuntime {
     if (!entry) return false
     entry.controller.abort()
     return true
+  }
+
+  /**
+   * Subordinate -> Chief proactive reporting channel.
+   * Writes a report bubble directly into Chief's DM timeline, logs journals, notifies user,
+   * and wakes Chief Bot cleanly (immediately if idle, queued if busy, skipped if Chief is
+   * already synchronously awaiting this exact subordinate's reply).
+   */
+  async deliverReportToChief(
+    ctx: WorkerPluginContext,
+    reporterBot: BotProfile,
+    input: {
+      title: string
+      content: string
+      urgency?: 'low' | 'normal' | 'high'
+      wakeChief?: boolean
+    }
+  ): Promise<{
+    chiefId: string
+    chiefChatId: string
+    messageId: string
+    wakeStatus: 'woken' | 'queued' | 'skipped_sync_wait' | 'skipped_rate_limit' | 'disabled'
+  }> {
+    const chief =
+      this.callbacks.getChiefBot?.() ?? this.callbacks.getBot(CHIEF_BOT_ID)
+    if (!chief) {
+      throw new Error('未找到主管 Bot')
+    }
+    if (reporterBot.id === chief.id || reporterBot.isChief) {
+      throw new Error('主管 Bot 无需向自己汇报')
+    }
+
+    const now = Date.now()
+    const chiefChatId = dmChatId(chief.id)
+    const title = input.title.trim() || `${reporterBot.name} 的主动汇报`
+    const body = input.content.trim()
+    const urgency: 'low' | 'normal' | 'high' =
+      input.urgency === 'low' || input.urgency === 'high' ? input.urgency : 'normal'
+    const formattedContent = `**【汇报 · ${title}】**\n\n${body}`
+
+    const reportMsg: BotTimelineMessage = {
+      id: `rpt-${now}-${randomUUID().slice(0, 6)}`,
+      chatId: chiefChatId,
+      kind: 'bot',
+      botId: reporterBot.id,
+      botName: reporterBot.name,
+      content: formattedContent,
+      badge: 'report',
+      createdAt: now,
+      completedAt: now
+    }
+    this.storage.appendChatMessage(chiefChatId, reportMsg)
+    ctx.emit('chat_message', { chatId: chiefChatId, message: reportMsg })
+
+    this.memory.appendJournal(
+      reporterBot.id,
+      'report',
+      `向主管 Bot 主动汇报「${title}」：${body.replace(/\s+/g, ' ').slice(0, 140)}`
+    )
+    this.memory.appendJournal(
+      chief.id,
+      'report',
+      `收到「${reporterBot.name}」主动汇报「${title}」：${body.replace(/\s+/g, ' ').slice(0, 140)}`
+    )
+
+    this.callbacks.onNotification({
+      notificationId: `rpt-${randomUUID().slice(0, 8)}`,
+      botId: reporterBot.id,
+      botName: reporterBot.name,
+      chatId: chiefChatId,
+      chatType: 'dm',
+      chatTitle: chief.name,
+      kind: 'report',
+      urgency,
+      title: `${reporterBot.name} 汇报 · ${title}`,
+      summary: body.replace(/\s+/g, ' ').slice(0, 550),
+      forwardToFeishu: reporterBot.forwardToFeishu && chief.forwardToFeishu,
+      timestamp: now
+    })
+    this.callbacks.onStateChanged()
+
+    const shouldWake = input.wakeChief !== false
+    if (!shouldWake) {
+      return {
+        chiefId: chief.id,
+        chiefChatId,
+        messageId: reportMsg.id,
+        wakeStatus: 'disabled'
+      }
+    }
+
+    // If Chief is already synchronously awaiting this exact subordinate's reply, skip duplicate wake
+    if (this.syncWaitingBotIds.has(reporterBot.id)) {
+      return {
+        chiefId: chief.id,
+        chiefChatId,
+        messageId: reportMsg.id,
+        wakeStatus: 'skipped_sync_wait'
+      }
+    }
+
+    // Rate-limit autonomous Chief wakes (max 6 per rolling 60s) to prevent runaway ping-pong loops
+    const cutoff = now - 60_000
+    this.chiefWakeTimestamps = this.chiefWakeTimestamps.filter((ts) => ts >= cutoff)
+    if (this.chiefWakeTimestamps.length >= 6) {
+      return {
+        chiefId: chief.id,
+        chiefChatId,
+        messageId: reportMsg.id,
+        wakeStatus: 'skipped_rate_limit'
+      }
+    }
+
+    const reportItem: PendingChiefReport = {
+      reporterBotId: reporterBot.id,
+      reporterBotName: reporterBot.name,
+      title,
+      content: body,
+      urgency,
+      timestamp: now
+    }
+
+    if (this.isBotBusy(chief.id)) {
+      this.pendingChiefReports.push(reportItem)
+      if (this.pendingChiefReports.length > 20) {
+        this.pendingChiefReports = this.pendingChiefReports.slice(-20)
+      }
+      return {
+        chiefId: chief.id,
+        chiefChatId,
+        messageId: reportMsg.id,
+        wakeStatus: 'queued'
+      }
+    }
+
+    this.chiefWakeTimestamps.push(now)
+    void this.wakeChiefWithReports(ctx, chief, [reportItem]).catch((err) => {
+      console.error('[pi-bot] wakeChiefWithReports error:', err)
+    })
+
+    return {
+      chiefId: chief.id,
+      chiefChatId,
+      messageId: reportMsg.id,
+      wakeStatus: 'woken'
+    }
+  }
+
+  private async wakeChiefWithReports(
+    ctx: WorkerPluginContext,
+    chief: BotProfile,
+    reports: PendingChiefReport[]
+  ): Promise<void> {
+    if (reports.length === 0) return
+    if (this.isBotBusy(chief.id)) {
+      this.pendingChiefReports.push(...reports)
+      return
+    }
+
+    const chiefChatId = dmChatId(chief.id)
+    const sessionId = await this.ensureBotMainSession(ctx, chief)
+    const binding = this.sessionBindings.get(sessionId)
+    if (binding) {
+      binding.subtaskCountInTurn = 0
+    }
+
+    if (chief.defaultModel) {
+      await ctx.host
+        .setSessionModel(sessionId, chief.defaultModel.provider, chief.defaultModel.modelId)
+        .catch(() => {})
+    }
+    await ctx.host
+      .setSessionThinking(sessionId, chief.defaultThinkingLevel)
+      .catch(() => {})
+
+    const botMsgId = `b-${Date.now()}-${randomUUID().slice(0, 6)}`
+    const botMsg: Extract<BotTimelineMessage, { kind: 'bot' }> = {
+      id: botMsgId,
+      chatId: chiefChatId,
+      kind: 'bot',
+      botId: chief.id,
+      botName: chief.name,
+      content: '',
+      thinking: '',
+      modelLabel: this.resolveModelLabel(ctx, chief.defaultModel),
+      thinkingLevel: chief.defaultThinkingLevel,
+      toolCalls: [],
+      helperThreads: [],
+      badge: 'report',
+      isStreaming: true,
+      createdAt: Date.now()
+    }
+    if (binding) {
+      binding.activeMessageId = botMsgId
+    }
+
+    this.activeStreams.set(sessionId, {
+      botId: chief.id,
+      chatId: chiefChatId,
+      sessionId,
+      message: botMsg
+    })
+
+    this.setBotState(ctx, chief.id, 'thinking')
+    ctx.emit('chat_message', { chatId: chiefChatId, message: botMsg })
+
+    const reportBlocks = reports
+      .map((r, idx) => {
+        const prefix = reports.length > 1 ? `### 汇报 ${idx + 1}` : '### 汇报详情'
+        return `${prefix}\n- 汇报人：${r.reporterBotName} (${r.reporterBotId})\n- 标题：${r.title}\n- 紧急度：${r.urgency}\n- 正文：\n${r.content}`
+      })
+      .join('\n\n')
+
+    const wakePrompt = [
+      `你刚刚收到了来自手下 Bot 的主动汇报（已展示在上方对话流中）：`,
+      '',
+      reportBlocks,
+      '',
+      '请以主管 Bot 身份向用户做简洁的汇总研判与下一步建议；如果该汇报包含需要用户立即关注的高价值进展或风险，也可按需调用 `bot_notify_user` 提醒用户。除非确有新的跟进任务，否则不要把同一事项重复派发回原汇报 Bot。'
+    ].join('\n')
+
+    try {
+      await ctx.host.prompt({
+        sessionId,
+        text: wakePrompt
+      })
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err)
+      botMsg.isStreaming = false
+      botMsg.error = errMsg
+      botMsg.completedAt = Date.now()
+      this.activeStreams.delete(sessionId)
+      this.storage.appendChatMessage(chiefChatId, botMsg)
+      ctx.emit('chat_message_update', { chatId: chiefChatId, message: botMsg })
+      this.setBotState(ctx, chief.id, 'error')
+      setTimeout(() => {
+        if (this.runtimeStates.get(chief.id) === 'error') {
+          this.setBotState(ctx, chief.id, 'idle')
+        }
+      }, 4000)
+      this.callbacks.onStateChanged()
+    }
+  }
+
+  /**
+   * Direct proactive message posting into a DM or group chat timeline (without invoking an LLM turn).
+   */
+  postDirectMessage(
+    ctx: WorkerPluginContext,
+    senderBot: BotProfile,
+    params: {
+      chatId: string
+      chatType: 'dm' | 'group'
+      chatTitle: string
+      content: string
+      badge?: 'proactive' | 'routine' | 'report' | 'event'
+      urgency?: 'low' | 'normal' | 'high'
+      notifyUser?: boolean
+      forwardToFeishu?: boolean
+      notificationTitle?: string
+    }
+  ): BotTimelineMessage {
+    const now = Date.now()
+    const content = params.content.trim()
+    const msg: BotTimelineMessage = {
+      id: `post-${now}-${randomUUID().slice(0, 6)}`,
+      chatId: params.chatId,
+      kind: 'bot',
+      botId: senderBot.id,
+      botName: senderBot.name,
+      content,
+      badge: params.badge ?? 'proactive',
+      createdAt: now,
+      completedAt: now
+    }
+    this.storage.appendChatMessage(params.chatId, msg)
+    ctx.emit('chat_message', { chatId: params.chatId, message: msg })
+
+    this.memory.appendJournal(
+      senderBot.id,
+      params.badge === 'event' ? 'event' : 'proactive',
+      `向「${params.chatTitle}」主动发言：${content.replace(/\s+/g, ' ').slice(0, 140)}`
+    )
+
+    if (params.notifyUser !== false) {
+      this.callbacks.onNotification({
+        notificationId: `post-${randomUUID().slice(0, 8)}`,
+        botId: senderBot.id,
+        botName: senderBot.name,
+        chatId: params.chatId,
+        chatType: params.chatType,
+        chatTitle: params.chatTitle,
+        kind:
+          params.badge === 'event'
+            ? 'event'
+            : params.chatType === 'group'
+              ? 'group_update'
+              : 'proactive',
+        urgency: params.urgency ?? 'normal',
+        title:
+          params.notificationTitle ||
+          (params.chatType === 'group'
+            ? `${senderBot.name} 在「${params.chatTitle}」发来消息`
+            : `${senderBot.name} 主动发来消息`),
+        summary: content.replace(/\s+/g, ' ').slice(0, 550),
+        forwardToFeishu: params.forwardToFeishu ?? senderBot.forwardToFeishu,
+        timestamp: now
+      })
+    } else {
+      this.callbacks.onStateChanged()
+    }
+
+    return msg
   }
 
   /**
@@ -679,12 +1030,10 @@ export class BotThreadRuntime {
 
     const customSystemPrompt = this.memory.buildSystemPrompt(params.bot, {
       subtaskDepth: params.subtaskDepth ?? 1,
-      readOnly: params.readOnly,
       extraContext: params.extraSystemContext
     })
 
-    const excludeTools = params.readOnly ? ['write', 'edit', 'bash'] : undefined
-
+    // Full read/write/edit/bash/web_search clearance for all Bot sessions (incl. routine, proactive, event)
     const sessionDetail = await ctx.host.createSession({
       workspaceId: params.bot.defaultWorkspaceId ?? '',
       cwd: this.resolveBotCwd(ctx, params.bot, params.cwd),
@@ -695,8 +1044,7 @@ export class BotThreadRuntime {
         ? { provider: targetModel.provider, id: targetModel.modelId }
         : undefined,
       thinkingLevel: targetThinking,
-      customSystemPrompt,
-      excludeTools
+      customSystemPrompt
     })
 
     helper.sessionId = sessionDetail.id
@@ -1036,6 +1384,22 @@ export class BotThreadRuntime {
         ) {
           void this.rotateBotContext(ctx, stream.botId, 'auto_threshold')
         }
+
+        // Drain queued subordinate reports if Chief Bot just became idle
+        const finishedBot = this.callbacks.getBot(stream.botId)
+        if (finishedBot?.isChief && this.pendingChiefReports.length > 0) {
+          const queued = this.pendingChiefReports.splice(0, this.pendingChiefReports.length)
+          const nowTs = Date.now()
+          this.chiefWakeTimestamps = this.chiefWakeTimestamps.filter(
+            (ts) => ts >= nowTs - 60_000
+          )
+          if (this.chiefWakeTimestamps.length < 6) {
+            this.chiefWakeTimestamps.push(nowTs)
+            void this.wakeChiefWithReports(ctx, finishedBot, queued).catch((err) => {
+              console.error('[pi-bot] drain pendingChiefReports error:', err)
+            })
+          }
+        }
         break
       }
     }
@@ -1073,6 +1437,7 @@ export class BotThreadRuntime {
       if (now - lastAt >= idleMs) {
         await ctx.host.disposeSession(sessionId).catch(() => {})
         this.sessionBindings.delete(sessionId)
+        this.storage.cleanupExpiredTempTools(binding.botId)
       }
     }
   }

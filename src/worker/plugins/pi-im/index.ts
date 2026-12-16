@@ -1898,7 +1898,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           chatId?: string
           chatType?: 'dm' | 'group'
           chatTitle?: string
-          kind?: 'reply' | 'proactive' | 'routine' | 'delegation' | 'group_update' | 'error'
+          kind?: 'reply' | 'proactive' | 'routine' | 'delegation' | 'group_update' | 'error' | 'report' | 'event'
           urgency?: 'low' | 'normal' | 'high'
           title?: string
           summary?: string
@@ -1957,6 +1957,14 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           case 'delegation':
             headerTitle = `🤝 委派完成 · ${botName}`
             headerTemplate = 'indigo'
+            break
+          case 'report':
+            headerTitle = `📣 主动汇报 · ${botName}`
+            headerTemplate = 'orange'
+            break
+          case 'event':
+            headerTitle = `⚡ 事件触发 · ${botName}`
+            headerTemplate = 'violet'
             break
           case 'group_update':
             headerTitle = `💬 群聊通知 · ${chatTitle}`

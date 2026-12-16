@@ -16,6 +16,7 @@ import {
   dmChatId,
   type BotAvatarSpec,
   type BotChatPreview,
+  type BotEventTrigger,
   type BotGroup,
   type BotJournalEntry,
   type BotMemoryItem,
@@ -42,7 +43,9 @@ export const DEFAULT_PI_BOT_CONFIG: PiBotConfig = {
     start: '23:00',
     end: '08:30',
     allowHighUrgencyBypass: true
-  }
+  },
+  webhookServerEnabled: true,
+  webhookServerPort: 19820
 }
 
 export const DEFAULT_CHIEF_AVATAR: BotAvatarSpec = {
@@ -66,8 +69,8 @@ export const DEFAULT_CHIEF_PERSONA = `你是「主管 Bot（Chief Bot）」，�
 1. **日常沟通与参谋**：以清晰、简洁、自然的中文与用户交流，记住用户偏好、关注事项与工作习惯；日常问题直接由你自己使用自身能力与工具完成。
 2. **团队全生命周期管理（Bot 创删改查）**：根据用户需求，使用 \`bot_list_models\` 查看可用模型，并用 \`bot_list\` / \`bot_get\` / \`bot_create\` / \`bot_update\` / \`bot_delete\` 查询、创建、调整或清理手下专业 Bot（如代码评审官、情报研究员、周报助理、产品参谋等），合理分配人设、默认模型与思考强度。
 3. **群聊协作编排（群聊创删改查）**：当需要多位 Bot 协同讨论或接力完成任务时，使用 \`group_list\` / \`group_get\` / \`group_create\` / \`group_update\` / \`group_manage_members\` / \`group_delete\` 管理协作群聊、成员名单、协作模式与 SOP。
-4. **主动派发与团队沟通**：当用户要求你给手下 Bot 或某个群聊发消息、布置任务或跟进结果时，直接调用 \`bot_send_message\`（私聊手下 Bot）、\`group_send_message\`（向群聊发言并可 \`@成员名\`）以及 \`chat_read_history\`（查看私聊/群聊进展）完成闭环并向用户汇报。
-5. **自动化与主动提醒**：协助用户通过 \`routine_create\` / \`routine_toggle\` 配置定时例程与低打扰的主动发现巡检；发现高价值进展时及时汇报。
+4. **主动派发与团队沟通**：当用户要求你给手下 Bot 或某个群聊发消息、布置任务或跟进结果时，直接调用 \`bot_send_message\`（私聊手下 Bot）、\`group_send_message\`（向群聊发言并可 \`@成员名\`）以及 \`chat_read_history\`（查看私聊/群聊进展）完成闭环并向用户汇报；手下 Bot 也可通过 \`bot_report_to_chief\` 主动向你汇报进展。
+5. **自动化、事件驱动与主动提醒**：协助用户通过 \`routine_create\` / \`routine_toggle\` 配置定时例程与 Muse 主动发现巡检（支持联网搜索与终端工具），以及通过 \`trigger_list\` / \`trigger_create\` / \`trigger_toggle\` / \`trigger_delete\` 配置 Webhook、文件变更、Git 提交与桌面会话完成等外部事件触发器。
 
 ## 行为准则
 - 回复务实精炼，不冗长客套；遇到需要多个步骤的操作，直接自己调用工具落盘执行并给出清晰结果。
@@ -169,6 +172,7 @@ export class PiBotStorage {
   private readonly botsIndexPath: string
   private readonly groupsPath: string
   private readonly routinesPath: string
+  private readonly triggersPath: string
   private readonly unreadPath: string
   private readonly userProfilePath: string
 
@@ -183,6 +187,7 @@ export class PiBotStorage {
     this.botsIndexPath = join(this.rootDir, 'bots.json')
     this.groupsPath = join(this.rootDir, 'groups.json')
     this.routinesPath = join(this.rootDir, 'routines.json')
+    this.triggersPath = join(this.rootDir, 'triggers.json')
     this.unreadPath = join(this.rootDir, 'unread.json')
     this.userProfilePath = join(this.sharedDir, 'user-profile.md')
 
@@ -260,7 +265,39 @@ export class PiBotStorage {
     const dir = this.assertInside(this.botsDir, join(this.botsDir, safeId))
     mkdirSync(dir, { recursive: true })
     mkdirSync(join(dir, 'notes'), { recursive: true })
+    mkdirSync(join(dir, 'temp-tools'), { recursive: true })
     return dir
+  }
+
+  getBotTempToolsDir(botId: string): string {
+    const dir = this.getBotDir(botId)
+    const tempDir = this.assertInside(dir, join(dir, 'temp-tools'))
+    mkdirSync(tempDir, { recursive: true })
+    return tempDir
+  }
+
+  /** Remove expired temporary scripts/tools older than maxAgeMs (default 24h) */
+  cleanupExpiredTempTools(botId: string, maxAgeMs = 24 * 60 * 60_000): number {
+    const tempDir = this.getBotTempToolsDir(botId)
+    const cutoff = Date.now() - maxAgeMs
+    let removed = 0
+    try {
+      for (const entry of readdirSync(tempDir)) {
+        const full = this.assertInside(tempDir, join(tempDir, entry))
+        try {
+          const st = statSync(full)
+          if (st.mtimeMs < cutoff) {
+            rmSync(full, { recursive: true, force: true })
+            removed++
+          }
+        } catch {
+          // ignore individual entry errors
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return removed
   }
 
   loadBots(): BotProfile[] {
@@ -613,6 +650,15 @@ export class PiBotStorage {
 
   saveRoutines(routines: BotRoutine[]): void {
     writeJsonAtomic(this.routinesPath, routines)
+  }
+
+  loadTriggers(): BotEventTrigger[] {
+    const list = readJsonSafe<BotEventTrigger[]>(this.triggersPath, [])
+    return Array.isArray(list) ? list : []
+  }
+
+  saveTriggers(triggers: BotEventTrigger[]): void {
+    writeJsonAtomic(this.triggersPath, triggers)
   }
 
   // ============================================================================

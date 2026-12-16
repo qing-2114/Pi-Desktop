@@ -668,6 +668,7 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
     {
       name: 'web_search',
       label: '联网搜索',
+      scope: 'all',
       description:
         '按用户配置的搜索 API 优先级依次执行联网搜索（失败时自动降级到下一优先级），返回网页标题、链接与摘要内容。',
       parameters: {

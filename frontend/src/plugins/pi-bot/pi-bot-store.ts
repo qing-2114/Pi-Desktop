@@ -7,6 +7,8 @@ import {
   type BotAvatarSpec,
   type BotCreateInput,
   type BotDetailPayload,
+  type BotEventTrigger,
+  type BotEventTriggerCreateInput,
   type BotGroup,
   type BotGroupCreateInput,
   type BotGroupUpdateInput,
@@ -40,7 +42,9 @@ const DEFAULT_CONFIG: PiBotConfig = {
     start: '23:00',
     end: '08:30',
     allowHighUrgencyBypass: true
-  }
+  },
+  webhookServerEnabled: true,
+  webhookServerPort: 19820
 }
 
 const MOCK_CHIEF_BOT: BotProfile = {
@@ -201,6 +205,13 @@ const MOCK_PREVIEW_SNAPSHOT: PiBotSnapshot = {
       updatedAt: Date.now() - 1800_000
     }
   ],
+  triggers: [],
+  webhookServer: {
+    running: false,
+    port: 19820,
+    baseUrl: 'http://127.0.0.1:19820',
+    activeWebhooks: 0
+  },
   runtimeStates: {
     [CHIEF_BOT_ID]: 'idle',
     'bot-iris': 'idle',
@@ -323,6 +334,13 @@ const EMPTY_SNAPSHOT: PiBotSnapshot = {
   bots: [MOCK_CHIEF_BOT],
   groups: [],
   routines: [],
+  triggers: [],
+  webhookServer: {
+    running: false,
+    port: 19820,
+    baseUrl: 'http://127.0.0.1:19820',
+    activeWebhooks: 0
+  },
   runtimeStates: {},
   chatPreviews: {},
   unreadCounts: {},
@@ -424,6 +442,15 @@ interface PiBotStoreState {
   deleteRoutine: (routineId: string) => Promise<void>
   toggleRoutine: (routineId: string, enabled: boolean) => Promise<void>
   runRoutineNow: (routineId: string) => Promise<void>
+
+  createTrigger: (input: BotEventTriggerCreateInput) => Promise<BotEventTrigger | null>
+  updateTrigger: (
+    triggerId: string,
+    patch: Partial<BotEventTriggerCreateInput>
+  ) => Promise<BotEventTrigger | null>
+  deleteTrigger: (triggerId: string) => Promise<void>
+  toggleTrigger: (triggerId: string, enabled: boolean) => Promise<void>
+  testTriggerNow: (triggerId: string, samplePayload?: string) => Promise<void>
 
   updateConfig: (patch: Partial<PiBotConfig>) => Promise<void>
   updateSharedUserProfile: (content: string) => Promise<void>
@@ -881,7 +908,8 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
             ...g,
             memberBotIds: g.memberBotIds.filter((id) => id !== botId)
           })),
-          routines: s.snapshot.routines.filter((r) => r.botId !== botId)
+          routines: s.snapshot.routines.filter((r) => r.botId !== botId),
+          triggers: (s.snapshot.triggers ?? []).filter((t) => t.botId !== botId)
         }
       }))
       if (get().activeChatId === dmChatId(botId)) {
@@ -1198,6 +1226,126 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
         .getState()
         .pushToast(
           `触发执行失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  createTrigger: async (input) => {
+    try {
+      const created = await invokePiBot<BotEventTrigger>('createTrigger', input)
+      if (created) {
+        set((s) => ({
+          snapshot: {
+            ...s.snapshot,
+            triggers: (s.snapshot.triggers ?? []).some((t) => t.id === created.id)
+              ? (s.snapshot.triggers ?? []).map((t) => (t.id === created.id ? created : t))
+              : [created, ...(s.snapshot.triggers ?? [])]
+          }
+        }))
+        void get().loadBotDetail(input.botId)
+        void get().fetchSnapshot()
+        useAppStore.getState().pushToast(`已添加事件触发器「${created.name}」`, 'success')
+        return created
+      }
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `创建事件触发器失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+    return null
+  },
+
+  updateTrigger: async (triggerId, patch) => {
+    try {
+      const updated = await invokePiBot<BotEventTrigger>('updateTrigger', {
+        triggerId,
+        patch
+      })
+      if (updated) {
+        set((s) => ({
+          snapshot: {
+            ...s.snapshot,
+            triggers: (s.snapshot.triggers ?? []).map((t) =>
+              t.id === updated.id ? updated : t
+            )
+          }
+        }))
+        void get().loadBotDetail(updated.botId)
+        return updated
+      }
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `更新事件触发器失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+    return null
+  },
+
+  deleteTrigger: async (triggerId) => {
+    const trigger = (get().snapshot.triggers ?? []).find((t) => t.id === triggerId)
+    await invokePiBot('deleteTrigger', { triggerId }).catch(() => {})
+    set((s) => ({
+      snapshot: {
+        ...s.snapshot,
+        triggers: (s.snapshot.triggers ?? []).filter((t) => t.id !== triggerId)
+      }
+    }))
+    if (trigger) void get().loadBotDetail(trigger.botId)
+    void get().fetchSnapshot()
+    useAppStore.getState().pushToast('已删除事件触发器', 'info')
+  },
+
+  toggleTrigger: async (triggerId, enabled) => {
+    const updated = await invokePiBot<BotEventTrigger>('toggleTrigger', {
+      triggerId,
+      enabled
+    }).catch(() => null)
+    if (updated) {
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          triggers: (s.snapshot.triggers ?? []).map((t) =>
+            t.id === updated.id ? updated : t
+          )
+        }
+      }))
+      void get().loadBotDetail(updated.botId)
+      void get().fetchSnapshot()
+    }
+  },
+
+  testTriggerNow: async (triggerId, samplePayload) => {
+    useAppStore.getState().pushToast('已在后台触发测试事件…', 'info')
+    try {
+      const res = await invokePiBot<{ status: string; summary: string }>(
+        'testTriggerNow',
+        { triggerId, samplePayload }
+      )
+      if (res) {
+        useAppStore
+          .getState()
+          .pushToast(
+            res.status === 'skipped'
+              ? `事件测试完成（静默跳过）：${res.summary}`
+              : res.status === 'error'
+                ? `事件测试异常：${res.summary}`
+                : `事件测试完成：${res.summary}`,
+            res.status === 'error' ? 'error' : 'success'
+          )
+      }
+      void get().fetchSnapshot()
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `事件测试失败：${err instanceof Error ? err.message : String(err)}`,
           'error'
         )
     }

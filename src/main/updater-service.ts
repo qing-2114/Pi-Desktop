@@ -43,7 +43,7 @@ export class UpdaterService {
   constructor() {
     this.state = {
       status: app.isPackaged ? 'idle' : 'unsupported',
-      currentVersion: app.getVersion() || '0.1.2',
+      currentVersion: app.getVersion() || '0.1.3',
       message: app.isPackaged
         ? undefined
         : '开发运行模式不支持自动更新，请使用打包安装后的客户端检查更新。'
@@ -143,7 +143,7 @@ export class UpdaterService {
     if (!app.isPackaged) {
       this.setState({
         status: 'unsupported',
-        currentVersion: app.getVersion() || '0.1.2',
+        currentVersion: app.getVersion() || '0.1.3',
         checkedAt: formatNowTime(),
         message: '开发运行模式不支持自动更新，请使用打包安装后的客户端检查更新。'
       })

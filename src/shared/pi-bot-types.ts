@@ -226,7 +226,7 @@ export interface BotNoteSummary {
 
 export interface BotJournalEntry {
   id: string
-  kind: 'rotation' | 'routine' | 'proactive' | 'subtask' | 'delegation' | 'note'
+  kind: 'rotation' | 'routine' | 'proactive' | 'subtask' | 'delegation' | 'note' | 'report' | 'event'
   summary: string
   createdAt: number
 }
@@ -290,6 +290,86 @@ export interface BotRoutineCreateInput {
 }
 
 // ============================================================================
+// Event-Driven Triggers (Webhook / File Watch / Git Commit / Session Events)
+// ============================================================================
+
+export type EventTriggerType = 'webhook' | 'file_change' | 'git_commit' | 'session_done'
+
+export interface BotEventTrigger {
+  id: string
+  botId: string
+  /** Optional target chatId ('dm_<botId>' or 'group_<groupId>'); defaults to 'dm_<botId>' */
+  targetChatId?: string
+  name: string
+  type: EventTriggerType
+  enabled: boolean
+  /** Analysis & reporting instruction executed when this event fires */
+  prompt: string
+  /** Webhook path slug under /hooks/<slug> (defaults to id) */
+  webhookSlug?: string
+  /** Optional bearer/header/query secret for webhook authentication */
+  webhookSecret?: string
+  /** File or directory path to watch when type === 'file_change' */
+  watchPath?: string
+  /** Optional comma-separated filename/suffix filters for file_change (e.g. '.md,.ts') */
+  fileFilter?: string
+  /** Repo path (or workspace path) when type === 'git_commit' */
+  repoPath?: string
+  /** Optional workspaceId filter when type === 'session_done' or 'git_commit' */
+  workspaceId?: string
+  /** Which session turn.end statuses fire when type === 'session_done' (default ['done', 'error']) */
+  sessionStatuses?: Array<'done' | 'error'>
+  /** When true, runs Muse value-score gate so low-value events stay silent */
+  useValueGate?: boolean
+  minScore?: number
+  /** Cooldown in seconds between triggers (default 30, min 5) */
+  cooldownSeconds: number
+  /** Optional override model/thinking for this trigger */
+  model?: BotModelRef | null
+  thinkingLevel?: ThinkingLevel
+  forwardToFeishu: boolean
+  /** For subordinate bots: also proactively report findings to Chief Bot */
+  reportToChief?: boolean
+  lastTriggeredAt?: number
+  lastStatus?: 'ok' | 'skipped' | 'error'
+  lastSummary?: string
+  triggerCount?: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface BotEventTriggerCreateInput {
+  botId: string
+  targetChatId?: string
+  name: string
+  type: EventTriggerType
+  enabled?: boolean
+  prompt: string
+  webhookSlug?: string
+  webhookSecret?: string
+  watchPath?: string
+  fileFilter?: string
+  repoPath?: string
+  workspaceId?: string
+  sessionStatuses?: Array<'done' | 'error'>
+  useValueGate?: boolean
+  minScore?: number
+  cooldownSeconds?: number
+  model?: BotModelRef | null
+  thinkingLevel?: ThinkingLevel
+  forwardToFeishu?: boolean
+  reportToChief?: boolean
+}
+
+export interface BotWebhookServerState {
+  running: boolean
+  port: number
+  baseUrl: string
+  activeWebhooks: number
+  error?: string
+}
+
+// ============================================================================
 // Chat Timeline Messages (UI-continuous JSONL, decoupled from Pi SDK sessions)
 // ============================================================================
 
@@ -304,7 +384,7 @@ export interface BotHelperToolCall {
 
 export interface BotHelperThreadData {
   id: string
-  kind: 'subtask' | 'routine' | 'proactive' | 'delegation'
+  kind: 'subtask' | 'routine' | 'proactive' | 'delegation' | 'event'
   title: string
   botId: string
   botName: string
@@ -346,7 +426,7 @@ export type BotTimelineMessage =
       toolCalls?: BotHelperToolCall[]
       helperThreads?: BotHelperThreadData[]
       mentionedBotIds?: string[]
-      badge?: 'proactive' | 'routine' | 'delegation' | 'reply'
+      badge?: 'proactive' | 'routine' | 'delegation' | 'reply' | 'report' | 'event'
       isStreaming?: boolean
       error?: string
       createdAt: number
@@ -399,6 +479,8 @@ export interface PiBotConfig {
   enableDesktopNotifications: boolean
   enableFeishuForwardOnSlacking: boolean
   quietHours: PiBotQuietHours
+  webhookServerEnabled: boolean
+  webhookServerPort: number
 }
 
 export interface BotNotificationPayload {
@@ -408,7 +490,7 @@ export interface BotNotificationPayload {
   chatId: string
   chatType: 'dm' | 'group'
   chatTitle: string
-  kind: 'reply' | 'proactive' | 'routine' | 'delegation' | 'group_update' | 'error'
+  kind: 'reply' | 'proactive' | 'routine' | 'delegation' | 'group_update' | 'error' | 'report' | 'event'
   urgency: 'low' | 'normal' | 'high'
   title: string
   summary: string
@@ -430,6 +512,8 @@ export interface PiBotSnapshot {
   bots: BotProfile[]
   groups: BotGroup[]
   routines: BotRoutine[]
+  triggers: BotEventTrigger[]
+  webhookServer: BotWebhookServerState
   runtimeStates: Record<string, BotRuntimeState>
   chatPreviews: Record<string, BotChatPreview>
   unreadCounts: Record<string, number>
@@ -445,6 +529,7 @@ export interface BotDetailPayload {
   notes: BotNoteSummary[]
   journal: BotJournalEntry[]
   routines: BotRoutine[]
+  triggers: BotEventTrigger[]
   contextUsage?: { contextUsed: number; contextWindow: number }
 }
 

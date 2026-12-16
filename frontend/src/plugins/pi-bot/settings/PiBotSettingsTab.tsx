@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Bell, Bot, Cpu, Moon, Save, ShieldCheck, Sparkles } from 'lucide-react'
+import { Bell, Bot, Cpu, Moon, Save, ShieldCheck, Sparkles, Webhook } from 'lucide-react'
 import type { BotModelRef } from '@shared/pi-bot-types'
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
@@ -331,6 +331,68 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
             )}
           </div>
         </div>
+      </div>
+
+      {/* Local Webhook Server Settings */}
+      <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <Webhook className="h-4 w-4 text-rose-400" />
+            <span>事件驱动 · 本地 Webhook 接收服务</span>
+          </div>
+          <span
+            className={`rounded-full px-2 py-0.5 text-[10.5px] font-medium ${
+              snapshot.webhookServer?.running
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
+            }`}
+          >
+            {snapshot.webhookServer?.running
+              ? `运行中 · ${snapshot.webhookServer.baseUrl}`
+              : snapshot.webhookServer?.error
+                ? '启动异常'
+                : '按需待机'}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <label className="flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={cfg.webhookServerEnabled ?? true}
+              onChange={(e) =>
+                void updateConfig({ webhookServerEnabled: e.target.checked })
+              }
+              className="h-4 w-4 accent-indigo-500"
+            />
+            <span className="text-[var(--text-primary)]">
+              启用本地 Webhook 回调服务（仅监听 127.0.0.1，有启用的 Webhook 触发器时自动拉起）
+            </span>
+          </label>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[11px] text-[var(--text-muted)]">监听端口</span>
+            <input
+              type="number"
+              min={1024}
+              max={65535}
+              value={cfg.webhookServerPort ?? 19820}
+              onChange={(e) =>
+                void updateConfig({
+                  webhookServerPort: Math.min(
+                    65535,
+                    Math.max(1024, Number(e.target.value) || 19820)
+                  )
+                })
+              }
+              className="w-24 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 font-mono text-xs"
+            />
+          </div>
+        </div>
+        {snapshot.webhookServer?.error && (
+          <div className="rounded-lg bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-400">
+            {snapshot.webhookServer.error}
+          </div>
+        )}
       </div>
 
       {/* Pi-Bot Exclusive Shared User Profile */}

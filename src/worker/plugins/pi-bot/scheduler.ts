@@ -314,12 +314,14 @@ export class BotScheduler {
         return { status: 'ok', summary: content.slice(0, 160) }
       }
 
-      // Muse Proactive Discovery: silent Side Session probe + Value Score Gate
+      // Muse Proactive Discovery: silent Side Session probe (full tools incl. bash & web_search) + Value Score Gate
       const minScore = routine.minScore ?? cfg.defaultProactiveMinScore
       const proactivePrompt = [
-        '你正在执行一次后台静默「Muse 主动发现巡检」。请先根据下方巡检目标检查工作区、记忆或相关信息。',
+        '你正在执行一次后台静默「Muse 主动发现巡检」。你可以自由使用联网搜索（`web_search`）、终端命令（`bash`，如 curl / python / git 等）以及你的记忆和笔记工具（`bot_note_read` / `bot_note_write`）来检查目标动态。',
         `巡检规则名称：${routine.name}`,
         `巡检指令：${routine.prompt}`,
+        '',
+        '建议：如果巡检涉及持续跟踪外部更新（如博主帖子、网页、仓库、接口变化），请先用 `bot_note_read` 读取上次记录的最新状态游标；发现新更新时再用 `bot_note_write` 更新游标以避免重复上报。',
         '',
         '完成巡检后，请严格按照以下 JSON 格式输出你的自评结论（不要包裹额外说明）：',
         '{',
@@ -341,7 +343,7 @@ export class BotScheduler {
         attachCardToChat: false, // Only attach to timeline if it passes the value gate!
         model: routine.model ?? bot.defaultModel,
         thinkingLevel: routine.thinkingLevel ?? 'low',
-        readOnly: true,
+        readOnly: false,
         subtaskDepth: 1
       })
 

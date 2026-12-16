@@ -18,7 +18,13 @@ import type { PendingDeltaItem } from '@/stores/app-store'
 import { useAppStore } from '@/stores/app-store'
 import { getDesktopAPI } from '@/services/desktop-client'
 
-export type RightPanelMode = 'files' | 'git' | 'side-chat' | 'browser' | 'terminal'
+export type RightPanelMode =
+  | 'files'
+  | 'git'
+  | 'side-chat'
+  | 'browser'
+  | 'terminal'
+  | (string & {})
 
 export type FileTabViewMode = 'preview' | 'source' | 'diff'
 

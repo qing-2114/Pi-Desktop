@@ -1,4 +1,15 @@
 import type { PiImStatusSnapshot } from '@shared/pi-im-types'
+import type {
+  PiMemoryConfig,
+  PiMemoryQueueStatus,
+  PiMemoryStats
+} from '@shared/pi-memory-types'
+import type {
+  SubagentPluginConfig,
+  SubagentRoleConfig,
+  SubagentRunsRemovedEvent,
+  SubagentRunUpsertEvent
+} from '@shared/pi-subagent-types'
 import type { AppEvent } from '@shared/protocol'
 import type { Attachment } from '@/types/models'
 import * as mockSimulator from '@/mock/simulator'
@@ -6,7 +17,10 @@ import { useAppStore, type PendingDeltaItem } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { useChecklistStore } from '@/plugins/_demo-checklist/checklist-store'
 import { emitPluginEvent } from '@/plugins/event-bus'
+import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
 import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
+import { usePiMemoryStore } from '@/plugins/pi-memory/pi-memory-store'
+import { useSubagentStore } from '@/plugins/pi-subagent/subagent-store'
 import { getDesktopAPI } from './desktop-client'
 
 let deltaQueue: PendingDeltaItem[] = []
@@ -22,12 +36,16 @@ function flushDeltasNow() {
   deltaQueue = []
 
   const rightPanel = useRightPanelStore.getState()
+  const subagentStore = useSubagentStore.getState()
   const mainDeltas: PendingDeltaItem[] = []
   const sideDeltas: PendingDeltaItem[] = []
+  const subagentDeltas: PendingDeltaItem[] = []
 
   for (const item of batch) {
     if (rightPanel.hasSideSessionId(item.sessionId)) {
       sideDeltas.push(item)
+    } else if (subagentStore.hasSubagentSessionId(item.sessionId)) {
+      subagentDeltas.push(item)
     } else {
       mainDeltas.push(item)
     }
@@ -38,6 +56,9 @@ function flushDeltasNow() {
   }
   if (sideDeltas.length > 0) {
     rightPanel.applySideDeltaBatch(sideDeltas)
+  }
+  if (subagentDeltas.length > 0) {
+    subagentStore.applySubagentDeltaBatch(subagentDeltas)
   }
 }
 
@@ -62,14 +83,22 @@ export function bootstrapDesktopRuntime(): () => void {
 
   const unsubscribe = api.subscribe((event: AppEvent) => {
     if (disposed) return
-    if (event.type !== 'worker.lifecycle' && event.seq <= lastSeq) {
-      return
-    }
-    if (event.type !== 'worker.lifecycle') {
+    if (event.type === 'worker.lifecycle') {
+      if (event.state === 'ready') {
+        lastSeq = 0
+        void usePiBotStore.getState().fetchSnapshot()
+      }
+    } else if (event.seq > 0) {
+      if (event.seq <= lastSeq) {
+        return
+      }
       lastSeq = event.seq
     }
 
     if (event.type === 'assistant.delta') {
+      if (event.sessionId.startsWith('pibot-')) {
+        return
+      }
       enqueueDelta({
         sessionId: event.sessionId,
         messageId: event.messageId,
@@ -104,7 +133,44 @@ export function bootstrapDesktopRuntime(): () => void {
         if (snap && snap.config) {
           usePiImStore.getState().syncSnapshot(snap)
         }
+      } else if (event.pluginId === 'pi-memory') {
+        if (event.event === 'memory_updated') {
+          usePiMemoryStore
+            .getState()
+            .syncMemoryUpdated(
+              (event.payload ?? {}) as { projectKey?: string; stats?: PiMemoryStats }
+            )
+        } else if (event.event === 'queue_updated') {
+          usePiMemoryStore
+            .getState()
+            .syncQueueStatus(event.payload as PiMemoryQueueStatus)
+        } else if (event.event === 'config_updated') {
+          usePiMemoryStore
+            .getState()
+            .syncConfigUpdated(event.payload as PiMemoryConfig)
+        }
+      } else if (event.pluginId === 'pi-subagent') {
+        if (event.event === 'run_upsert') {
+          useSubagentStore
+            .getState()
+            .syncRunUpsert(event.payload as SubagentRunUpsertEvent)
+        } else if (event.event === 'runs_removed') {
+          useSubagentStore
+            .getState()
+            .syncRunsRemoved(event.payload as SubagentRunsRemovedEvent)
+        } else if (event.event === 'config_updated') {
+          useSubagentStore.getState().syncConfigUpdated(
+            event.payload as {
+              config: SubagentPluginConfig
+              agents: SubagentRoleConfig[]
+            }
+          )
+        }
       }
+      return
+    }
+
+    if ('sessionId' in event && event.sessionId?.startsWith('pibot-')) {
       return
     }
 
@@ -114,6 +180,15 @@ export function bootstrapDesktopRuntime(): () => void {
       useRightPanelStore.getState().hasSideSessionId(event.sessionId)
     ) {
       useRightPanelStore.getState().applySideBackendEvent(event)
+      return
+    }
+
+    if (
+      'sessionId' in event &&
+      event.sessionId &&
+      useSubagentStore.getState().hasSubagentSessionId(event.sessionId)
+    ) {
+      useSubagentStore.getState().applySubagentBackendEvent(event)
       return
     }
 
@@ -175,7 +250,13 @@ export function bootstrapDesktopRuntime(): () => void {
         sessionSummaries,
         activeSession
       })
+      void usePiBotStore.getState().fetchSnapshot()
       void usePiImStore.getState().fetchStatus()
+      void usePiMemoryStore.getState().fetchSnapshot({
+        workspaceId: activeSession?.workspaceId,
+        cwd: activeSession?.cwd
+      })
+      void useSubagentStore.getState().fetchSnapshot(activeSession?.cwd)
     } catch (err) {
       if (disposed) return
       useAppStore
@@ -195,6 +276,113 @@ export function bootstrapDesktopRuntime(): () => void {
   }
 }
 
+function simulateMockSubagentMessage(
+  sessionId: string,
+  text: string,
+  deliveryMode: 'normal' | 'steer' | 'follow_up'
+): void {
+  const store = useSubagentStore.getState()
+  const run = store.runsById[sessionId]
+  const now = Date.now()
+
+  store.applySubagentBackendEvent({
+    seq: now,
+    timestamp: now,
+    type: 'message.user',
+    sessionId,
+    message: {
+      id: `msg-sub-u-${now}`,
+      role: 'user',
+      content: text,
+      createdAt: now,
+      deliveryMode
+    }
+  })
+
+  if (run) {
+    store.syncRunUpsert({
+      run: {
+        ...run,
+        status: 'running',
+        endedAt: undefined,
+        lastActivity: '正在响应你的输入…'
+      }
+    })
+  }
+
+  const msgId = `msg-sub-a-${now + 1}`
+  const blkId = `blk-sub-tx-${now + 1}`
+  store.applySubagentBackendEvent({
+    seq: now + 1,
+    timestamp: now + 1,
+    type: 'session.status',
+    sessionId,
+    status: 'streaming',
+    statusText: '正在响应…'
+  })
+  store.applySubagentBackendEvent({
+    seq: now + 2,
+    timestamp: now + 2,
+    type: 'turn.start',
+    sessionId,
+    messageId: msgId
+  })
+  store.applySubagentBackendEvent({
+    seq: now + 3,
+    timestamp: now + 3,
+    type: 'assistant.block.start',
+    sessionId,
+    messageId: msgId,
+    blockId: blkId,
+    blockType: 'text'
+  })
+
+  const reply = `收到你的${deliveryMode === 'steer' ? '实时插话' : deliveryMode === 'follow_up' ? '排队追问' : '指令'}：「${text}」。\n\n作为 **${run?.agentName ?? 'subagent'}** 子代理，我已将这条反馈纳入当前隔离上下文并更新执行结果。`
+  window.setTimeout(() => {
+    const s = useSubagentStore.getState()
+    s.applySubagentDeltaBatch([
+      { sessionId, messageId: msgId, blockId: blkId, blockType: 'text', delta: reply }
+    ])
+    const endTs = Date.now()
+    s.applySubagentBackendEvent({
+      seq: endTs,
+      timestamp: endTs,
+      type: 'assistant.block.end',
+      sessionId,
+      messageId: msgId,
+      blockId: blkId
+    })
+    s.applySubagentBackendEvent({
+      seq: endTs + 1,
+      timestamp: endTs + 1,
+      type: 'turn.end',
+      sessionId,
+      messageId: msgId,
+      reason: 'done'
+    })
+    s.applySubagentBackendEvent({
+      seq: endTs + 2,
+      timestamp: endTs + 2,
+      type: 'session.status',
+      sessionId,
+      status: 'idle',
+      statusText: '已完成'
+    })
+    const latestRun = s.runsById[sessionId]
+    if (latestRun) {
+      s.syncRunUpsert({
+        run: {
+          ...latestRun,
+          status: 'completed',
+          endedAt: endTs + 2,
+          turns: latestRun.turns + 1,
+          lastActivity: '已完成'
+        }
+      })
+    }
+  }, 450)
+}
+
 export async function sendPrompt(
   sessionId: string,
   text: string,
@@ -202,6 +390,10 @@ export async function sendPrompt(
 ): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
+    if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
+      simulateMockSubagentMessage(sessionId, text, 'normal')
+      return
+    }
     await mockSimulator.sendPrompt(sessionId, text, attachments)
     return
   }
@@ -217,6 +409,10 @@ export async function sendPrompt(
 export async function steerSession(sessionId: string, text: string): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
+    if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
+      simulateMockSubagentMessage(sessionId, text, 'steer')
+      return
+    }
     mockSimulator.steerSession(sessionId, text)
     return
   }
@@ -235,6 +431,10 @@ export async function steerSession(sessionId: string, text: string): Promise<voi
 export async function followUpSession(sessionId: string, text: string): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
+    if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
+      simulateMockSubagentMessage(sessionId, text, 'follow_up')
+      return
+    }
     mockSimulator.followUpSession(sessionId, text)
     return
   }
@@ -253,6 +453,10 @@ export async function followUpSession(sessionId: string, text: string): Promise<
 export async function abortSession(sessionId: string): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
+    if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
+      await useSubagentStore.getState().abortRun(sessionId)
+      return
+    }
     mockSimulator.abortSession(sessionId)
     return
   }

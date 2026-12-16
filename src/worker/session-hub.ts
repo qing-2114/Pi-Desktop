@@ -35,6 +35,7 @@ import type {
   AppEventPayload,
   ChangelogResult,
   CreateSessionRequest,
+  DesktopNotificationPayload,
   ExportSessionResult,
   ForkCandidateMessage,
   ForkSessionResult,
@@ -54,6 +55,10 @@ import {
   readPiChangelog
 } from './adapters/pi-adapter'
 import type { IsolatedAppPaths } from './paths'
+import type {
+  CreateSubagentSessionRequest,
+  RunSessionPromptResult
+} from '../shared/plugin-types'
 import type { WorkerPluginHost } from './plugin-host'
 import type { ProviderService } from './provider-service'
 import type { PersistedSessionMeta, WorkerStateStore } from './state-store'
@@ -75,8 +80,14 @@ interface PendingUIRecord {
 
 interface EphemeralSessionMeta extends PersistedSessionMeta {
   ephemeral: true
+  ephemeralKind: 'side' | 'subagent' | 'bot'
   parentSessionId?: string
   syncedParentMsgCount: number
+  subagentRole?: string
+  subagentTools?: string[]
+  subagentExcludeTools?: string[]
+  subagentSystemPrompt?: string
+  customSystemPrompt?: string
 }
 
 export class SessionHub {
@@ -84,6 +95,8 @@ export class SessionHub {
   private activeSessions = new Map<string, ActiveSessionRuntime>()
   private ephemeralMetas = new Map<string, EphemeralSessionMeta>()
   private pendingUI = new Map<string, PendingUIRecord>()
+  private customSystemPrompts = new Map<string, string>()
+  private sessionToolFilters = new Map<string, { tools?: string[]; excludeTools?: string[] }>()
 
   constructor(
     private readonly paths: IsolatedAppPaths,
@@ -147,6 +160,11 @@ export class SessionHub {
         // ignore directory cleanup errors
       }
     }
+
+    this.emit({
+      type: 'workspace.removed',
+      workspaceId
+    })
   }
 
   reorderWorkspaces(workspaceIds: string[]): Workspace[] {
@@ -155,6 +173,22 @@ export class SessionHub {
 
   getSessionCwd(sessionId: string): string | undefined {
     return this.getSessionMetaAny(sessionId)?.cwd
+  }
+
+  getAgentDir(): string {
+    return this.paths.agentDir
+  }
+
+  async disposeIdleSessions(): Promise<void> {
+    const idleIds: string[] = []
+    for (const [sid, runtime] of this.activeSessions.entries()) {
+      if (runtime.status === 'idle' && !this.ephemeralMetas.has(sid)) {
+        idleIds.push(sid)
+      }
+    }
+    for (const sid of idleIds) {
+      await this.disposeSessionRuntime(sid)
+    }
   }
 
   // ============================================================================
@@ -214,7 +248,9 @@ export class SessionHub {
   // ============================================================================
 
   listSessions(workspaceId?: string): SessionSummary[] {
-    const metas = this.stateStore.listSessionMetas(workspaceId)
+    const metas = this.stateStore
+      .listSessionMetas(workspaceId)
+      .filter((m) => m.source !== 'pi-bot')
     if (workspaceId === undefined) {
       const emptyMetas = metas
         .filter((m) => (m.source ?? 'desktop') === 'desktop' && this.isUntouchedEmptyMeta(m))
@@ -244,16 +280,18 @@ export class SessionHub {
       return this.createEphemeralSession(req)
     }
 
-    // Only keep the latest untouched empty session per source (desktop vs feishu)
+    // Only keep the latest untouched empty session per source (desktop vs feishu); skip cleanup for pi-bot
     const targetSource = req.source ?? 'desktop'
-    const staleEmptyMetas = this.stateStore
-      .listSessionMetas()
-      .filter(
-        (m) =>
-          (m.source ?? 'desktop') === targetSource && this.isUntouchedEmptyMeta(m)
-      )
-    for (const stale of staleEmptyMetas) {
-      await this.deleteSession(stale.id)
+    if (targetSource !== 'pi-bot') {
+      const staleEmptyMetas = this.stateStore
+        .listSessionMetas()
+        .filter(
+          (m) =>
+            (m.source ?? 'desktop') === targetSource && this.isUntouchedEmptyMeta(m)
+        )
+      for (const stale of staleEmptyMetas) {
+        await this.deleteSession(stale.id)
+      }
     }
 
     const ws = req.workspaceId
@@ -299,23 +337,33 @@ export class SessionHub {
     }
 
     const now = Date.now()
-    let id = randomUUID()
+    const idPrefix = req.source === 'pi-bot' ? 'pibot-' : ''
+    let id = `${idPrefix}${randomUUID()}`
     while (this.stateStore.getSessionMeta(id)) {
-      id = randomUUID()
+      id = `${idPrefix}${randomUUID()}`
     }
     const thinkingLevel =
       req.thinkingLevel ?? this.stateStore.getSettings().defaultThinkingLevel
 
     const meta: PersistedSessionMeta = {
       id,
-      workspaceId: resolvedWsId,
+      workspaceId: req.source === 'pi-bot' ? '_pi-bot' : resolvedWsId,
       cwd: resolvedCwd,
-      title: '新会话',
+      title: req.title?.trim() || (req.source === 'pi-bot' ? 'Bot 会话' : '新会话'),
       source: req.source,
       model: selectedModel,
       thinkingLevel,
       createdAt: now,
       updatedAt: now
+    }
+    if (req.customSystemPrompt?.trim()) {
+      this.customSystemPrompts.set(id, req.customSystemPrompt.trim())
+    }
+    if (req.tools || req.excludeTools) {
+      this.sessionToolFilters.set(id, {
+        tools: req.tools,
+        excludeTools: req.excludeTools
+      })
     }
     this.stateStore.upsertSessionMeta(meta)
 
@@ -337,11 +385,287 @@ export class SessionHub {
     return this.buildSessionDetail(meta)
   }
 
+  async createSubagentSession(req: CreateSubagentSessionRequest): Promise<SessionDetail> {
+    const parentMeta = this.getSessionMetaAny(req.parentSessionId)
+    const resolvedCwd = this.resolveCwd(req.cwd ?? parentMeta?.cwd)
+
+    const availableModels = this.providerService.listModels()
+    let selectedModel: PersistedSessionMeta['model'] | undefined
+
+    if (req.model) {
+      const providerId = this.providerService.resolveProviderId(req.model.provider)
+      const display = this.providerService.resolveModelDisplay(providerId, req.model.id)
+      selectedModel = {
+        provider: display.provider,
+        providerId,
+        id: display.id,
+        name: display.name
+      }
+    } else if (parentMeta?.model) {
+      selectedModel = { ...parentMeta.model }
+    } else {
+      const configuredDefault = this.stateStore.getSettings().defaultModel
+      const matchedDefault = configuredDefault
+        ? availableModels.find(
+            (m) =>
+              m.id === configuredDefault.id &&
+              (m.providerId === configuredDefault.provider ||
+                m.provider === configuredDefault.provider)
+          )
+        : undefined
+      const defaultModel =
+        matchedDefault ??
+        availableModels.find((m) => m.isDefault) ??
+        availableModels[0]
+      if (defaultModel) {
+        selectedModel = {
+          provider: defaultModel.provider,
+          providerId: defaultModel.providerId,
+          id: defaultModel.id,
+          name: defaultModel.name
+        }
+      }
+    }
+
+    const now = Date.now()
+    const id = req.id?.trim() || `subagent-${randomUUID()}`
+    const thinkingLevel =
+      req.thinkingLevel ??
+      parentMeta?.thinkingLevel ??
+      this.stateStore.getSettings().defaultThinkingLevel
+
+    const meta: EphemeralSessionMeta = {
+      id,
+      workspaceId: parentMeta?.workspaceId ?? '',
+      cwd: resolvedCwd,
+      title: req.title.trim() || `[${req.roleName}] Subagent`,
+      model: selectedModel,
+      thinkingLevel,
+      createdAt: now,
+      updatedAt: now,
+      ephemeral: true,
+      ephemeralKind: 'subagent',
+      parentSessionId: req.parentSessionId,
+      syncedParentMsgCount: 0,
+      subagentRole: req.roleName,
+      subagentTools: req.tools,
+      subagentExcludeTools: req.excludeTools,
+      subagentSystemPrompt: req.systemPrompt
+    }
+    this.ephemeralMetas.set(id, meta)
+    return this.buildSessionDetail(meta)
+  }
+
+  async runSessionPromptAndWait(
+    sessionId: string,
+    text: string,
+    signal?: AbortSignal
+  ): Promise<RunSessionPromptResult> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta) {
+      return {
+        status: 'failed',
+        finalText: '',
+        errorMessage: `未找到子代理会话：${sessionId}`,
+        turns: 0,
+        toolCallCount: 0
+      }
+    }
+
+    if (signal?.aborted) {
+      return {
+        status: 'aborted',
+        finalText: '',
+        errorMessage: 'Subagent was aborted before starting',
+        turns: 0,
+        toolCallCount: 0
+      }
+    }
+
+    const ephemeral = this.ephemeralMetas.get(sessionId)
+    const resolvedModel = this.resolveTargetModel(meta, Boolean(ephemeral))
+    if (!resolvedModel) {
+      const errMsg = '尚未配置可用模型，请先在「设置 → 模型供应商」中添加供应商和模型。'
+      this.emit({
+        type: 'session.error',
+        sessionId,
+        message: errMsg,
+        code: 'NO_MODEL'
+      })
+      return {
+        status: 'failed',
+        finalText: '',
+        errorMessage: errMsg,
+        turns: 0,
+        toolCallCount: 0
+      }
+    }
+
+    const runtime = await this.ensureSessionRuntime(sessionId)
+
+    const current = runtime.handle.currentModel
+    if (
+      !current ||
+      current.id !== resolvedModel.modelId ||
+      this.providerService.resolveProviderId(current.provider) !== resolvedModel.providerId
+    ) {
+      await runtime.handle.setModel(
+        this.modelRuntime,
+        resolvedModel.providerId,
+        resolvedModel.modelId
+      )
+    }
+
+    const userMsg: UserMessage = {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: text,
+      createdAt: Date.now(),
+      deliveryMode: 'normal'
+    }
+    this.emit({
+      type: 'message.user',
+      sessionId,
+      message: userMsg
+    })
+
+    let abortedBySignal = false
+    const onAbort = () => {
+      abortedBySignal = true
+      void this.abort(sessionId).catch(() => {})
+    }
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+      } else {
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+    }
+
+    let caughtError: string | undefined
+    try {
+      await runtime.handle.prompt(text)
+    } catch (err) {
+      caughtError = err instanceof Error ? err.message : String(err)
+      this.emit({
+        type: 'session.error',
+        sessionId,
+        message: caughtError
+      })
+      runtime.status = 'idle'
+      runtime.statusText = 'Ready'
+      this.emit({
+        type: 'session.status',
+        sessionId,
+        status: 'idle',
+        statusText: 'Ready',
+        error: caughtError
+      })
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      if (!runtime.handle.isStreaming && runtime.status === 'streaming') {
+        runtime.status = 'idle'
+        runtime.statusText = 'Ready'
+        this.emit({
+          type: 'session.status',
+          sessionId,
+          status: 'idle',
+          statusText: 'Ready'
+        })
+      }
+    }
+
+    const messages = runtime.handle.getHistoryMessages()
+    const stats = runtime.handle.getStats(meta.cwd)
+    const usage = runtime.handle.getUsage()
+    let finalText = ''
+    let blockError: string | undefined
+    const toolCalls: NonNullable<RunSessionPromptResult['toolCalls']> = []
+    for (const m of messages) {
+      if (m.role !== 'assistant') continue
+      for (const blk of m.blocks) {
+        if (blk.type === 'tool_call') {
+          toolCalls.push({
+            toolName: blk.toolName,
+            args: blk.args,
+            status: blk.status,
+            resultText: blk.resultText ?? blk.partialOutput,
+            startedAt: blk.startedAt,
+            endedAt: blk.endedAt
+          })
+        }
+      }
+    }
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]
+      if (m.role !== 'assistant') continue
+      const texts: string[] = []
+      for (const blk of m.blocks) {
+        if (blk.type === 'text' && blk.content.trim()) {
+          texts.push(blk.content.trim())
+        } else if (blk.type === 'error' && !blockError) {
+          blockError = blk.message
+        }
+      }
+      if (texts.length > 0) {
+        finalText = texts.join('\n\n')
+        break
+      }
+    }
+
+    const lastRun = runtime.handle.lastRunStatus
+    const isAborted = abortedBySignal || lastRun.wasAborted
+    const errorMessage = caughtError ?? (lastRun.hadError ? blockError : undefined)
+    const status: RunSessionPromptResult['status'] = isAborted
+      ? 'aborted'
+      : errorMessage
+        ? 'failed'
+        : 'completed'
+
+    return {
+      status,
+      finalText,
+      errorMessage:
+        status === 'aborted' ? (errorMessage ?? 'Subagent was aborted') : errorMessage,
+      turns: stats.assistantMessages,
+      toolCallCount: stats.toolCalls,
+      model: runtime.handle.currentModel,
+      usage,
+      toolCalls
+    }
+  }
+
+  async disposeSession(sessionId: string): Promise<void> {
+    await this.disposeSessionRuntime(sessionId)
+  }
+
+  async getSessionUsage(sessionId: string): Promise<SessionUsage | null> {
+    const active = this.activeSessions.get(sessionId)
+    if (!active) return null
+    return active.handle.getUsage()
+  }
+
+  notifyDesktop(payload: DesktopNotificationPayload): void {
+    this.emit({
+      type: 'desktop.notify',
+      payload
+    })
+  }
+
   async deleteSession(sessionId: string): Promise<void> {
+    this.customSystemPrompts.delete(sessionId)
+    this.sessionToolFilters.delete(sessionId)
     if (this.ephemeralMetas.has(sessionId)) {
       await this.disposeSessionRuntime(sessionId)
       this.ephemeralMetas.delete(sessionId)
       return
+    }
+    // Also dispose any ephemeral child sessions (side / subagent) belonging to this parent
+    for (const [childId, childMeta] of Array.from(this.ephemeralMetas.entries())) {
+      if (childMeta.parentSessionId === sessionId) {
+        await this.disposeSessionRuntime(childId)
+        this.ephemeralMetas.delete(childId)
+      }
     }
     const activeFile = this.activeSessions.get(sessionId)?.handle.sessionFile
     await this.disposeSessionRuntime(sessionId)
@@ -564,7 +888,7 @@ export class SessionHub {
     let promptPayload = req.contextPreamble?.trim()
       ? `<feishu_context_preamble>\n${req.contextPreamble.trim()}\n</feishu_context_preamble>\n\n${req.text}`
       : req.text
-    if (ephemeral?.parentSessionId) {
+    if (ephemeral?.ephemeralKind === 'side' && ephemeral.parentSessionId) {
       const parentSnap = this.getParentSessionSnapshot(ephemeral.parentSessionId)
       if (parentSnap && parentSnap.messages.length > ephemeral.syncedParentMsgCount) {
         const deltaTranscript = this.formatMessagesForSideContext(
@@ -1261,7 +1585,8 @@ export class SessionHub {
     }
 
     const now = Date.now()
-    const id = `side-${randomUUID()}`
+    const isBotEphemeral = req.source === 'pi-bot'
+    const id = isBotEphemeral ? `pibot-side-${randomUUID()}` : `side-${randomUUID()}`
     const thinkingLevel =
       req.thinkingLevel ??
       parentMeta?.thinkingLevel ??
@@ -1269,16 +1594,21 @@ export class SessionHub {
 
     const meta: EphemeralSessionMeta = {
       id,
-      workspaceId: '',
+      workspaceId: isBotEphemeral ? '_pi-bot' : '',
       cwd: resolvedCwd,
-      title: '侧边询问',
+      title: req.title?.trim() || (isBotEphemeral ? 'Bot 子任务' : '侧边询问'),
+      source: req.source,
       model: selectedModel,
       thinkingLevel,
       createdAt: now,
       updatedAt: now,
       ephemeral: true,
+      ephemeralKind: isBotEphemeral ? 'bot' : 'side',
       parentSessionId: req.parentSessionId,
-      syncedParentMsgCount: 0
+      syncedParentMsgCount: 0,
+      subagentTools: req.tools,
+      subagentExcludeTools: req.excludeTools,
+      customSystemPrompt: req.customSystemPrompt
     }
     this.ephemeralMetas.set(id, meta)
     return this.buildSessionDetail(meta)
@@ -1382,12 +1712,20 @@ export class SessionHub {
       }
     }
 
-    const sessionMetaForPlugin = { sessionId, source: meta.source }
+    const isSubagent = ephemeral?.ephemeralKind === 'subagent'
+    const isEphemeral = Boolean(ephemeral)
+    const sessionMetaForPlugin = {
+      sessionId,
+      workspaceId: meta.workspaceId,
+      source: meta.source,
+      isSubagent,
+      isEphemeral
+    }
     const systemPromptAdditions = [
       ...this.pluginHost.getSystemPromptSections(cwd, sessionMetaForPlugin)
     ]
 
-    if (ephemeral) {
+    if (ephemeral?.ephemeralKind === 'side') {
       const parentSnap = ephemeral.parentSessionId
         ? this.getParentSessionSnapshot(ephemeral.parentSessionId)
         : null
@@ -1410,7 +1748,41 @@ export class SessionHub {
           .filter(Boolean)
           .join('\n')
       )
+    } else if (ephemeral?.ephemeralKind === 'subagent') {
+      const rolePrompt = ephemeral.subagentSystemPrompt?.trim()
+      systemPromptAdditions.push(
+        [
+          `## Subagent Role: ${ephemeral.subagentRole || 'worker'}`,
+          'You are running as a dedicated subagent spawned by the main orchestrator session with an isolated context window.',
+          'Focus strictly on the assigned task, verify your findings/changes thoroughly, and return a clear, well-structured summary to the parent agent.',
+          'The user may also inspect your session live and send you steering or follow-up instructions directly—honor their input immediately.',
+          rolePrompt ? `\n${rolePrompt}` : ''
+        ]
+          .filter(Boolean)
+          .join('\n')
+      )
+    } else if (ephemeral?.ephemeralKind === 'bot') {
+      if (ephemeral.customSystemPrompt?.trim()) {
+        systemPromptAdditions.push(ephemeral.customSystemPrompt.trim())
+      }
+    } else {
+      const customPrompt = this.customSystemPrompts.get(sessionId)
+      if (customPrompt) {
+        systemPromptAdditions.push(customPrompt)
+      }
     }
+
+    const persistentToolFilter = this.sessionToolFilters.get(sessionId)
+    const resolvedTools = isSubagent
+      ? ephemeral.subagentTools
+      : ephemeral?.ephemeralKind === 'bot'
+        ? ephemeral.subagentTools
+        : persistentToolFilter?.tools
+    const resolvedExcludeTools = isSubagent
+      ? ephemeral.subagentExcludeTools
+      : ephemeral?.ephemeralKind === 'bot'
+        ? ephemeral.subagentExcludeTools
+        : persistentToolFilter?.excludeTools
 
     const handle = await PiSessionHandle.create({
       sessionId,
@@ -1422,15 +1794,20 @@ export class SessionHub {
       modelRuntime: this.modelRuntime,
       model: targetModel,
       thinkingLevel: meta.thinkingLevel,
+      tools: resolvedTools,
+      excludeTools: resolvedExcludeTools,
       customTools: this.pluginHost.getActiveTools(sessionMetaForPlugin),
       systemPromptAdditions,
-      getGlobalAgentsFile: () => {
-        const latest = this.getGlobalInstructions()
-        return {
-          path: latest.path,
-          content: latest.content
-        }
-      },
+      getGlobalAgentsFile:
+        meta.source === 'pi-bot'
+          ? undefined
+          : () => {
+              const latest = this.getGlobalInstructions()
+              return {
+                path: latest.path,
+                content: latest.content
+              }
+            },
       callbacks: {
         onEvent: (ev) => {
           if (ev.type === 'session.status') {

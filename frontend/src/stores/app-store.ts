@@ -41,6 +41,23 @@ import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
 
 const SETTINGS_STORAGE_KEY = 'pi-desktop-mvp-settings-v1'
 const PROVIDERS_STORAGE_KEY = 'pi-desktop-mvp-providers-v1'
+export const SIDEBAR_WIDTH_STORAGE_KEY = 'pi-desktop-sidebar-width-v1'
+export const SIDEBAR_DEFAULT_WIDTH = 268
+export const SIDEBAR_MIN_WIDTH = 210
+export const SIDEBAR_MAX_WIDTH = 440
+
+function loadSharedSidebarWidth(): number {
+  try {
+    const raw = localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY)
+    const parsed = raw ? Number(raw) : NaN
+    if (!Number.isNaN(parsed)) {
+      return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, parsed))
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return SIDEBAR_DEFAULT_WIDTH
+}
 
 export interface ModelProviderInput {
   name: string
@@ -188,7 +205,9 @@ interface AppState {
   activeSessionId: string
 
   // Layout & UI State
+  activeMainViewId: string | null
   sidebarOpen: boolean
+  sidebarWidth: number
   rightDrawerOpen: boolean
   rightDrawerTab: string
   settingsOpen: boolean
@@ -229,7 +248,9 @@ interface AppState {
   deleteProvider: (providerId: string) => Promise<void>
 
   // Layout actions
+  setActiveMainViewId: (viewId: string | null) => void
   setSidebarOpen: (open: boolean) => void
+  setSidebarWidth: (width: number) => void
   toggleSidebar: () => void
   setRightDrawerOpen: (open: boolean) => void
   toggleRightDrawer: () => void
@@ -344,7 +365,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeWorkspaceId: isLive ? '' : MOCK_WORKSPACES[0].id,
   activeSessionId: isLive ? '' : MOCK_SESSIONS[0].id,
 
+  activeMainViewId: null,
   sidebarOpen: true,
+  sidebarWidth: loadSharedSidebarWidth(),
   rightDrawerOpen: true,
   rightDrawerTab: 'context',
   settingsOpen: false,
@@ -640,6 +663,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         set((s) => {
           const sess = s.sessions[event.sessionId]
           if (!sess) return s
+          const markUnread =
+            s.activeMainViewId !== null || s.activeSessionId !== event.sessionId
           return {
             sessions: {
               ...s.sessions,
@@ -649,7 +674,15 @@ export const useAppStore = create<AppState>((set, get) => ({
                 statusText: `等待确认 · ${event.request.payload.title}`,
                 pendingUIRequest: event.request
               }
-            }
+            },
+            ...(markUnread
+              ? {
+                  unreadSessions: {
+                    ...s.unreadSessions,
+                    [event.sessionId]: true
+                  }
+                }
+              : {})
           }
         })
         break
@@ -765,6 +798,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!enabled && state.settingsTab === `plugin:${pluginId}`) {
       set({ settingsTab: 'plugins' })
     }
+    if (!enabled && state.activeMainViewId?.startsWith(`${pluginId}:`)) {
+      set({ activeMainViewId: null })
+    }
     const api = getDesktopAPI()
     if (api) {
       void api.plugin.setEnabled(pluginId, enabled).catch(() => {})
@@ -791,6 +827,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (state.settingsTab === `plugin:${pluginId}`) {
       set({ settingsTab: 'plugins' })
+    }
+    if (state.activeMainViewId?.startsWith(`${pluginId}:`)) {
+      set({ activeMainViewId: null })
     }
     const api = getDesktopAPI()
     if (api) {
@@ -1048,7 +1087,28 @@ export const useAppStore = create<AppState>((set, get) => ({
     get().pushToast(`已删除模型供应商「${target.name}」`, 'info')
   },
 
+  setActiveMainViewId: (activeMainViewId) =>
+    set((s) => {
+      if (activeMainViewId === null && s.activeSessionId && s.unreadSessions[s.activeSessionId]) {
+        const nextUnread = { ...s.unreadSessions }
+        delete nextUnread[s.activeSessionId]
+        return { activeMainViewId, unreadSessions: nextUnread }
+      }
+      return { activeMainViewId }
+    }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
+  setSidebarWidth: (rawWidth) => {
+    const clamped = Math.min(
+      SIDEBAR_MAX_WIDTH,
+      Math.max(SIDEBAR_MIN_WIDTH, Math.round(rawWidth))
+    )
+    set({ sidebarWidth: clamped })
+    try {
+      localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(clamped))
+    } catch {
+      // ignore storage errors
+    }
+  },
   toggleSidebar: () => set((s) => ({ sidebarOpen: !s.sidebarOpen })),
   setRightDrawerOpen: (rightDrawerOpen) => set({ rightDrawerOpen }),
   toggleRightDrawer: () => set((s) => ({ rightDrawerOpen: !s.rightDrawerOpen })),
@@ -1777,7 +1837,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       })
       const shouldMarkUnread =
-        reason !== 'aborted' && s.activeSessionId !== sessionId
+        reason !== 'aborted' &&
+        (s.activeSessionId !== sessionId || s.activeMainViewId !== null)
       return {
         sessions: {
           ...s.sessions,

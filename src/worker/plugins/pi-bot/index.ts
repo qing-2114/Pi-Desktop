@@ -1,0 +1,898 @@
+import { randomUUID } from 'node:crypto'
+import type { Attachment } from '../../../shared/models'
+import type { WorkerPlugin, WorkerPluginContext } from '../../../shared/plugin-types'
+import type { AppEvent } from '../../../shared/protocol'
+import {
+  CHIEF_BOT_ID,
+  dmChatId,
+  groupChatId,
+  type BotCreateInput,
+  type BotDetailPayload,
+  type BotGroup,
+  type BotGroupCreateInput,
+  type BotGroupUpdateInput,
+  type BotNotificationPayload,
+  type BotProfile,
+  type BotRoutine,
+  type BotRoutineCreateInput,
+  type BotUpdateInput,
+  type PiBotConfig,
+  type PiBotQuietHours,
+  type PiBotSnapshot
+} from '../../../shared/pi-bot-types'
+import { createPiBotTools } from './bot-tools'
+import { GroupOrchestrator } from './group-orchestrator'
+import { BotMemoryManager } from './memory-manager'
+import { BotScheduler } from './scheduler'
+import { DEFAULT_PI_BOT_CONFIG, generateRandomAvatar, PiBotStorage } from './storage'
+import { BotThreadRuntime } from './thread-runtime'
+
+function parseHHMM(raw: string): number {
+  const [hStr, mStr] = raw.trim().split(':')
+  const h = Math.min(23, Math.max(0, Number.parseInt(hStr ?? '0', 10) || 0))
+  const m = Math.min(59, Math.max(0, Number.parseInt(mStr ?? '0', 10) || 0))
+  return h * 60 + m
+}
+
+function isInQuietHours(qh: PiBotQuietHours, now = new Date()): boolean {
+  if (!qh.enabled) return false
+  const cur = now.getHours() * 60 + now.getMinutes()
+  const start = parseHHMM(qh.start)
+  const end = parseHHMM(qh.end)
+  if (start === end) return false
+  if (start < end) {
+    return cur >= start && cur < end
+  }
+  // Crosses midnight, e.g. 23:00 - 08:30
+  return cur >= start || cur < end
+}
+
+export function createPiBotWorkerPlugin(): WorkerPlugin {
+  let pluginCtx: WorkerPluginContext | null = null
+  let isActive = false
+  let storage: PiBotStorage | null = null
+  let memory: BotMemoryManager | null = null
+  let runtime: BotThreadRuntime | null = null
+  let groupOrchestrator: GroupOrchestrator | null = null
+  let scheduler: BotScheduler | null = null
+
+  let config: PiBotConfig = { ...DEFAULT_PI_BOT_CONFIG }
+  let bots: BotProfile[] = []
+  let groups: BotGroup[] = []
+  let routines: BotRoutine[] = []
+  let unreadCounts: Record<string, number> = {}
+
+  const ensureInitialized = (ctx: WorkerPluginContext): void => {
+    pluginCtx = ctx
+    if (storage && memory && runtime && groupOrchestrator && scheduler) return
+
+    storage = new PiBotStorage(ctx.pluginDataDir)
+    memory = new BotMemoryManager(storage)
+    config = storage.loadConfig()
+    storage.ensureChiefBot()
+    bots = storage.loadBots()
+    groups = storage.loadGroups()
+    routines = storage.loadRoutines()
+    unreadCounts = storage.loadUnreadCounts()
+
+    runtime = new BotThreadRuntime(storage, memory, {
+      getConfig: () => config,
+      getBot: (id) => bots.find((b) => b.id === id),
+      updateBotInternal: (botId, updater) => {
+        const idx = bots.findIndex((b) => b.id === botId)
+        if (idx >= 0) {
+          bots[idx] = updater(bots[idx])
+          storage?.saveBots(bots)
+        }
+      },
+      onNotification: (payload) => dispatchNotification(payload),
+      onStateChanged: () => emitSnapshot()
+    })
+
+    groupOrchestrator = new GroupOrchestrator(storage, runtime, {
+      getConfig: () => config,
+      getGroup: (id) => groups.find((g) => g.id === id),
+      getBot: (id) => bots.find((b) => b.id === id),
+      onNotification: (payload) => dispatchNotification(payload),
+      onStateChanged: () => emitSnapshot()
+    })
+
+    scheduler = new BotScheduler(storage, memory, runtime, {
+      getConfig: () => config,
+      getRoutines: () => routines,
+      updateRoutineInternal: (routineId, updater) => {
+        const idx = routines.findIndex((r) => r.id === routineId)
+        if (idx >= 0) {
+          routines[idx] = updater(routines[idx])
+          storage?.saveRoutines(routines)
+        }
+      },
+      getBot: (id) => bots.find((b) => b.id === id),
+      getGroup: (id) => groups.find((g) => g.id === id),
+      onNotification: (payload) => dispatchNotification(payload),
+      onStateChanged: () => emitSnapshot()
+    })
+  }
+
+  const buildSnapshot = (): PiBotSnapshot => {
+    const chatIds = [
+      ...bots.map((b) => dmChatId(b.id)),
+      ...groups.map((g) => groupChatId(g.id))
+    ]
+    return {
+      config: structuredClone(config),
+      bots: [...bots].sort((a, b) => {
+        if (Boolean(a.isChief) !== Boolean(b.isChief)) return a.isChief ? -1 : 1
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1
+        return a.createdAt - b.createdAt
+      }),
+      groups: [...groups].sort((a, b) => b.updatedAt - a.updatedAt),
+      routines: [...routines].sort((a, b) => b.createdAt - a.createdAt),
+      runtimeStates: runtime?.getRuntimeStates() ?? {},
+      chatPreviews: storage?.buildChatPreviews(chatIds, unreadCounts) ?? {},
+      unreadCounts: { ...unreadCounts },
+      contextUsageByBot: runtime?.getContextUsages() ?? {},
+      sharedUserProfile: storage?.readUserProfile() ?? ''
+    }
+  }
+
+  const emitSnapshot = (): void => {
+    pluginCtx?.emit('snapshot_updated', buildSnapshot())
+  }
+
+  const incrementUnread = (chatId: string): void => {
+    unreadCounts[chatId] = (unreadCounts[chatId] ?? 0) + 1
+    storage?.saveUnreadCounts(unreadCounts)
+  }
+
+  const dispatchNotification = (payload: BotNotificationPayload): void => {
+    incrementUnread(payload.chatId)
+    emitSnapshot()
+
+    const isDirectReply =
+      payload.kind === 'reply' || payload.kind === 'group_update'
+    const quiet = !isDirectReply && isInQuietHours(config.quietHours)
+    const canAlert =
+      !quiet || (payload.urgency === 'high' && config.quietHours.allowHighUrgencyBypass)
+
+    if (!canAlert) return
+
+    // 1. Emit standard plugin.event `bot.notification` (consumed by pi-im for Feishu slacking card + frontend toast)
+    const effectivePayload: BotNotificationPayload = {
+      ...payload,
+      forwardToFeishu:
+        payload.forwardToFeishu && config.enableFeishuForwardOnSlacking,
+      forceForward:
+        !isDirectReply &&
+        payload.urgency === 'high' &&
+        config.quietHours.allowHighUrgencyBypass
+    }
+    pluginCtx?.emit('bot.notification', effectivePayload)
+
+    // 2. Native Electron desktop notification (click jumps directly to this Bot/Group chat)
+    if (config.enableDesktopNotifications && pluginCtx && !isDirectReply) {
+      pluginCtx.host.notifyDesktop({
+        title: effectivePayload.title || `${effectivePayload.botName} 发来提醒`,
+        body: effectivePayload.summary.slice(0, 180),
+        pluginId: 'pi-bot',
+        navigateTo: {
+          mainViewId: 'pi-bot:bots',
+          chatId: effectivePayload.chatId,
+          botId: effectivePayload.botId
+        }
+      })
+    }
+  }
+
+  const createBotInternal = (input: BotCreateInput): BotProfile => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const now = Date.now()
+    const id = `bot-${randomUUID().slice(0, 8)}`
+    const name = input.name.trim()
+    if (!name) throw new Error('Bot 名称不能为空')
+
+    const bot: BotProfile = {
+      id,
+      name,
+      roleSummary: input.roleSummary?.trim() || `${name} 专属助手`,
+      isChief: false,
+      pinned: false,
+      avatar: input.avatar ?? generateRandomAvatar(`${name}-${now}`),
+      defaultModel: input.defaultModel ?? null,
+      defaultThinkingLevel: input.defaultThinkingLevel ?? 'medium',
+      allowCrossModelSubtask: input.allowCrossModelSubtask ?? true,
+      allowedSubtaskModels: input.allowedSubtaskModels ?? [],
+      maxSubtasksPerTurn: Math.min(8, Math.max(1, input.maxSubtasksPerTurn ?? 3)),
+      defaultWorkspaceId: input.defaultWorkspaceId || undefined,
+      forwardToFeishu: input.forwardToFeishu ?? true,
+      createdAt: now,
+      updatedAt: now
+    }
+
+    storage.getBotDir(bot.id)
+    storage.writePersona(bot.id, input.persona?.trim() || `你是「${bot.name}」，${bot.roleSummary}。`)
+    storage.saveMemories(bot.id, [])
+    bots = [...bots, bot]
+    storage.saveBots(bots)
+    emitSnapshot()
+    return bot
+  }
+
+  const updateBotInternal = async (
+    botId: string,
+    patch: BotUpdateInput
+  ): Promise<BotProfile> => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const idx = bots.findIndex((b) => b.id === botId)
+    if (idx === -1) throw new Error(`未找到 Bot：${botId}`)
+
+    const cur = bots[idx]
+    let needInvalidate = false
+    if (patch.persona !== undefined) {
+      storage.writePersona(botId, patch.persona)
+      needInvalidate = true
+    }
+
+    const updated: BotProfile = {
+      ...cur,
+      name: patch.name !== undefined ? patch.name.trim() || cur.name : cur.name,
+      roleSummary:
+        patch.roleSummary !== undefined ? patch.roleSummary.trim() : cur.roleSummary,
+      avatar: patch.avatar !== undefined ? patch.avatar : cur.avatar,
+      defaultModel:
+        patch.defaultModel !== undefined ? patch.defaultModel : cur.defaultModel,
+      defaultThinkingLevel:
+        patch.defaultThinkingLevel !== undefined
+          ? patch.defaultThinkingLevel
+          : cur.defaultThinkingLevel,
+      allowCrossModelSubtask:
+        patch.allowCrossModelSubtask !== undefined
+          ? patch.allowCrossModelSubtask
+          : cur.allowCrossModelSubtask,
+      allowedSubtaskModels:
+        patch.allowedSubtaskModels !== undefined
+          ? patch.allowedSubtaskModels
+          : cur.allowedSubtaskModels,
+      maxSubtasksPerTurn:
+        patch.maxSubtasksPerTurn !== undefined
+          ? Math.min(8, Math.max(1, patch.maxSubtasksPerTurn))
+          : cur.maxSubtasksPerTurn,
+      defaultWorkspaceId:
+        patch.defaultWorkspaceId !== undefined
+          ? patch.defaultWorkspaceId || undefined
+          : cur.defaultWorkspaceId,
+      forwardToFeishu:
+        patch.forwardToFeishu !== undefined
+          ? patch.forwardToFeishu
+          : cur.forwardToFeishu,
+      pinned:
+        cur.isChief ? true : patch.pinned !== undefined ? patch.pinned : cur.pinned,
+      updatedAt: Date.now()
+    }
+
+    if (
+      patch.allowCrossModelSubtask !== undefined ||
+      patch.defaultWorkspaceId !== undefined
+    ) {
+      needInvalidate = true
+    }
+
+    bots[idx] = updated
+    storage.saveBots(bots)
+
+    if (needInvalidate && pluginCtx && runtime) {
+      await runtime.invalidateBotSessionHandle(pluginCtx, botId, false)
+    }
+
+    emitSnapshot()
+    return updated
+  }
+
+  const createGroupInternal = (input: BotGroupCreateInput): BotGroup => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const name = input.name.trim()
+    if (!name) throw new Error('群聊名称不能为空')
+    const validMembers = Array.from(
+      new Set(
+        (input.memberBotIds ?? []).filter((id) => bots.some((b) => b.id === id))
+      )
+    )
+    if (validMembers.length === 0) {
+      throw new Error('请至少选择一位 Bot 加入群聊')
+    }
+    const now = Date.now()
+    const group: BotGroup = {
+      id: `grp-${randomUUID().slice(0, 8)}`,
+      name,
+      description: input.description?.trim() || undefined,
+      memberBotIds: validMembers,
+      maxHops: Math.min(5, Math.max(1, input.maxHops ?? 2)),
+      autoRoute: input.autoRoute ?? true,
+      forwardToFeishu: input.forwardToFeishu ?? true,
+      defaultWorkspaceId: input.defaultWorkspaceId || undefined,
+      createdAt: now,
+      updatedAt: now
+    }
+    groups = [group, ...groups]
+    storage.saveGroups(groups)
+
+    const chatId = groupChatId(group.id)
+    const memberNames = validMembers
+      .map((id) => bots.find((b) => b.id === id)?.name)
+      .filter(Boolean)
+      .join('、')
+    storage.appendChatMessage(chatId, {
+      id: `sys-grp-${now}`,
+      chatId,
+      kind: 'system',
+      content: `群聊「${group.name}」已创建，成员：${memberNames}。可用 @Bot 定向提问，或直接发言由路由器自动安排最合适的 Bot 回复。`,
+      createdAt: now
+    })
+
+    emitSnapshot()
+    return group
+  }
+
+  const manageGroupMembersInternal = (
+    groupId: string,
+    addBotIds?: string[],
+    removeBotIds?: string[]
+  ): BotGroup => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const idx = groups.findIndex((g) => g.id === groupId)
+    if (idx === -1) throw new Error(`未找到群聊：${groupId}`)
+    const set = new Set(groups[idx].memberBotIds)
+    for (const id of addBotIds ?? []) {
+      if (bots.some((b) => b.id === id)) set.add(id)
+    }
+    for (const id of removeBotIds ?? []) {
+      set.delete(id)
+    }
+    groups[idx] = {
+      ...groups[idx],
+      memberBotIds: Array.from(set),
+      updatedAt: Date.now()
+    }
+    storage.saveGroups(groups)
+    emitSnapshot()
+    return groups[idx]
+  }
+
+  const createRoutineInternal = (input: BotRoutineCreateInput): BotRoutine => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    if (!bots.some((b) => b.id === input.botId)) {
+      throw new Error(`未找到目标 Bot：${input.botId}`)
+    }
+    const now = Date.now()
+    const routine: BotRoutine = {
+      id: `rtn-${randomUUID().slice(0, 8)}`,
+      botId: input.botId,
+      targetChatId: input.targetChatId || dmChatId(input.botId),
+      name: input.name.trim() || '未命名规则',
+      kind: input.kind === 'proactive' ? 'proactive' : 'routine',
+      enabled: input.enabled ?? true,
+      scheduleType: input.scheduleType === 'cron' ? 'cron' : 'interval',
+      intervalMinutes:
+        input.scheduleType === 'interval'
+          ? Math.max(5, Number(input.intervalMinutes ?? 120) || 120)
+          : undefined,
+      cronExpr:
+        input.scheduleType === 'cron'
+          ? (input.cronExpr?.trim() || '0 9 * * *')
+          : undefined,
+      prompt: input.prompt.trim(),
+      model: input.model ?? null,
+      thinkingLevel: input.thinkingLevel,
+      minScore:
+        input.kind === 'proactive'
+          ? Math.min(10, Math.max(1, input.minScore ?? config.defaultProactiveMinScore))
+          : undefined,
+      cooldownMinutes:
+        input.kind === 'proactive'
+          ? Math.max(5, input.cooldownMinutes ?? config.defaultProactiveCooldownMinutes)
+          : undefined,
+      dailyCap:
+        input.kind === 'proactive'
+          ? Math.max(1, input.dailyCap ?? config.defaultProactiveDailyCap)
+          : undefined,
+      forwardToFeishu: input.forwardToFeishu ?? true,
+      createdAt: now,
+      updatedAt: now
+    }
+    routines = [routine, ...routines]
+    storage.saveRoutines(routines)
+    emitSnapshot()
+    return routine
+  }
+
+  const toggleRoutineInternal = (routineId: string, enabled: boolean): BotRoutine => {
+    if (!storage) throw new Error('pi-bot 尚未初始化')
+    const idx = routines.findIndex((r) => r.id === routineId)
+    if (idx === -1) throw new Error(`未找到规则：${routineId}`)
+    routines[idx] = {
+      ...routines[idx],
+      enabled,
+      updatedAt: Date.now()
+    }
+    storage.saveRoutines(routines)
+    emitSnapshot()
+    return routines[idx]
+  }
+
+  // Lazy-proxy tools so tools array is registered immediately at WorkerPluginHost boot
+  // while delegating safely to initialized runtime/memory instances.
+  const tools = createPiBotTools({
+    getPluginCtx: () => pluginCtx,
+    runtime: new Proxy({} as BotThreadRuntime, {
+      get(_target, prop) {
+        if (!runtime) return undefined
+        const val = (runtime as unknown as Record<PropertyKey, unknown>)[prop]
+        return typeof val === 'function' ? val.bind(runtime) : val
+      }
+    }),
+    memory: new Proxy({} as BotMemoryManager, {
+      get(_target, prop) {
+        if (!memory) return undefined
+        const val = (memory as unknown as Record<PropertyKey, unknown>)[prop]
+        return typeof val === 'function' ? val.bind(memory) : val
+      }
+    }),
+    listBots: () => bots,
+    getBot: (id) => bots.find((b) => b.id === id),
+    createBot: (input) => createBotInternal(input),
+    updateBot: (botId, patch) => updateBotInternal(botId, patch),
+    listGroups: () => groups,
+    createGroup: (input) => createGroupInternal(input),
+    manageGroupMembers: (groupId, addIds, removeIds) =>
+      manageGroupMembersInternal(groupId, addIds, removeIds),
+    createRoutine: (input) => createRoutineInternal(input),
+    toggleRoutine: (routineId, enabled) => toggleRoutineInternal(routineId, enabled),
+    emitNotification: (payload) => dispatchNotification(payload)
+  })
+
+  return {
+    manifest: {
+      id: 'pi-bot',
+      name: 'Pi-Bot 智能体团队 (pi-bot)',
+      version: '0.1.0',
+      description:
+        '飞书风 Bots 工作区：内置日常主管 Bot，支持自定义多 Bot、几何动态头像、隔离四层记忆、跨模型子会话攻坚、群聊协作、定时例程、Muse 主动发现与摸鱼飞书卡片联动。',
+      author: 'Pi-App',
+      defaultEnabled: true
+    },
+
+    tools,
+
+    // Hard isolation guard #1: NEVER inject anything into desktop or feishu sessions!
+    systemPromptSection(_cwd, meta) {
+      if (meta?.source !== 'pi-bot') return undefined
+      return undefined
+    },
+
+    async onActivate(ctx) {
+      isActive = true
+      ensureInitialized(ctx)
+      runtime?.startIdleReaper(() => (isActive ? pluginCtx : null))
+      scheduler?.start(() => (isActive ? pluginCtx : null))
+      emitSnapshot()
+    },
+
+    async onDeactivate() {
+      isActive = false
+      scheduler?.stop()
+      groupOrchestrator?.abortAll()
+      await runtime?.disposeAll(pluginCtx)
+    },
+
+    onEvent(event: AppEvent, ctx: WorkerPluginContext) {
+      if (!isActive) return
+      pluginCtx = ctx
+      runtime?.handleAppEvent(event, ctx)
+    },
+
+    actions: {
+      async getSnapshot(_payload, ctx) {
+        ensureInitialized(ctx)
+        return buildSnapshot()
+      },
+
+      async getChatMessages(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { chatId?: string; limit?: number }
+        if (!p.chatId) return []
+        return storage!.readChatMessages(p.chatId, p.limit ?? 200)
+      },
+
+      async markChatRead(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { chatId?: string }
+        if (p.chatId && unreadCounts[p.chatId]) {
+          delete unreadCounts[p.chatId]
+          storage!.saveUnreadCounts(unreadCounts)
+          emitSnapshot()
+        }
+        return { ok: true }
+      },
+
+      async clearChat(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { chatId?: string }
+        if (!p.chatId) return { ok: false }
+        storage!.clearChatMessages(p.chatId)
+        ctx.emit('chat_cleared', { chatId: p.chatId })
+        emitSnapshot()
+        return { ok: true }
+      },
+
+      async getBotDetail(payload, ctx): Promise<BotDetailPayload> {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId?: string }
+        const bot = bots.find((b) => b.id === p.botId)
+        if (!bot) throw new Error(`未找到 Bot：${p.botId}`)
+        return {
+          bot,
+          persona: storage!.readPersona(bot.id),
+          memories: memory!.listMemories(bot.id),
+          notes: memory!.listNotes(bot.id),
+          journal: memory!.readJournal(bot.id, 30),
+          routines: routines.filter((r) => r.botId === bot.id),
+          contextUsage: runtime!.getContextUsages()[bot.id]
+        }
+      },
+
+      async createBot(payload, ctx) {
+        ensureInitialized(ctx)
+        return createBotInternal((payload ?? {}) as BotCreateInput)
+      },
+
+      async updateBot(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string; patch: BotUpdateInput }
+        return updateBotInternal(p.botId, p.patch ?? {})
+      },
+
+      async deleteBot(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId?: string }
+        const botId = String(p.botId ?? '')
+        const target = bots.find((b) => b.id === botId)
+        if (!target) return { ok: true }
+        if (target.id === CHIEF_BOT_ID || target.isChief) {
+          throw new Error('主管 Bot 不可删除，但你可以修改它的名称、头像、人设或模型')
+        }
+        await runtime!.abortDm(ctx, botId)
+        if (target.activeSessionId) {
+          await ctx.host.deleteSession(target.activeSessionId).catch(() => {})
+        }
+        bots = bots.filter((b) => b.id !== botId)
+        storage!.saveBots(bots)
+        // Remove bot from any groups and routines
+        groups = groups.map((g) => ({
+          ...g,
+          memberBotIds: g.memberBotIds.filter((id) => id !== botId)
+        }))
+        storage!.saveGroups(groups)
+        routines = routines.filter((r) => r.botId !== botId)
+        storage!.saveRoutines(routines)
+        delete unreadCounts[dmChatId(botId)]
+        storage!.saveUnreadCounts(unreadCounts)
+        storage!.deleteBotData(botId)
+        emitSnapshot()
+        return { ok: true }
+      },
+
+      async uploadBotAvatar(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string; dataUrl: string }
+        const saved = storage!.saveBotAvatarImage(p.botId, p.dataUrl)
+        const cur = bots.find((b) => b.id === p.botId)
+        const fallback =
+          cur?.avatar.mode === 'geometric'
+            ? {
+                shape: cur.avatar.shape,
+                palette: cur.avatar.palette,
+                eyes: cur.avatar.eyes,
+                accessory: cur.avatar.accessory,
+                seed: cur.avatar.seed
+              }
+            : cur?.avatar.fallback
+        return updateBotInternal(p.botId, {
+          avatar: {
+            mode: 'image',
+            fileName: saved.fileName,
+            imageDataUrl: saved.dataUrl,
+            fallback
+          }
+        })
+      },
+
+      async sendDm(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as {
+          botId: string
+          text: string
+          attachments?: Attachment[]
+        }
+        const res = await runtime!.sendDmMessage(
+          ctx,
+          p.botId,
+          p.text ?? '',
+          p.attachments
+        )
+        return { ok: true, ...res }
+      },
+
+      async abortDm(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string }
+        await runtime!.abortDm(ctx, p.botId)
+        return { ok: true }
+      },
+
+      async rotateBotContext(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string }
+        return runtime!.rotateBotContext(ctx, p.botId, 'manual')
+      },
+
+      async abortHelper(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { helperId: string }
+        const ok = await runtime!.abortHelper(p.helperId)
+        return { ok }
+      },
+
+      // Memories & Notes
+      async upsertMemory(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as {
+          botId: string
+          id?: string
+          content: string
+          tags?: string[]
+          pinned?: boolean
+        }
+        const item = memory!.upsertMemory(p.botId, {
+          id: p.id,
+          content: p.content,
+          tags: p.tags,
+          pinned: p.pinned,
+          source: 'manual'
+        })
+        await runtime!.invalidateBotSessionHandle(ctx, p.botId, false)
+        const all = memory!.listMemories(p.botId)
+        ctx.emit('bot_memories_updated', { botId: p.botId, memories: all })
+        return { item, memories: all }
+      },
+
+      async deleteMemory(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string; memoryId: string }
+        memory!.deleteMemory(p.botId, p.memoryId)
+        await runtime!.invalidateBotSessionHandle(ctx, p.botId, false)
+        const all = memory!.listMemories(p.botId)
+        ctx.emit('bot_memories_updated', { botId: p.botId, memories: all })
+        return { memories: all }
+      },
+
+      async clearMemories(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string }
+        memory!.clearMemories(p.botId)
+        await runtime!.invalidateBotSessionHandle(ctx, p.botId, false)
+        ctx.emit('bot_memories_updated', { botId: p.botId, memories: [] })
+        return { memories: [] }
+      },
+
+      async readNote(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string; slug: string }
+        return memory!.readNote(p.botId, p.slug)
+      },
+
+      async writeNote(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string; slug: string; content: string }
+        const summary = memory!.writeNote(p.botId, p.slug, p.content)
+        return { summary, notes: memory!.listNotes(p.botId) }
+      },
+
+      async deleteNote(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId: string; slug: string }
+        memory!.deleteNote(p.botId, p.slug)
+        return { notes: memory!.listNotes(p.botId) }
+      },
+
+      // Groups
+      async createGroup(payload, ctx) {
+        ensureInitialized(ctx)
+        return createGroupInternal((payload ?? {}) as BotGroupCreateInput)
+      },
+
+      async updateGroup(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string; patch: BotGroupUpdateInput }
+        const idx = groups.findIndex((g) => g.id === p.groupId)
+        if (idx === -1) throw new Error(`未找到群聊：${p.groupId}`)
+        const cur = groups[idx]
+        const nextMembers = p.patch?.memberBotIds
+          ? Array.from(
+              new Set(p.patch.memberBotIds.filter((id) => bots.some((b) => b.id === id)))
+            )
+          : cur.memberBotIds
+        groups[idx] = {
+          ...cur,
+          name: p.patch?.name !== undefined ? p.patch.name.trim() || cur.name : cur.name,
+          description:
+            p.patch?.description !== undefined
+              ? p.patch.description.trim() || undefined
+              : cur.description,
+          memberBotIds: nextMembers,
+          maxHops:
+            p.patch?.maxHops !== undefined
+              ? Math.min(5, Math.max(1, p.patch.maxHops))
+              : cur.maxHops,
+          autoRoute:
+            p.patch?.autoRoute !== undefined ? p.patch.autoRoute : cur.autoRoute,
+          forwardToFeishu:
+            p.patch?.forwardToFeishu !== undefined
+              ? p.patch.forwardToFeishu
+              : cur.forwardToFeishu,
+          defaultWorkspaceId:
+            p.patch?.defaultWorkspaceId !== undefined
+              ? p.patch.defaultWorkspaceId || undefined
+              : cur.defaultWorkspaceId,
+          updatedAt: Date.now()
+        }
+        storage!.saveGroups(groups)
+        emitSnapshot()
+        return groups[idx]
+      },
+
+      async deleteGroup(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string }
+        groupOrchestrator!.abortGroup(p.groupId)
+        groups = groups.filter((g) => g.id !== p.groupId)
+        storage!.saveGroups(groups)
+        delete unreadCounts[groupChatId(p.groupId)]
+        storage!.saveUnreadCounts(unreadCounts)
+        storage!.deleteGroupData(p.groupId)
+        emitSnapshot()
+        return { ok: true }
+      },
+
+      async sendGroupMessage(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as {
+          groupId: string
+          text: string
+          mentionedBotIds?: string[]
+          attachments?: Attachment[]
+        }
+        // Run async so IPC returns promptly and streaming events flow cleanly
+        void groupOrchestrator!
+          .sendGroupMessage(
+            ctx,
+            p.groupId,
+            p.text ?? '',
+            p.mentionedBotIds,
+            p.attachments
+          )
+          .catch((err) => {
+            console.error('[pi-bot] sendGroupMessage error:', err)
+          })
+        return { ok: true }
+      },
+
+      async abortGroup(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string }
+        groupOrchestrator!.abortGroup(p.groupId)
+        return { ok: true }
+      },
+
+      // Routines & Muse Discovery
+      async createRoutine(payload, ctx) {
+        ensureInitialized(ctx)
+        return createRoutineInternal((payload ?? {}) as BotRoutineCreateInput)
+      },
+
+      async updateRoutine(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as {
+          routineId: string
+          patch: Partial<BotRoutineCreateInput>
+        }
+        const idx = routines.findIndex((r) => r.id === p.routineId)
+        if (idx === -1) throw new Error(`未找到规则：${p.routineId}`)
+        const cur = routines[idx]
+        routines[idx] = {
+          ...cur,
+          name: p.patch?.name !== undefined ? p.patch.name.trim() || cur.name : cur.name,
+          kind: p.patch?.kind ?? cur.kind,
+          enabled: p.patch?.enabled ?? cur.enabled,
+          scheduleType: p.patch?.scheduleType ?? cur.scheduleType,
+          intervalMinutes:
+            p.patch?.intervalMinutes !== undefined
+              ? Math.max(5, Number(p.patch.intervalMinutes) || 120)
+              : cur.intervalMinutes,
+          cronExpr:
+            p.patch?.cronExpr !== undefined ? p.patch.cronExpr.trim() : cur.cronExpr,
+          prompt: p.patch?.prompt !== undefined ? p.patch.prompt.trim() : cur.prompt,
+          targetChatId: p.patch?.targetChatId ?? cur.targetChatId,
+          model: p.patch?.model !== undefined ? p.patch.model : cur.model,
+          thinkingLevel: p.patch?.thinkingLevel ?? cur.thinkingLevel,
+          minScore:
+            p.patch?.minScore !== undefined
+              ? Math.min(10, Math.max(1, p.patch.minScore))
+              : cur.minScore,
+          cooldownMinutes:
+            p.patch?.cooldownMinutes !== undefined
+              ? Math.max(5, p.patch.cooldownMinutes)
+              : cur.cooldownMinutes,
+          dailyCap:
+            p.patch?.dailyCap !== undefined
+              ? Math.max(1, p.patch.dailyCap)
+              : cur.dailyCap,
+          forwardToFeishu:
+            p.patch?.forwardToFeishu !== undefined
+              ? p.patch.forwardToFeishu
+              : cur.forwardToFeishu,
+          updatedAt: Date.now()
+        }
+        storage!.saveRoutines(routines)
+        emitSnapshot()
+        return routines[idx]
+      },
+
+      async deleteRoutine(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { routineId: string }
+        routines = routines.filter((r) => r.id !== p.routineId)
+        storage!.saveRoutines(routines)
+        emitSnapshot()
+        return { ok: true }
+      },
+
+      async toggleRoutine(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { routineId: string; enabled: boolean }
+        return toggleRoutineInternal(p.routineId, Boolean(p.enabled))
+      },
+
+      async runRoutineNow(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { routineId: string }
+        return scheduler!.runRoutineNow(ctx, p.routineId)
+      },
+
+      // Global Plugin Config & Shared User Profile
+      async updateConfig(payload, ctx) {
+        ensureInitialized(ctx)
+        const patch = (payload ?? {}) as Partial<PiBotConfig>
+        config = {
+          ...config,
+          ...patch,
+          quietHours: {
+            ...config.quietHours,
+            ...(patch.quietHours ?? {})
+          }
+        }
+        storage!.saveConfig(config)
+        emitSnapshot()
+        return config
+      },
+
+      async updateSharedUserProfile(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { content?: string }
+        const content = String(p.content ?? '')
+        storage!.writeUserProfile(content)
+        emitSnapshot()
+        return { content }
+      }
+    }
+  }
+}

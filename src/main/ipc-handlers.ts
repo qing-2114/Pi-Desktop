@@ -12,6 +12,7 @@ import type {
 } from '../shared/models'
 import type {
   CreateSessionRequest,
+  DesktopNotificationPayload,
   FetchModelsRequest,
   NavigateTreeRequest,
   SendPromptRequest
@@ -77,6 +78,13 @@ export function registerIpcHandlers(
 
   ipcMain.handle('pi-desktop:app:getChangelog', () =>
     workerHost.call('app.getChangelog')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:app:notifyDesktop',
+    (_e, payload: DesktopNotificationPayload) => {
+      workerHost.showDesktopNotification(payload)
+    }
   )
 
   ipcMain.handle('pi-desktop:app:quit', () => {

@@ -9,6 +9,8 @@ const api: PiDesktopAPI = {
       ipcRenderer.invoke('pi-desktop:app:updateSettings', patch),
     restartWorker: () => ipcRenderer.invoke('pi-desktop:app:restartWorker'),
     getChangelog: () => ipcRenderer.invoke('pi-desktop:app:getChangelog'),
+    notifyDesktop: (payload) =>
+      ipcRenderer.invoke('pi-desktop:app:notifyDesktop', payload),
     quit: () => ipcRenderer.invoke('pi-desktop:app:quit')
   },
 

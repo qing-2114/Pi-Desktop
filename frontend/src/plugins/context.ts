@@ -1,5 +1,6 @@
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
+import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getDesktopAPI } from '@/services/desktop-client'
 import { subscribePluginEvent } from './event-bus'
 
@@ -22,10 +23,14 @@ export function createPluginContext(pluginId: string): RendererPluginContext {
       useAppStore.getState().pushToast(message, level, title)
     },
     openPanel: (panelId) => {
+      useRightPanelStore.getState().openMode(panelId)
       useAppStore.getState().openRightPanel(panelId)
     },
     insertPrompt: (text, autoSubmit = false) => {
       useAppStore.getState().insertComposerPrompt(text, autoSubmit)
+    },
+    setActiveMainView: (viewId) => {
+      useAppStore.getState().setActiveMainViewId(viewId)
     }
   }
 }

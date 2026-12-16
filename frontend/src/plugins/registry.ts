@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import type {
+  PluginMainViewDefinition,
   PluginPanelDefinition,
   RendererPlugin,
   RendererPluginContext,
@@ -7,7 +8,10 @@ import type {
   ToolCardProps
 } from '@/types/plugin'
 import { demoChecklistPlugin } from './_demo-checklist'
+import { piBotPlugin } from './pi-bot'
 import { piImPlugin } from './pi-im'
+import { piMemoryPlugin } from './pi-memory'
+import { piSubagentPlugin } from './pi-subagent'
 
 const gitDiffLensPlugin: RendererPlugin = {
   manifest: {
@@ -49,6 +53,9 @@ const promptSnippetsPlugin: RendererPlugin = {
 }
 
 export const ALL_PLUGINS: RendererPlugin[] = [
+  piBotPlugin,
+  piMemoryPlugin,
+  piSubagentPlugin,
   piImPlugin,
   demoChecklistPlugin,
   gitDiffLensPlugin,
@@ -78,6 +85,19 @@ export function getEnabledPlugins(
   )
 }
 
+export function getMainViews(
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
+): Array<PluginMainViewDefinition & { pluginId: string }> {
+  const views: Array<PluginMainViewDefinition & { pluginId: string }> = []
+  for (const plugin of getEnabledPlugins(enabledMap, deletedPlugins)) {
+    for (const view of plugin.mainViews ?? []) {
+      views.push({ ...view, pluginId: plugin.manifest.id })
+    }
+  }
+  return views
+}
+
 export function getSidebarTopSlots(
   enabledMap: Record<string, boolean>,
   deletedPlugins?: string[]
@@ -102,9 +122,10 @@ export function getSidebarTopSlots(
 
 export function getToolRenderer(
   toolName: string,
-  enabledMap: Record<string, boolean>
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
 ): { renderer: ComponentType<ToolCardProps>; pluginId: string } | null {
-  for (const plugin of getEnabledPlugins(enabledMap)) {
+  for (const plugin of getEnabledPlugins(enabledMap, deletedPlugins)) {
     const comp = plugin.toolRenderers?.[toolName]
     if (comp) {
       return { renderer: comp, pluginId: plugin.manifest.id }
@@ -114,10 +135,11 @@ export function getToolRenderer(
 }
 
 export function getRightPanels(
-  enabledMap: Record<string, boolean>
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
 ): Array<PluginPanelDefinition & { pluginId: string }> {
   const panels: Array<PluginPanelDefinition & { pluginId: string }> = []
-  for (const plugin of getEnabledPlugins(enabledMap)) {
+  for (const plugin of getEnabledPlugins(enabledMap, deletedPlugins)) {
     for (const panel of plugin.panels ?? []) {
       if (panel.position === 'right') {
         panels.push({ ...panel, pluginId: plugin.manifest.id })
@@ -128,10 +150,11 @@ export function getRightPanels(
 }
 
 export function getPluginSlashCommands(
-  enabledMap: Record<string, boolean>
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
 ): Array<SlashCommandDefinition & { pluginId: string }> {
   const cmds: Array<SlashCommandDefinition & { pluginId: string }> = []
-  for (const plugin of getEnabledPlugins(enabledMap)) {
+  for (const plugin of getEnabledPlugins(enabledMap, deletedPlugins)) {
     for (const cmd of plugin.slashCommands ?? []) {
       cmds.push({ ...cmd, pluginId: plugin.manifest.id })
     }

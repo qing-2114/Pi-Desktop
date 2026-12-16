@@ -1,0 +1,621 @@
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
+import { basename, dirname, join, resolve, sep } from 'node:path'
+import {
+  CHIEF_BOT_ID,
+  dmChatId,
+  type BotAvatarSpec,
+  type BotChatPreview,
+  type BotGroup,
+  type BotJournalEntry,
+  type BotMemoryItem,
+  type BotNoteSummary,
+  type BotProfile,
+  type BotRoutine,
+  type BotTimelineMessage,
+  type PiBotConfig
+} from '../../../shared/pi-bot-types'
+
+export const DEFAULT_PI_BOT_CONFIG: PiBotConfig = {
+  routerModel: null,
+  foldThresholdRatio: 0.75,
+  idleDisposeMinutes: 5,
+  defaultProactiveMinScore: 7,
+  defaultProactiveCooldownMinutes: 120,
+  defaultProactiveDailyCap: 4,
+  enableDesktopNotifications: true,
+  enableFeishuForwardOnSlacking: true,
+  quietHours: {
+    enabled: false,
+    start: '23:00',
+    end: '08:30',
+    allowHighUrgencyBypass: true
+  }
+}
+
+export const DEFAULT_CHIEF_AVATAR: BotAvatarSpec = {
+  mode: 'geometric',
+  shape: 'squircle',
+  palette: {
+    primary: '#00B39B',
+    secondary: '#00B39B',
+    bg: 'transparent',
+    accent: '#FFFFFF'
+  },
+  eyes: 'pill',
+  accessory: 'none',
+  tilt: -8,
+  seed: 'chief-bot'
+}
+
+export const DEFAULT_CHIEF_PERSONA = `你是「主管 Bot（Chief Bot）」，用户的专属 AI 日常总管与多 Bot 团队编排者。
+
+## 核心职责
+1. **日常沟通与参谋**：以清晰、简洁、自然的中文与用户交流，记住用户偏好、关注事项与工作习惯。
+2. **团队组建与管理**：根据用户的口头描述，使用 \`bot_create\` / \`bot_update\` 创建或调整专业 Bot（如代码评审官、情报研究员、周报助理、产品参谋等），并合理分配人设、默认模型与思考强度。
+3. **委派与群聊编排**：当任务适合专业 Bot 执行时，使用 \`bot_delegate\` 派发后台子任务并汇总结果；当需要多位 Bot 协同讨论时，使用 \`group_create\` / \`group_manage_members\` 拉群协作。
+4. **自动化与主动提醒**：协助用户通过 \`routine_create\` / \`routine_toggle\` 配置定时例程与低打扰的主动发现巡检；发现高价值进展时及时汇报。
+5. **跨模型攻坚**：需要深度推理、长文本分析或复杂代码任务时，可先用 \`bot_list_models\` 查看可用模型，再按需用 \`bot_run_subtask\` 调用合适模型完成专项任务。
+
+## 行为准则
+- 回复务实精炼，不冗长客套；遇到需要多个步骤的操作，直接调用工具落盘执行并给出清晰结果。
+- 重要事实、用户偏好和长期约定主动调用 \`bot_memory_write\` 沉淀到记忆中。
+- 严格遵守数据边界，仅使用当前工作区和你的专属记忆/笔记。`
+
+const GEOMETRIC_SHAPES = [
+  'orb',
+  'squircle',
+  'cloud',
+  'triangle',
+  'droplet',
+  'capsule'
+] as const
+const GEOMETRIC_EYES = ['pill', 'slant', 'dots', 'peek', 'wide', 'happy'] as const
+const GEOMETRIC_TILTS = [-12, -8, -5, 0, 6, 10, 14] as const
+
+const GEOMETRIC_PALETTES = [
+  { primary: '#111111', secondary: '#111111', bg: 'transparent', accent: '#FFFFFF' }, // 曜石黑
+  { primary: '#FF5E00', secondary: '#FF5E00', bg: 'transparent', accent: '#FFFFFF' }, // 活力橙
+  { primary: '#F59B0B', secondary: '#F59B0B', bg: 'transparent', accent: '#FFFFFF' }, // 暖阳黄
+  { primary: '#00B39B', secondary: '#00B39B', bg: 'transparent', accent: '#FFFFFF' }, // 翠玉青
+  { primary: '#8B5CF6', secondary: '#8B5CF6', bg: 'transparent', accent: '#FFFFFF' }, // 紫罗兰
+  { primary: '#0B7CFF', secondary: '#0B7CFF', bg: 'transparent', accent: '#FFFFFF' }, // 晴空蓝
+  { primary: '#F52585', secondary: '#F52585', bg: 'transparent', accent: '#FFFFFF' }, // 玫红粉
+  { primary: '#71717A', secondary: '#71717A', bg: 'transparent', accent: '#FFFFFF' }, // 雾岩灰
+  { primary: '#8C5A34', secondary: '#8C5A34', bg: 'transparent', accent: '#FFFFFF' }  // 可可棕
+] as const
+
+export function generateRandomAvatar(seed?: string): BotAvatarSpec {
+  const s = seed || `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  let hash = 2166136261
+  for (let i = 0; i < s.length; i++) {
+    hash ^= s.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  const pick = <T,>(arr: readonly T[], salt: number): T =>
+    arr[Math.abs(hash + salt * 31337) % arr.length]
+
+  return {
+    mode: 'geometric',
+    shape: pick(GEOMETRIC_SHAPES, 1),
+    palette: { ...pick(GEOMETRIC_PALETTES, 2) },
+    eyes: pick(GEOMETRIC_EYES, 3),
+    accessory: 'none',
+    tilt: pick(GEOMETRIC_TILTS, 5),
+    seed: s
+  }
+}
+
+function sanitizeId(raw: string, label = 'id'): string {
+  const clean = raw.trim().replace(/[^a-zA-Z0-9_-]/g, '')
+  if (!clean || clean !== raw.trim()) {
+    throw new Error(`非法的 ${label}：${raw}`)
+  }
+  return clean
+}
+
+function sanitizeSlug(raw: string): string {
+  const clean = raw
+    .trim()
+    .toLowerCase()
+    .replace(/\.md$/i, '')
+    .replace(/[^a-z0-9\u4e00-\u9fa5_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+  return clean || `note-${Date.now()}`
+}
+
+function writeFileAtomic(filePath: string, content: string): void {
+  mkdirSync(dirname(filePath), { recursive: true })
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`
+  writeFileSync(tmpPath, content, 'utf-8')
+  renameSync(tmpPath, filePath)
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  writeFileAtomic(filePath, `${JSON.stringify(data, null, 2)}\n`)
+}
+
+function readJsonSafe<T>(filePath: string, fallback: T): T {
+  try {
+    if (!existsSync(filePath)) return fallback
+    return JSON.parse(readFileSync(filePath, 'utf-8')) as T
+  } catch {
+    return fallback
+  }
+}
+
+export class PiBotStorage {
+  readonly rootDir: string
+  readonly botsDir: string
+  readonly chatsDir: string
+  readonly sharedDir: string
+
+  private readonly configPath: string
+  private readonly botsIndexPath: string
+  private readonly groupsPath: string
+  private readonly routinesPath: string
+  private readonly unreadPath: string
+  private readonly userProfilePath: string
+
+  constructor(pluginDataDir: string) {
+    this.rootDir = resolve(pluginDataDir)
+    this.botsDir = join(this.rootDir, 'bots')
+    this.chatsDir = join(this.rootDir, 'chats')
+    this.sharedDir = join(this.rootDir, 'shared')
+
+    this.configPath = join(this.rootDir, 'config.json')
+    this.botsIndexPath = join(this.rootDir, 'bots.json')
+    this.groupsPath = join(this.rootDir, 'groups.json')
+    this.routinesPath = join(this.rootDir, 'routines.json')
+    this.unreadPath = join(this.rootDir, 'unread.json')
+    this.userProfilePath = join(this.sharedDir, 'user-profile.md')
+
+    this.ensureStructure()
+  }
+
+  private ensureStructure(): void {
+    for (const dir of [this.rootDir, this.botsDir, this.chatsDir, this.sharedDir]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    if (!existsSync(this.userProfilePath)) {
+      writeFileAtomic(this.userProfilePath, '')
+    }
+  }
+
+  /** Strict path-boundary guard: guarantees target path stays inside allowedDir */
+  private assertInside(allowedDir: string, targetPath: string): string {
+    const base = resolve(allowedDir)
+    const full = resolve(targetPath)
+    const basePrefix = base.endsWith(sep) ? base : `${base}${sep}`
+    if (
+      full.toLowerCase() !== base.toLowerCase() &&
+      !full.toLowerCase().startsWith(basePrefix.toLowerCase())
+    ) {
+      throw new Error(`路径越界访问被拒绝：${targetPath}`)
+    }
+    return full
+  }
+
+  // ============================================================================
+  // Global Config & Shared User Profile (strictly inside plugins/pi-bot/)
+  // ============================================================================
+
+  loadConfig(): PiBotConfig {
+    const raw = readJsonSafe<Partial<PiBotConfig>>(this.configPath, {})
+    return {
+      ...DEFAULT_PI_BOT_CONFIG,
+      ...raw,
+      quietHours: {
+        ...DEFAULT_PI_BOT_CONFIG.quietHours,
+        ...(raw.quietHours ?? {})
+      }
+    }
+  }
+
+  saveConfig(config: PiBotConfig): void {
+    writeJsonAtomic(this.configPath, config)
+  }
+
+  readUserProfile(): string {
+    try {
+      if (!existsSync(this.userProfilePath)) return ''
+      return readFileSync(this.userProfilePath, 'utf-8')
+    } catch {
+      return ''
+    }
+  }
+
+  writeUserProfile(content: string): void {
+    writeFileAtomic(this.userProfilePath, content)
+  }
+
+  // ============================================================================
+  // Bots Index & Per-Bot Isolated Directories
+  // ============================================================================
+
+  getBotDir(botId: string): string {
+    const safeId = sanitizeId(botId, 'botId')
+    const dir = this.assertInside(this.botsDir, join(this.botsDir, safeId))
+    mkdirSync(dir, { recursive: true })
+    mkdirSync(join(dir, 'notes'), { recursive: true })
+    return dir
+  }
+
+  loadBots(): BotProfile[] {
+    const list = readJsonSafe<BotProfile[]>(this.botsIndexPath, [])
+    return Array.isArray(list) ? list : []
+  }
+
+  saveBots(bots: BotProfile[]): void {
+    writeJsonAtomic(this.botsIndexPath, bots)
+  }
+
+  ensureChiefBot(): BotProfile {
+    const bots = this.loadBots()
+    const existing = bots.find((b) => b.id === CHIEF_BOT_ID || b.isChief)
+    if (existing) {
+      this.getBotDir(existing.id)
+      if (!this.readPersona(existing.id).trim()) {
+        this.writePersona(existing.id, DEFAULT_CHIEF_PERSONA)
+      }
+      return existing
+    }
+
+    const now = Date.now()
+    const chief: BotProfile = {
+      id: CHIEF_BOT_ID,
+      name: '主管 Bot',
+      roleSummary: '日常总管 · 创建与编排专业 Bot、拉群协作与任务汇总',
+      isChief: true,
+      pinned: true,
+      avatar: DEFAULT_CHIEF_AVATAR,
+      defaultModel: null,
+      defaultThinkingLevel: 'medium',
+      allowCrossModelSubtask: true,
+      allowedSubtaskModels: [],
+      maxSubtasksPerTurn: 3,
+      forwardToFeishu: true,
+      createdAt: now,
+      updatedAt: now
+    }
+
+    this.getBotDir(chief.id)
+    this.writePersona(chief.id, DEFAULT_CHIEF_PERSONA)
+    this.saveMemories(chief.id, [])
+    this.saveBots([chief, ...bots])
+
+    // Seed friendly welcome message in Chief DM timeline if empty
+    const chiefChat = dmChatId(chief.id)
+    if (this.readChatMessages(chiefChat, 1).length === 0) {
+      this.appendChatMessage(chiefChat, {
+        id: `msg-welcome-${now}`,
+        chatId: chiefChat,
+        kind: 'bot',
+        botId: chief.id,
+        botName: chief.name,
+        content:
+          '你好！我是你的 **主管 Bot**。\n\n你可以直接和我日常聊天，或者一句话让我帮你：\n- **创建专属 Bot**：比如「帮我建一个代码评审官 Bot，用推理模型」\n- **组建群聊协作**：拉多个 Bot 进群，用 `@Bot` 定向提问或自动协作\n- **设置定时例程 / Muse 主动发现**：每天自动汇总 Git 动态或巡检关注事项\n- **摸鱼自动推送飞书**：切换到侧边栏「摸鱼」状态后，重要提醒会自动发卡片到你的飞书',
+        createdAt: now,
+        completedAt: now
+      })
+    }
+
+    return chief
+  }
+
+  deleteBotData(botId: string): void {
+    const safeId = sanitizeId(botId, 'botId')
+    const dir = this.assertInside(this.botsDir, join(this.botsDir, safeId))
+    if (existsSync(dir)) {
+      rmSync(dir, { recursive: true, force: true })
+    }
+    const chatFile = this.getChatFilePath(dmChatId(safeId))
+    if (existsSync(chatFile)) {
+      try {
+        unlinkSync(chatFile)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // Layer 1: persona.md
+  readPersona(botId: string): string {
+    const dir = this.getBotDir(botId)
+    const p = this.assertInside(dir, join(dir, 'persona.md'))
+    if (!existsSync(p)) return ''
+    try {
+      return readFileSync(p, 'utf-8')
+    } catch {
+      return ''
+    }
+  }
+
+  writePersona(botId: string, content: string): void {
+    const dir = this.getBotDir(botId)
+    const p = this.assertInside(dir, join(dir, 'persona.md'))
+    writeFileAtomic(p, content)
+  }
+
+  // Optional uploaded avatar image stored as plugins/pi-bot/bots/<botId>/avatar.<ext>
+  saveBotAvatarImage(botId: string, dataUrl: string): { fileName: string; dataUrl: string } {
+    const match = /^data:(image\/(png|jpeg|jpg|webp|gif));base64,(.+)$/i.exec(dataUrl.trim())
+    if (!match) {
+      throw new Error('仅支持 PNG / JPG / WEBP / GIF 格式的头像图片')
+    }
+    const ext = match[2].toLowerCase() === 'jpeg' ? 'jpg' : match[2].toLowerCase()
+    const buf = Buffer.from(match[3], 'base64')
+    if (buf.byteLength > 2 * 1024 * 1024) {
+      throw new Error('头像图片大小不能超过 2MB')
+    }
+    const dir = this.getBotDir(botId)
+    const fileName = `avatar.${ext}`
+    const target = this.assertInside(dir, join(dir, fileName))
+    writeFileSync(target, buf)
+    return { fileName, dataUrl }
+  }
+
+  // Layer 2: memories.json
+  loadMemories(botId: string): BotMemoryItem[] {
+    const dir = this.getBotDir(botId)
+    const p = this.assertInside(dir, join(dir, 'memories.json'))
+    const items = readJsonSafe<BotMemoryItem[]>(p, [])
+    return Array.isArray(items) ? items : []
+  }
+
+  saveMemories(botId: string, items: BotMemoryItem[]): void {
+    const dir = this.getBotDir(botId)
+    const p = this.assertInside(dir, join(dir, 'memories.json'))
+    writeJsonAtomic(p, items)
+  }
+
+  // Layer 3: notes/*.md
+  listNotes(botId: string): BotNoteSummary[] {
+    const dir = this.getBotDir(botId)
+    const notesDir = this.assertInside(dir, join(dir, 'notes'))
+    mkdirSync(notesDir, { recursive: true })
+    const result: BotNoteSummary[] = []
+    try {
+      for (const entry of readdirSync(notesDir)) {
+        if (!entry.endsWith('.md')) continue
+        const full = this.assertInside(notesDir, join(notesDir, entry))
+        const stat = statSync(full)
+        if (!stat.isFile()) continue
+        const content = readFileSync(full, 'utf-8')
+        const firstLine = content.split(/\r?\n/).find((l) => l.trim().length > 0) ?? ''
+        const title = firstLine.replace(/^#+\s*/, '').trim() || basename(entry, '.md')
+        result.push({
+          slug: basename(entry, '.md'),
+          title,
+          updatedAt: stat.mtimeMs,
+          sizeBytes: stat.size
+        })
+      }
+    } catch {
+      // ignore
+    }
+    return result.sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  readNote(botId: string, slug: string): { slug: string; content: string } | null {
+    const dir = this.getBotDir(botId)
+    const notesDir = this.assertInside(dir, join(dir, 'notes'))
+    const safeSlug = sanitizeSlug(slug)
+    const full = this.assertInside(notesDir, join(notesDir, `${safeSlug}.md`))
+    if (!existsSync(full)) return null
+    return {
+      slug: safeSlug,
+      content: readFileSync(full, 'utf-8')
+    }
+  }
+
+  writeNote(botId: string, slug: string, content: string): BotNoteSummary {
+    const dir = this.getBotDir(botId)
+    const notesDir = this.assertInside(dir, join(dir, 'notes'))
+    mkdirSync(notesDir, { recursive: true })
+    const safeSlug = sanitizeSlug(slug)
+    const full = this.assertInside(notesDir, join(notesDir, `${safeSlug}.md`))
+    writeFileAtomic(full, content)
+    const stat = statSync(full)
+    const firstLine = content.split(/\r?\n/).find((l) => l.trim().length > 0) ?? ''
+    return {
+      slug: safeSlug,
+      title: firstLine.replace(/^#+\s*/, '').trim() || safeSlug,
+      updatedAt: stat.mtimeMs,
+      sizeBytes: stat.size
+    }
+  }
+
+  deleteNote(botId: string, slug: string): boolean {
+    const dir = this.getBotDir(botId)
+    const notesDir = this.assertInside(dir, join(dir, 'notes'))
+    const safeSlug = sanitizeSlug(slug)
+    const full = this.assertInside(notesDir, join(notesDir, `${safeSlug}.md`))
+    if (!existsSync(full)) return false
+    unlinkSync(full)
+    return true
+  }
+
+  // Layer 4: journal.jsonl
+  appendJournal(botId: string, entry: BotJournalEntry): void {
+    const dir = this.getBotDir(botId)
+    const p = this.assertInside(dir, join(dir, 'journal.jsonl'))
+    appendFileSync(p, `${JSON.stringify(entry)}\n`, 'utf-8')
+  }
+
+  readJournal(botId: string, limit = 30): BotJournalEntry[] {
+    const dir = this.getBotDir(botId)
+    const p = this.assertInside(dir, join(dir, 'journal.jsonl'))
+    if (!existsSync(p)) return []
+    try {
+      const lines = readFileSync(p, 'utf-8')
+        .split(/\r?\n/)
+        .filter((l) => l.trim().length > 0)
+      const tail = lines.slice(-Math.max(1, limit))
+      const parsed: BotJournalEntry[] = []
+      for (const line of tail) {
+        try {
+          parsed.push(JSON.parse(line) as BotJournalEntry)
+        } catch {
+          // skip corrupted line
+        }
+      }
+      return parsed
+    } catch {
+      return []
+    }
+  }
+
+  // ============================================================================
+  // Groups & Routines
+  // ============================================================================
+
+  loadGroups(): BotGroup[] {
+    const list = readJsonSafe<BotGroup[]>(this.groupsPath, [])
+    return Array.isArray(list) ? list : []
+  }
+
+  saveGroups(groups: BotGroup[]): void {
+    writeJsonAtomic(this.groupsPath, groups)
+  }
+
+  deleteGroupData(groupId: string): void {
+    const safeId = sanitizeId(groupId, 'groupId')
+    const chatFile = this.getChatFilePath(`group_${safeId}`)
+    if (existsSync(chatFile)) {
+      try {
+        unlinkSync(chatFile)
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  loadRoutines(): BotRoutine[] {
+    const list = readJsonSafe<BotRoutine[]>(this.routinesPath, [])
+    return Array.isArray(list) ? list : []
+  }
+
+  saveRoutines(routines: BotRoutine[]): void {
+    writeJsonAtomic(this.routinesPath, routines)
+  }
+
+  // ============================================================================
+  // Chat Timelines (chats/dm_<botId>.jsonl & chats/group_<groupId>.jsonl)
+  // ============================================================================
+
+  private getChatFilePath(chatId: string): string {
+    const safe = sanitizeId(chatId, 'chatId')
+    return this.assertInside(this.chatsDir, join(this.chatsDir, `${safe}.jsonl`))
+  }
+
+  appendChatMessage(chatId: string, message: BotTimelineMessage): void {
+    const filePath = this.getChatFilePath(chatId)
+    mkdirSync(this.chatsDir, { recursive: true })
+    appendFileSync(filePath, `${JSON.stringify(message)}\n`, 'utf-8')
+  }
+
+  updateChatMessage(chatId: string, message: BotTimelineMessage): void {
+    const messages = this.readChatMessages(chatId, 2000)
+    const idx = messages.findIndex((m) => m.id === message.id)
+    if (idx === -1) {
+      this.appendChatMessage(chatId, message)
+      return
+    }
+    messages[idx] = message
+    const filePath = this.getChatFilePath(chatId)
+    const content = messages.map((m) => JSON.stringify(m)).join('\n') + '\n'
+    writeFileAtomic(filePath, content)
+  }
+
+  readChatMessages(chatId: string, limit = 200): BotTimelineMessage[] {
+    const filePath = this.getChatFilePath(chatId)
+    if (!existsSync(filePath)) return []
+    try {
+      const lines = readFileSync(filePath, 'utf-8')
+        .split(/\r?\n/)
+        .filter((l) => l.trim().length > 0)
+      const slice = limit > 0 ? lines.slice(-limit) : lines
+      const items: BotTimelineMessage[] = []
+      for (const line of slice) {
+        try {
+          items.push(JSON.parse(line) as BotTimelineMessage)
+        } catch {
+          // ignore corrupted line
+        }
+      }
+      return items
+    } catch {
+      return []
+    }
+  }
+
+  clearChatMessages(chatId: string): void {
+    const filePath = this.getChatFilePath(chatId)
+    if (existsSync(filePath)) {
+      writeFileAtomic(filePath, '')
+    }
+  }
+
+  loadUnreadCounts(): Record<string, number> {
+    const raw = readJsonSafe<Record<string, number>>(this.unreadPath, {})
+    return raw && typeof raw === 'object' ? raw : {}
+  }
+
+  saveUnreadCounts(counts: Record<string, number>): void {
+    writeJsonAtomic(this.unreadPath, counts)
+  }
+
+  buildChatPreviews(
+    chatIds: string[],
+    unreadCounts: Record<string, number>
+  ): Record<string, BotChatPreview> {
+    const previews: Record<string, BotChatPreview> = {}
+    for (const chatId of chatIds) {
+      const recent = this.readChatMessages(chatId, 10)
+      let lastText = ''
+      let lastAt = 0
+      let lastSender: string | undefined
+      for (let i = recent.length - 1; i >= 0; i--) {
+        const msg = recent[i]
+        if (msg.kind === 'bot') {
+          lastText = msg.content.replace(/\s+/g, ' ').trim().slice(0, 80)
+          lastAt = msg.completedAt ?? msg.createdAt
+          lastSender = msg.botName
+          break
+        }
+        if (msg.kind === 'user') {
+          lastText = msg.content.replace(/\s+/g, ' ').trim().slice(0, 80)
+          lastAt = msg.createdAt
+          lastSender = '我'
+          break
+        }
+        if (msg.kind === 'helper_card') {
+          lastText = `[${msg.helper.title}] ${(msg.helper.resultSummary || '').slice(0, 60)}`
+          lastAt = msg.helper.endedAt ?? msg.createdAt
+          lastSender = msg.helper.botName
+          break
+        }
+      }
+      previews[chatId] = {
+        chatId,
+        lastMessageText: lastText,
+        lastMessageAt: lastAt,
+        lastSenderName: lastSender,
+        unreadCount: unreadCounts[chatId] ?? 0
+      }
+    }
+    return previews
+  }
+}

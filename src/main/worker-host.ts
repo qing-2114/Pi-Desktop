@@ -1,9 +1,10 @@
 import { execFile } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { app, BrowserWindow, utilityProcess, type UtilityProcess } from 'electron'
+import { app, BrowserWindow, Notification, utilityProcess, type UtilityProcess } from 'electron'
 import type {
   AppEvent,
+  DesktopNotificationPayload,
   WorkerInboundMessage,
   WorkerOutboundMessage
 } from '../shared/protocol'
@@ -109,6 +110,10 @@ export class WorkerHost {
         }
 
         if (msg.kind === 'event') {
+          if (msg.event.type === 'desktop.notify') {
+            this.showDesktopNotification(msg.event.payload)
+            return
+          }
           this.broadcastEvent(msg.event)
           return
         }
@@ -252,6 +257,38 @@ export class WorkerHost {
       clearTimeout(entry.timer)
       entry.reject(err)
       this.pending.delete(id)
+    }
+  }
+
+  showDesktopNotification(payload: DesktopNotificationPayload): void {
+    if (!Notification.isSupported()) return
+    try {
+      const notif = new Notification({
+        title: payload.title || 'Pi Desktop',
+        body: payload.body || '',
+        silent: false
+      })
+      notif.on('click', () => {
+        const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())
+        if (win) {
+          if (win.isMinimized()) win.restore()
+          win.show()
+          win.focus()
+        }
+        if (payload.navigateTo) {
+          this.broadcastEvent({
+            type: 'plugin.event',
+            pluginId: payload.pluginId ?? 'pi-bot',
+            event: 'notification.clicked',
+            payload: payload.navigateTo,
+            seq: 0,
+            timestamp: Date.now()
+          })
+        }
+      })
+      notif.show()
+    } catch (err) {
+      console.error('[pi-main] Failed to show desktop notification:', err)
     }
   }
 

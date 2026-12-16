@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useAppStore } from '@/stores/app-store'
 import { bootstrapDesktopRuntime } from '@/services/session-runtime'
 import { resolveTheme } from '@/utils/format'
@@ -14,12 +14,81 @@ import { ToastStack } from '@/components/ExtensionUI/ToastStack'
 import { SettingsModal } from '@/components/Settings/SettingsModal'
 import { FileContextMenuHost } from '@/components/common/FileContextMenu'
 import { useRightPanelStore } from '@/stores/right-panel-store'
+import { getMainViews, isPluginEnabled } from '@/plugins/registry'
+import { createPluginContext } from '@/plugins/context'
+import { useSubagentStore } from '@/plugins/pi-subagent/subagent-store'
+import {
+  SubagentPageHeader,
+  SubagentSwitcherPill
+} from '@/plugins/pi-subagent/SubagentTopRightWidget'
 
 export function App() {
   const theme = useAppStore((s) => s.settings.theme)
   const fontSize = useAppStore((s) => s.settings.fontSize)
+  const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
+  const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
+  const activeMainViewId = useAppStore((s) => s.activeMainViewId)
+  const setActiveMainViewId = useAppStore((s) => s.setActiveMainViewId)
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
   const sidebarOpen = useAppStore((s) => s.sidebarOpen)
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen)
+
+  const mainViews = useMemo(
+    () => getMainViews(enabledPlugins, deletedPlugins),
+    [enabledPlugins, deletedPlugins]
+  )
+  const activeMainView = useMemo(() => {
+    if (!activeMainViewId) return null
+    return (
+      mainViews.find((v) => `${v.pluginId}:${v.id}` === activeMainViewId) ?? null
+    )
+  }, [activeMainViewId, mainViews])
+
+  useEffect(() => {
+    if (activeMainViewId && !activeMainView) {
+      setActiveMainViewId(null)
+    }
+  }, [activeMainViewId, activeMainView, setActiveMainViewId])
+
+  const piSubagentEnabled = isPluginEnabled(
+    'pi-subagent',
+    enabledPlugins,
+    deletedPlugins
+  )
+  const subagentRunsById = useSubagentStore((s) => s.runsById)
+  const subagentSessionsById = useSubagentStore((s) => s.sessionsById)
+  const viewedSubagentId = useSubagentStore((s) =>
+    activeSessionId ? (s.viewingSubagentByParent[activeSessionId] ?? null) : null
+  )
+  const setSubagentModel = useSubagentStore((s) => s.setSubagentModel)
+  const setSubagentThinking = useSubagentStore((s) => s.setSubagentThinking)
+
+  const parentSubagentRuns = useMemo(() => {
+    if (!piSubagentEnabled || !activeSessionId) return []
+    return Object.values(subagentRunsById)
+      .filter((r) => r.parentSessionId === activeSessionId)
+      .sort((a, b) => {
+        const aRunning = a.status === 'running' || a.status === 'pending' ? 0 : 1
+        const bRunning = b.status === 'running' || b.status === 'pending' ? 0 : 1
+        if (aRunning !== bRunning) return aRunning - bRunning
+        return b.createdAt - a.createdAt
+      })
+  }, [piSubagentEnabled, activeSessionId, subagentRunsById])
+
+  const runningSubagentCount = useMemo(
+    () =>
+      parentSubagentRuns.filter(
+        (r) => r.status === 'running' || r.status === 'pending'
+      ).length,
+    [parentSubagentRuns]
+  )
+
+  const viewedSubagentRun =
+    piSubagentEnabled && viewedSubagentId
+      ? (subagentRunsById[viewedSubagentId] ?? null)
+      : null
+  const viewedSubagentSession =
+    viewedSubagentRun ? (subagentSessionsById[viewedSubagentRun.id] ?? null) : null
 
   // Bootstrap Electron Pi SDK runtime (no-op in pure browser mock preview)
   useEffect(() => {
@@ -65,33 +134,76 @@ export function App() {
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Left Sidebar (inline on desktop, overlay drawer on mobile) */}
-      {sidebarOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-30 bg-black/40 md:hidden"
-            onClick={() => setSidebarOpen(false)}
+      {activeMainView ? (
+        <div className="flex min-w-0 flex-1 overflow-hidden">
+          <activeMainView.component
+            ctx={createPluginContext(activeMainView.pluginId)}
           />
-          <div className="fixed inset-y-0 left-0 z-40 md:static md:z-auto">
-            <Sidebar />
+        </div>
+      ) : (
+        <>
+          {/* Left Sidebar (inline on desktop, overlay drawer on mobile) */}
+          {sidebarOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-30 bg-black/40 md:hidden"
+                onClick={() => setSidebarOpen(false)}
+              />
+              <div className="fixed inset-y-0 left-0 z-40 md:static md:z-auto">
+                <Sidebar />
+              </div>
+            </>
+          )}
+
+          {/* Right of Left Sidebar: TopBar spanning above [Center Chat | RightSidebar] */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <TopBar />
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              {/* Center Column: ChatView + Composer (or active Subagent Session Page) */}
+              <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+                {viewedSubagentRun && viewedSubagentSession ? (
+                  <>
+                    <SubagentPageHeader
+                      parentSessionId={activeSessionId}
+                      run={viewedSubagentRun}
+                      allRuns={parentSubagentRuns}
+                      runningCount={runningSubagentCount}
+                    />
+                    <ChatView sessionOverride={viewedSubagentSession} />
+                    <Composer
+                      sessionOverride={viewedSubagentSession}
+                      placeholderOverride={`向 Subagent「${viewedSubagentRun.agentName}」发送消息，继续追问或插话...`}
+                      onSelectModelOverride={(m) =>
+                        setSubagentModel(viewedSubagentSession.id, m)
+                      }
+                      onSelectThinkingOverride={(lvl) =>
+                        setSubagentThinking(viewedSubagentSession.id, lvl)
+                      }
+                    />
+                  </>
+                ) : (
+                  <>
+                    {piSubagentEnabled && parentSubagentRuns.length > 0 && (
+                      <SubagentSwitcherPill
+                        parentSessionId={activeSessionId}
+                        runs={parentSubagentRuns}
+                        runningCount={runningSubagentCount}
+                        activeSubagentId={null}
+                        floating
+                      />
+                    )}
+                    <ChatView />
+                    <Composer />
+                  </>
+                )}
+              </main>
+
+              {/* Resizable Right Workbench Sidebar */}
+              <RightSidebar />
+            </div>
           </div>
         </>
       )}
-
-      {/* Right of Left Sidebar: TopBar spanning above [Center Chat | RightSidebar] */}
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <TopBar />
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          {/* Center Column: ChatView + Composer */}
-          <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
-            <ChatView />
-            <Composer />
-          </main>
-
-          {/* Resizable Right Workbench Sidebar */}
-          <RightSidebar />
-        </div>
-      </div>
 
       {/* Overlays: Extension UI Modal, Session Tree, Settings, Add Workspace, Context Menu, Toast Stack */}
       <ExtensionUIModal />

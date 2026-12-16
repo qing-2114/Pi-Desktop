@@ -22,6 +22,7 @@ export interface RendererPluginContext {
   notify(message: string, level?: 'info' | 'success' | 'warning' | 'error', title?: string): void
   openPanel(panelId: string): void
   insertPrompt(text: string, autoSubmit?: boolean): void
+  setActiveMainView?: (viewId: string | null) => void
 }
 
 export interface ToolCardProps {
@@ -53,10 +54,19 @@ export interface SlashCommandDefinition {
   run(args: string, ctx: RendererPluginContext): void | Promise<void>
 }
 
+export interface PluginMainViewDefinition {
+  id: string
+  label: string
+  icon: ComponentType<{ className?: string }>
+  useBadgeCount?: () => number
+  component: ComponentType<{ ctx: RendererPluginContext }>
+}
+
 export interface RendererPlugin {
   manifest: PluginManifest
   toolRenderers?: Record<string, ComponentType<ToolCardProps>>
   panels?: PluginPanelDefinition[]
+  mainViews?: PluginMainViewDefinition[]
   slashCommands?: SlashCommandDefinition[]
   sidebarTopSlot?: ComponentType<{ ctx: RendererPluginContext }>
   settingsTab?: ComponentType<{ ctx: RendererPluginContext }>

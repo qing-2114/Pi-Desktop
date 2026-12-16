@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  Brain,
   FileText,
   GitBranch,
   Globe,
@@ -7,6 +8,7 @@ import {
   MessageSquare,
   Minimize2,
   PanelRightClose,
+  Puzzle,
   Terminal
 } from 'lucide-react'
 import { useAppStore } from '@/stores/app-store'
@@ -15,6 +17,8 @@ import {
   useRightPanelStore,
   type RightPanelMode
 } from '@/stores/right-panel-store'
+import { createPluginContext } from '@/plugins/context'
+import { getRightPanels } from '@/plugins/registry'
 import { FilePreviewWorkspace } from './FilePreviewWorkspace'
 import { GitPanel } from './GitPanel'
 import { SideSessionPanel } from './SideSessionPanel'
@@ -29,8 +33,19 @@ function getMaxRightWidth(): number {
   )
 }
 
+function resolvePluginPanelIcon(icon: string): typeof FileText {
+  switch (icon) {
+    case 'brain':
+      return Brain
+    default:
+      return Puzzle
+  }
+}
+
+const BUILTIN_MODES = new Set(['files', 'git', 'side-chat', 'browser', 'terminal'])
+
 export function RightSidebar() {
-  const { workspaces, sessions, activeSessionId, activeWorkspaceId } = useAppStore()
+  const { workspaces, sessions, activeSessionId, activeWorkspaceId, settings } = useAppStore()
   const {
     open,
     width,
@@ -54,6 +69,20 @@ export function RightSidebar() {
   )
   const cwd = activeSession?.cwd || workspace?.path
   const sideSession = activeSessionId ? sideSessionsByParent[activeSessionId] : undefined
+
+  const pluginRightPanels = useMemo(
+    () => getRightPanels(settings.enabledPlugins, settings.deletedPlugins),
+    [settings.enabledPlugins, settings.deletedPlugins]
+  )
+
+  // If the active mode is a plugin panel that was disabled/deleted, fall back to 'files'
+  useEffect(() => {
+    if (BUILTIN_MODES.has(activeMode)) return
+    const stillExists = pluginRightPanels.some((p) => p.id === activeMode)
+    if (!stillExists) {
+      setActiveMode('files')
+    }
+  }, [activeMode, pluginRightPanels, setActiveMode])
 
   // Keep Browser & Terminal mounted once visited so shell/webpage state persists across tab switches
   const [browserMounted, setBrowserMounted] = useState(activeMode === 'browser')
@@ -173,8 +202,15 @@ export function RightSidebar() {
       id: 'terminal',
       label: '终端',
       icon: Terminal
-    }
+    },
+    ...pluginRightPanels.map((panel) => ({
+      id: panel.id as RightPanelMode,
+      label: panel.title,
+      icon: resolvePluginPanelIcon(panel.icon)
+    }))
   ]
+
+  const activePluginPanel = pluginRightPanels.find((p) => p.id === activeMode)
 
   return (
     <>
@@ -313,6 +349,11 @@ export function RightSidebar() {
               <TerminalPanel cwd={cwd} />
             </div>
           )}
+
+          {activePluginPanel && (() => {
+            const PanelComponent = activePluginPanel.component
+            return <PanelComponent ctx={createPluginContext(activePluginPanel.pluginId)} />
+          })()}
         </div>
       </section>
     </>

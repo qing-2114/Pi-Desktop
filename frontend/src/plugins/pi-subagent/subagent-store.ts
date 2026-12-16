@@ -1,0 +1,859 @@
+import { create } from 'zustand'
+import type {
+  SubagentConfigPatch,
+  SubagentPluginConfig,
+  SubagentPluginSnapshot,
+  SubagentRoleConfig,
+  SubagentRunRecord,
+  SubagentRunsRemovedEvent,
+  SubagentRunUpsertEvent
+} from '@shared/pi-subagent-types'
+import type { AppEvent } from '@shared/protocol'
+import type {
+  AssistantBlock,
+  AssistantMessage,
+  ModelInfo,
+  SessionDetail,
+  SystemNoticeMessage,
+  ThinkingLevel
+} from '@/types/models'
+import type { PendingDeltaItem } from '@/stores/app-store'
+import { useAppStore } from '@/stores/app-store'
+import { MOCK_SUBAGENT_FIXTURE } from '@/mock/seed'
+import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
+
+const DEFAULT_CONFIG: SubagentPluginConfig = {
+  maxConcurrency: 4,
+  maxParallelTasks: 8,
+  agentScope: 'both',
+  inheritParentModel: true,
+  customAgents: []
+}
+
+const FALLBACK_BUILTIN_ROLES: SubagentRoleConfig[] = [
+  {
+    name: 'scout',
+    description:
+      '快速代码库侦察专家（只读）：高效定位目标文件、核心符号、类型契约与调用链，输出高密度结构化上下文供主 Agent 或下游 Agent 直接上手。',
+    tools: ['read', 'grep', 'find', 'ls', 'bash'],
+    source: 'builtin',
+    systemPrompt: ''
+  },
+  {
+    name: 'planner',
+    description:
+      '架构与方案规划专家（只读）：基于真实代码现状与约束制定可落地、分步骤、低风险的实施方案、文件变更清单与验收标准。',
+    tools: ['read', 'grep', 'find', 'ls'],
+    source: 'builtin',
+    systemPrompt: ''
+  },
+  {
+    name: 'worker',
+    description:
+      '通用全能执行专家：具备完整读写与命令执行能力，在独立上下文中自主完成编码实现、重构、缺陷修复、测试与构建验证。',
+    source: 'builtin',
+    systemPrompt: ''
+  },
+  {
+    name: 'reviewer',
+    description:
+      '代码审查与安全审计专家（只读）：聚焦正确性、并发竞态、边界条件、类型契约、性能与安全隐患，给出带精确行号与修复建议的分级审查报告。',
+    tools: ['read', 'grep', 'find', 'ls', 'bash'],
+    source: 'builtin',
+    systemPrompt: ''
+  },
+  {
+    name: 'researcher',
+    description:
+      '深度调研与根因分析专家（只读）：擅长复杂问题根因定位、底层源码/依赖剖析、跨模块机制梳理与技术方案权衡对比。',
+    tools: ['read', 'grep', 'find', 'ls', 'bash'],
+    source: 'builtin',
+    systemPrompt: ''
+  }
+]
+
+interface SubagentState {
+  loaded: boolean
+  config: SubagentPluginConfig
+  agents: SubagentRoleConfig[]
+  runsById: Record<string, SubagentRunRecord>
+  sessionsById: Record<string, SessionDetail>
+  /** Maps parentSessionId -> currently viewed subagentSessionId (or null for main session) */
+  viewingSubagentByParent: Record<string, string | null>
+
+  fetchSnapshot: (cwd?: string) => Promise<void>
+  syncRunUpsert: (payload: SubagentRunUpsertEvent) => void
+  syncRunsRemoved: (payload: SubagentRunsRemovedEvent) => void
+  syncConfigUpdated: (payload: {
+    config: SubagentPluginConfig
+    agents: SubagentRoleConfig[]
+  }) => void
+
+  hasSubagentSessionId: (sessionId: string) => boolean
+  openSubagent: (parentSessionId: string, subagentId: string) => Promise<void>
+  closeSubagent: (parentSessionId: string) => void
+
+  setSubagentModel: (subagentId: string, model: ModelInfo) => void
+  setSubagentThinking: (subagentId: string, level: ThinkingLevel) => void
+  clearPendingUIRequest: (requestId: string) => void
+
+  updateConfig: (patch: SubagentConfigPatch, cwd?: string) => Promise<void>
+  upsertCustomAgent: (
+    agent: Partial<SubagentRoleConfig>,
+    cwd?: string
+  ) => Promise<boolean>
+  deleteCustomAgent: (name: string, cwd?: string) => Promise<void>
+  abortRun: (subagentId: string) => Promise<void>
+  dismissRun: (subagentId: string) => Promise<void>
+  clearCompletedRuns: (parentSessionId: string) => Promise<void>
+
+  applySubagentDeltaBatch: (deltas: PendingDeltaItem[]) => void
+  applySubagentBackendEvent: (event: AppEvent) => void
+}
+
+const isLiveRuntime = isElectronRuntime()
+const initialMockRuns: Record<string, SubagentRunRecord> = {}
+if (!isLiveRuntime) {
+  for (const r of MOCK_SUBAGENT_FIXTURE.runs) {
+    initialMockRuns[r.id] = r
+  }
+}
+
+export const useSubagentStore = create<SubagentState>((set, get) => ({
+  loaded: !isLiveRuntime,
+  config: DEFAULT_CONFIG,
+  agents: FALLBACK_BUILTIN_ROLES,
+  runsById: initialMockRuns,
+  sessionsById: isLiveRuntime ? {} : { ...MOCK_SUBAGENT_FIXTURE.sessions },
+  viewingSubagentByParent: {},
+
+  fetchSnapshot: async (cwd) => {
+    const api = getDesktopAPI()
+    if (!api) {
+      set({ loaded: true })
+      return
+    }
+    try {
+      const snap = await api.plugin.invoke<SubagentPluginSnapshot>(
+        'pi-subagent',
+        'getSnapshot',
+        { cwd }
+      )
+      if (!snap) return
+      const nextRuns: Record<string, SubagentRunRecord> = {}
+      for (const run of snap.runs ?? []) {
+        nextRuns[run.id] = run
+      }
+      set((s) => ({
+        loaded: true,
+        config: snap.config ?? s.config,
+        agents: snap.agents ?? s.agents,
+        runsById: nextRuns,
+        sessionsById: {
+          ...s.sessionsById,
+          ...(snap.sessions ?? {})
+        }
+      }))
+    } catch {
+      set({ loaded: true })
+    }
+  },
+
+  syncRunUpsert: (payload) => {
+    if (!payload?.run) return
+    const { run, session } = payload
+    set((s) => {
+      const nextSessions = { ...s.sessionsById }
+      if (session) {
+        const existing = nextSessions[run.id]
+        if (!existing) {
+          nextSessions[run.id] = session
+        } else if (
+          existing.status !== 'streaming' &&
+          session.messages.length >= existing.messages.length
+        ) {
+          nextSessions[run.id] = {
+            ...session,
+            pendingUIRequest: existing.pendingUIRequest ?? session.pendingUIRequest
+          }
+        }
+      }
+      return {
+        runsById: {
+          ...s.runsById,
+          [run.id]: run
+        },
+        sessionsById: nextSessions
+      }
+    })
+  },
+
+  syncRunsRemoved: (payload) => {
+    if (!payload?.runIds?.length) return
+    const removedSet = new Set(payload.runIds)
+    set((s) => {
+      const nextRuns = { ...s.runsById }
+      const nextSessions = { ...s.sessionsById }
+      const nextViewing = { ...s.viewingSubagentByParent }
+
+      for (const id of removedSet) {
+        delete nextRuns[id]
+        delete nextSessions[id]
+      }
+      for (const [parentId, viewedId] of Object.entries(nextViewing)) {
+        if (viewedId && removedSet.has(viewedId)) {
+          nextViewing[parentId] = null
+        }
+      }
+      return {
+        runsById: nextRuns,
+        sessionsById: nextSessions,
+        viewingSubagentByParent: nextViewing
+      }
+    })
+  },
+
+  syncConfigUpdated: (payload) => {
+    if (!payload) return
+    set((s) => ({
+      config: payload.config ?? s.config,
+      agents: payload.agents ?? s.agents
+    }))
+  },
+
+  hasSubagentSessionId: (sessionId) => {
+    if (!sessionId) return false
+    const s = get()
+    return (
+      Boolean(s.sessionsById[sessionId]) ||
+      Boolean(s.runsById[sessionId]) ||
+      sessionId.startsWith('subagent-')
+    )
+  },
+
+  openSubagent: async (parentSessionId, subagentId) => {
+    set((s) => ({
+      viewingSubagentByParent: {
+        ...s.viewingSubagentByParent,
+        [parentSessionId]: subagentId
+      }
+    }))
+
+    // Ensure session detail is hydrated if missing
+    const existing = get().sessionsById[subagentId]
+    const api = getDesktopAPI()
+    if (!existing && api) {
+      try {
+        const detail = await api.plugin.invoke<SessionDetail>(
+          'pi-subagent',
+          'getRunSession',
+          { sessionId: subagentId }
+        )
+        if (detail) {
+          set((s) => ({
+            sessionsById: {
+              ...s.sessionsById,
+              [subagentId]: detail
+            }
+          }))
+        }
+      } catch {
+        // ignore fetch errors
+      }
+    }
+  },
+
+  closeSubagent: (parentSessionId) => {
+    set((s) => ({
+      viewingSubagentByParent: {
+        ...s.viewingSubagentByParent,
+        [parentSessionId]: null
+      }
+    }))
+  },
+
+  setSubagentModel: (subagentId, model) => {
+    set((s) => {
+      const existing = s.sessionsById[subagentId]
+      if (!existing) return s
+      const nextModel = { provider: model.provider, id: model.id, name: model.name }
+      const nextRuns = s.runsById[subagentId]
+        ? {
+            ...s.runsById,
+            [subagentId]: {
+              ...s.runsById[subagentId],
+              model: nextModel
+            }
+          }
+        : s.runsById
+      return {
+        runsById: nextRuns,
+        sessionsById: {
+          ...s.sessionsById,
+          [subagentId]: {
+            ...existing,
+            model: nextModel
+          }
+        }
+      }
+    })
+    const api = getDesktopAPI()
+    if (api) {
+      void api.session
+        .setModel(subagentId, model.providerId ?? model.provider, model.id)
+        .catch(() => {})
+    }
+  },
+
+  setSubagentThinking: (subagentId, level) => {
+    set((s) => {
+      const existing = s.sessionsById[subagentId]
+      if (!existing) return s
+      return {
+        sessionsById: {
+          ...s.sessionsById,
+          [subagentId]: {
+            ...existing,
+            thinkingLevel: level
+          }
+        }
+      }
+    })
+    const api = getDesktopAPI()
+    if (api) {
+      void api.session.setThinking(subagentId, level).catch(() => {})
+    }
+  },
+
+  clearPendingUIRequest: (requestId) => {
+    set((s) => {
+      let changed = false
+      const nextSessions = { ...s.sessionsById }
+      for (const [id, sess] of Object.entries(nextSessions)) {
+        if (sess.pendingUIRequest?.requestId === requestId) {
+          changed = true
+          nextSessions[id] = {
+            ...sess,
+            pendingUIRequest: null,
+            status: sess.status === 'waiting_ui' ? 'streaming' : sess.status
+          }
+        }
+      }
+      return changed ? { sessionsById: nextSessions } : s
+    })
+  },
+
+  updateConfig: async (patch, cwd) => {
+    const api = getDesktopAPI()
+    if (!api) {
+      set((s) => ({ config: { ...s.config, ...patch } }))
+      return
+    }
+    try {
+      const snap = await api.plugin.invoke<SubagentPluginSnapshot>(
+        'pi-subagent',
+        'updateConfig',
+        { ...patch, cwd }
+      )
+      if (snap) {
+        set((s) => ({
+          config: snap.config ?? s.config,
+          agents: snap.agents ?? s.agents
+        }))
+      }
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `保存 Subagent 配置失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  upsertCustomAgent: async (agent, cwd) => {
+    const api = getDesktopAPI()
+    if (!api) {
+      useAppStore.getState().pushToast('自定义角色需在桌面端运行环境下保存', 'warning')
+      return false
+    }
+    try {
+      const snap = await api.plugin.invoke<SubagentPluginSnapshot>(
+        'pi-subagent',
+        'upsertCustomAgent',
+        { agent, cwd }
+      )
+      if (snap) {
+        set((s) => ({
+          config: snap.config ?? s.config,
+          agents: snap.agents ?? s.agents
+        }))
+      }
+      useAppStore.getState().pushToast(`已保存 Agent 角色「${agent.name}」`, 'success')
+      return true
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `保存角色失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+      return false
+    }
+  },
+
+  deleteCustomAgent: async (name, cwd) => {
+    const api = getDesktopAPI()
+    if (!api) return
+    try {
+      const snap = await api.plugin.invoke<SubagentPluginSnapshot>(
+        'pi-subagent',
+        'deleteCustomAgent',
+        { name, cwd }
+      )
+      if (snap) {
+        set((s) => ({
+          config: snap.config ?? s.config,
+          agents: snap.agents ?? s.agents
+        }))
+      }
+      useAppStore.getState().pushToast(`已删除自定义角色「${name}」`, 'info')
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `删除角色失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  abortRun: async (subagentId) => {
+    const api = getDesktopAPI()
+    if (!api) {
+      set((s) => {
+        const run = s.runsById[subagentId]
+        const sess = s.sessionsById[subagentId]
+        return {
+          runsById: run
+            ? {
+                ...s.runsById,
+                [subagentId]: {
+                  ...run,
+                  status: 'aborted',
+                  endedAt: Date.now(),
+                  lastActivity: '已中止'
+                }
+              }
+            : s.runsById,
+          sessionsById: sess
+            ? {
+                ...s.sessionsById,
+                [subagentId]: {
+                  ...sess,
+                  status: 'idle',
+                  statusText: '已中止'
+                }
+              }
+            : s.sessionsById
+        }
+      })
+      useAppStore.getState().pushToast('已中止该 Subagent 执行', 'warning')
+      return
+    }
+    try {
+      await api.plugin.invoke('pi-subagent', 'abortRun', { sessionId: subagentId })
+      useAppStore.getState().pushToast('已中止该 Subagent 执行', 'warning')
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `中止失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  dismissRun: async (subagentId) => {
+    const api = getDesktopAPI()
+    if (api) {
+      await api.plugin
+        .invoke('pi-subagent', 'dismissRun', { sessionId: subagentId })
+        .catch(() => {})
+    }
+    get().syncRunsRemoved({ runIds: [subagentId] })
+  },
+
+  clearCompletedRuns: async (parentSessionId) => {
+    const api = getDesktopAPI()
+    if (api) {
+      await api.plugin
+        .invoke('pi-subagent', 'clearCompletedRuns', { parentSessionId })
+        .catch(() => {})
+    } else {
+      const completedIds = Object.values(get().runsById)
+        .filter(
+          (r) =>
+            r.parentSessionId === parentSessionId &&
+            r.status !== 'running' &&
+            r.status !== 'pending'
+        )
+        .map((r) => r.id)
+      get().syncRunsRemoved({ runIds: completedIds, parentSessionId })
+    }
+  },
+
+  applySubagentDeltaBatch: (deltas) => {
+    if (deltas.length === 0) return
+    set((s) => {
+      const nextSessions = { ...s.sessionsById }
+      let changed = false
+
+      const grouped = new Map<
+        string,
+        Map<string, Map<string, { blockType: 'thinking' | 'text'; text: string }>>
+      >()
+      for (const d of deltas) {
+        let msgMap = grouped.get(d.sessionId)
+        if (!msgMap) {
+          msgMap = new Map()
+          grouped.set(d.sessionId, msgMap)
+        }
+        let blkMap = msgMap.get(d.messageId)
+        if (!blkMap) {
+          blkMap = new Map()
+          msgMap.set(d.messageId, blkMap)
+        }
+        const prev = blkMap.get(d.blockId)
+        if (prev) prev.text += d.delta
+        else blkMap.set(d.blockId, { blockType: d.blockType, text: d.delta })
+      }
+
+      for (const [sessionId, msgMap] of grouped.entries()) {
+        const sess = nextSessions[sessionId]
+        if (!sess) continue
+        changed = true
+        const nextMessages = sess.messages.map((m) => {
+          if (m.role !== 'assistant') return m
+          const blkMap = msgMap.get(m.id)
+          if (!blkMap) return m
+
+          const existingIds = new Set(m.blocks.map((b) => b.blockId))
+          const nextBlocks = m.blocks.map((b) => {
+            const item = blkMap.get(b.blockId)
+            if (!item) return b
+            if (b.type === 'thinking' || b.type === 'text') {
+              return { ...b, content: b.content + item.text }
+            }
+            return b
+          })
+
+          for (const [blockId, item] of blkMap.entries()) {
+            if (!existingIds.has(blockId)) {
+              nextBlocks.push({
+                type: item.blockType,
+                blockId,
+                content: item.text,
+                isStreaming: true
+              })
+            }
+          }
+
+          return { ...m, blocks: nextBlocks }
+        })
+        nextSessions[sessionId] = { ...sess, messages: nextMessages }
+      }
+
+      return changed ? { sessionsById: nextSessions } : s
+    })
+  },
+
+  applySubagentBackendEvent: (event) => {
+    if (!('sessionId' in event) || !event.sessionId) return
+    const targetSessionId = event.sessionId
+
+    const updateSession = (updater: (sess: SessionDetail) => SessionDetail) => {
+      set((s) => {
+        const existing = s.sessionsById[targetSessionId]
+        if (!existing) return s
+        return {
+          sessionsById: {
+            ...s.sessionsById,
+            [targetSessionId]: updater(existing)
+          }
+        }
+      })
+    }
+
+    const updateAssistantBlock = (
+      messageId: string,
+      blockId: string,
+      fn: (b: AssistantBlock) => AssistantBlock
+    ) => {
+      updateSession((sess) => ({
+        ...sess,
+        messages: sess.messages.map((m) => {
+          if (m.role !== 'assistant' || m.id !== messageId) return m
+          return {
+            ...m,
+            blocks: m.blocks.map((b) => (b.blockId === blockId ? fn(b) : b))
+          }
+        })
+      }))
+    }
+
+    switch (event.type) {
+      case 'session.status':
+        updateSession((sess) => ({
+          ...sess,
+          status: event.status,
+          statusText: event.statusText ?? sess.statusText
+        }))
+        break
+
+      case 'session.title':
+        updateSession((sess) => ({
+          ...sess,
+          title: event.title
+        }))
+        break
+
+      case 'message.user':
+        updateSession((sess) => ({
+          ...sess,
+          messages: [...sess.messages, event.message],
+          messageCount: sess.messages.length + 1,
+          updatedAt: Date.now()
+        }))
+        break
+
+      case 'message.system':
+        updateSession((sess) => ({
+          ...sess,
+          messages: [...sess.messages, event.message],
+          messageCount: sess.messages.length + 1,
+          updatedAt: Date.now()
+        }))
+        break
+
+      case 'turn.start':
+        updateSession((sess) => {
+          const msg: AssistantMessage = {
+            id: event.messageId,
+            role: 'assistant',
+            model: event.model ?? sess.model,
+            blocks: [],
+            createdAt: Date.now()
+          }
+          return {
+            ...sess,
+            messages: [...sess.messages, msg],
+            messageCount: sess.messages.length + 1,
+            updatedAt: Date.now()
+          }
+        })
+        break
+
+      case 'turn.end':
+        updateSession((sess) => ({
+          ...sess,
+          updatedAt: Date.now(),
+          messages: sess.messages.map((m) => {
+            if (m.role !== 'assistant' || m.id !== event.messageId) return m
+            return {
+              ...m,
+              completedAt: Date.now(),
+              blocks: m.blocks.map((b) =>
+                b.type === 'thinking' || b.type === 'text'
+                  ? { ...b, isStreaming: false }
+                  : b
+              )
+            }
+          })
+        }))
+        break
+
+      case 'assistant.block.start':
+        updateSession((sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) => {
+            if (m.role !== 'assistant' || m.id !== event.messageId) return m
+            return {
+              ...m,
+              blocks: [
+                ...m.blocks,
+                {
+                  type: event.blockType,
+                  blockId: event.blockId,
+                  content: '',
+                  isStreaming: true
+                }
+              ]
+            }
+          })
+        }))
+        break
+
+      case 'assistant.block.end':
+        updateAssistantBlock(event.messageId, event.blockId, (b) => {
+          if (b.type === 'thinking') {
+            return {
+              ...b,
+              isStreaming: false,
+              durationMs: event.durationMs ?? b.durationMs
+            }
+          }
+          if (b.type === 'text') {
+            return { ...b, isStreaming: false }
+          }
+          return b
+        })
+        break
+
+      case 'tool.start':
+        updateSession((sess) => ({
+          ...sess,
+          messages: sess.messages.map((m) => {
+            if (m.role !== 'assistant' || m.id !== event.messageId) return m
+            return {
+              ...m,
+              blocks: [
+                ...m.blocks,
+                {
+                  type: 'tool_call',
+                  blockId: event.blockId,
+                  toolCallId: event.toolCallId,
+                  toolName: event.toolName,
+                  args: event.args,
+                  status: 'running',
+                  partialOutput: '',
+                  startedAt: event.timestamp
+                }
+              ]
+            }
+          })
+        }))
+        break
+
+      case 'tool.update':
+        updateAssistantBlock(event.messageId, event.blockId, (b) => {
+          if (b.type !== 'tool_call') return b
+          return {
+            ...b,
+            partialOutput:
+              event.mode === 'append'
+                ? `${b.partialOutput ?? ''}${event.partialOutput}`
+                : event.partialOutput
+          }
+        })
+        break
+
+      case 'tool.end':
+        updateAssistantBlock(event.messageId, event.blockId, (b) => {
+          if (b.type !== 'tool_call') return b
+          return {
+            ...b,
+            status: event.status,
+            result: event.result,
+            resultText: event.resultText,
+            isError: event.isError,
+            meta: event.meta,
+            endedAt: event.timestamp
+          }
+        })
+        break
+
+      case 'session.usage':
+        updateSession((sess) => ({
+          ...sess,
+          usage: { ...sess.usage, ...event.usage }
+        }))
+        break
+
+      case 'session.compaction':
+        if (event.phase === 'end') {
+          const notice: SystemNoticeMessage = {
+            id: `msg-sys-cmp-${event.timestamp}`,
+            role: 'system',
+            kind: 'compaction',
+            content: event.summary
+              ? `上下文压缩完成：${event.summary.slice(0, 220)}${event.summary.length > 220 ? '…' : ''}`
+              : '会话上下文压缩完成。',
+            createdAt: event.timestamp
+          }
+          updateSession((sess) => ({
+            ...sess,
+            messages: [...sess.messages, notice],
+            messageCount: sess.messages.length + 1
+          }))
+        }
+        break
+
+      case 'ui.request':
+        updateSession((sess) => ({
+          ...sess,
+          status: 'waiting_ui',
+          statusText: `等待确认 · ${event.request.payload.title}`,
+          pendingUIRequest: event.request
+        }))
+        break
+
+      case 'ui.cancel':
+        updateSession((sess) =>
+          sess.pendingUIRequest?.requestId === event.requestId
+            ? { ...sess, pendingUIRequest: null }
+            : sess
+        )
+        break
+
+      case 'ui.status':
+        updateSession((sess) => ({
+          ...sess,
+          statusText: event.text ?? 'Ready'
+        }))
+        break
+
+      case 'ui.notify':
+        useAppStore.getState().pushToast(event.message, event.level, event.title)
+        break
+
+      case 'session.error':
+        updateSession((sess) => {
+          const last = sess.messages[sess.messages.length - 1]
+          if (last && last.role === 'assistant' && !last.completedAt) {
+            return {
+              ...sess,
+              messages: sess.messages.map((m) =>
+                m.id === last.id && m.role === 'assistant'
+                  ? {
+                      ...m,
+                      blocks: [
+                        ...m.blocks,
+                        {
+                          type: 'error',
+                          blockId: `blk-err-${event.timestamp}`,
+                          message: event.message,
+                          code: event.code
+                        }
+                      ]
+                    }
+                  : m
+              )
+            }
+          }
+          const notice: SystemNoticeMessage = {
+            id: `msg-sys-err-${event.timestamp}`,
+            role: 'system',
+            kind: 'warning',
+            content: event.message,
+            createdAt: event.timestamp
+          }
+          return { ...sess, messages: [...sess.messages, notice] }
+        })
+        break
+
+      default:
+        break
+    }
+  }
+}))

@@ -118,10 +118,11 @@ export const ToolCard = memo(function ToolCard({
   cwd: string
 }) {
   const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
+  const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
   const autoExpandRunning = useAppStore((s) => s.settings.autoExpandRunningTool)
 
   // Check if an enabled RendererPlugin takes over this toolName
-  const customMatch = getToolRenderer(block.toolName, enabledPlugins)
+  const customMatch = getToolRenderer(block.toolName, enabledPlugins, deletedPlugins)
   if (customMatch) {
     const CustomRenderer = customMatch.renderer
     return (

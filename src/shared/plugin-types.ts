@@ -4,11 +4,17 @@ import type {
   SessionDetail,
   SessionSource,
   SessionSummary,
+  SessionUsage,
   SystemNoticeMessage,
   ThinkingLevel,
   Workspace
 } from './models'
-import type { AppEvent, CreateSessionRequest, SendPromptRequest } from './protocol'
+import type {
+  AppEvent,
+  CreateSessionRequest,
+  DesktopNotificationPayload,
+  SendPromptRequest
+} from './protocol'
 
 export interface JsonSchemaProperty {
   type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'
@@ -54,8 +60,16 @@ export interface AppToolDefinition {
   name: string
   label: string
   description: string
-  /** Optional session scope filter; defaults to 'all' */
-  scope?: 'all' | 'feishu'
+  /** Optional session scope filter; defaults to 'all'. 'main_only' excludes child subagent sessions. 'non_bot' excludes pi-bot. 'main_only_non_bot' excludes pi-bot, subagent, and ephemeral side sessions. 'pi-bot' restricts strictly to pi-bot sessions. */
+  scope?: 'all' | 'feishu' | 'main_only' | 'non_bot' | 'main_only_non_bot' | 'pi-bot'
+  /** Optional fine-grained per-session predicate checked when mounting tools */
+  matchSession?: (meta: {
+    sessionId: string
+    workspaceId?: string
+    source?: SessionSource
+    isSubagent?: boolean
+    isEphemeral?: boolean
+  }) => boolean
   parameters: JsonSchemaObject
   execute(args: Record<string, unknown>, ctx: AppToolExecutionContext): Promise<AppToolResult>
 }
@@ -66,14 +80,58 @@ export interface PluginStorage {
   delete(key: string): Promise<void>
 }
 
+export interface CreateSubagentSessionRequest {
+  id?: string
+  parentSessionId: string
+  roleName: string
+  title: string
+  cwd?: string
+  tools?: string[]
+  excludeTools?: string[]
+  systemPrompt?: string
+  model?: { provider: string; id: string }
+  thinkingLevel?: ThinkingLevel
+}
+
+export interface RunSessionPromptResult {
+  status: 'completed' | 'failed' | 'aborted'
+  finalText: string
+  errorMessage?: string
+  turns: number
+  toolCallCount: number
+  model?: { provider: string; id: string; name: string }
+  usage?: SessionUsage
+  toolCalls?: Array<{
+    toolName: string
+    args: Record<string, unknown>
+    status: string
+    resultText?: string
+    startedAt: number
+    endedAt?: number
+  }>
+}
+
 export interface WorkerPluginHostAPI {
+  getAgentDir(): string
   listWorkspaces(): Workspace[]
   listModels(): ModelInfo[]
   getSettings(): AppSettings
   listSessions(workspaceId?: string): SessionSummary[]
   getSession(sessionId: string): Promise<SessionDetail>
+  getSessionUsage(sessionId: string): Promise<SessionUsage | null>
   createSession(req: CreateSessionRequest): Promise<SessionDetail>
+  createSubagentSession(req: CreateSubagentSessionRequest): Promise<SessionDetail>
+  disposeSession(sessionId: string): Promise<void>
+  deleteSession(sessionId: string): Promise<void>
+  compactSession(sessionId: string, customInstructions?: string): Promise<void>
+  setSessionModel(sessionId: string, provider: string, modelId: string): Promise<void>
+  setSessionThinking(sessionId: string, level: ThinkingLevel): Promise<void>
   prompt(req: SendPromptRequest): Promise<void>
+  runSessionPromptAndWait(
+    sessionId: string,
+    text: string,
+    signal?: AbortSignal
+  ): Promise<RunSessionPromptResult>
   followUp(sessionId: string, text: string): Promise<void>
   steer(sessionId: string, text: string): Promise<void>
   abort(sessionId: string): Promise<void>
@@ -81,6 +139,7 @@ export interface WorkerPluginHostAPI {
     sessionId: string,
     notice: Omit<SystemNoticeMessage, 'id' | 'role' | 'createdAt'>
   ): void
+  notifyDesktop(payload: DesktopNotificationPayload): void
   completeText(params: {
     providerId?: string
     modelId?: string
@@ -94,6 +153,7 @@ export interface WorkerPluginHostAPI {
 
 export interface WorkerPluginContext {
   pluginId: string
+  pluginDataDir: string
   storage: PluginStorage
   emit(event: string, payload: unknown, sessionId?: string): void
   getSessionCwd(sessionId: string): string | undefined
@@ -107,7 +167,13 @@ export interface WorkerPlugin {
   onEvent?: (event: AppEvent, ctx: WorkerPluginContext) => void | Promise<void>
   systemPromptSection?: (
     cwd: string,
-    meta?: { sessionId: string; source?: SessionSource }
+    meta?: {
+      sessionId: string
+      workspaceId?: string
+      source?: SessionSource
+      isSubagent?: boolean
+      isEphemeral?: boolean
+    }
   ) => string | undefined
   onActivate?: (ctx: WorkerPluginContext) => void | Promise<void>
   onDeactivate?: () => void | Promise<void>

@@ -218,6 +218,8 @@ export interface CreatePiSessionParams {
   modelRuntime: PiModelRuntimeAdapter
   model?: { providerId: string; modelId: string }
   thinkingLevel?: ThinkingLevel
+  tools?: string[]
+  excludeTools?: string[]
   customTools?: AppToolDefinition[]
   systemPromptAdditions?: string[]
   getGlobalAgentsFile?: () => { path: string; content: string }
@@ -757,6 +759,11 @@ export class PiSessionHandle {
       modelRuntime: params.modelRuntime.raw,
       model: resolvedModel,
       thinkingLevel: params.thinkingLevel ?? 'medium',
+      tools: params.tools && params.tools.length > 0 ? params.tools : undefined,
+      excludeTools:
+        params.excludeTools && params.excludeTools.length > 0
+          ? params.excludeTools
+          : undefined,
       customTools: customTools.length > 0 ? customTools : undefined,
       resourceLoader,
       sessionManager,
@@ -785,6 +792,13 @@ export class PiSessionHandle {
 
   get isStreaming(): boolean {
     return this.session.isStreaming
+  }
+
+  get lastRunStatus(): { hadError: boolean; wasAborted: boolean } {
+    return {
+      hadError: this.hadError,
+      wasAborted: this.wasAborted
+    }
   }
 
   get currentModel(): { provider: string; id: string; name: string } | undefined {

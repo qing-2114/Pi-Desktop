@@ -1,14 +1,17 @@
 import { useEffect } from 'react'
 import {
+  Brain,
   GitBranch,
   Globe,
   MessageSquare,
   PanelLeft,
   PanelRight,
+  Puzzle,
   Terminal
 } from 'lucide-react'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
+import { getRightPanels } from '@/plugins/registry'
 import { isElectronRuntime } from '@/services/desktop-client'
 
 export function TopBar() {
@@ -18,8 +21,13 @@ export function TopBar() {
     activeSessionId,
     activeWorkspaceId,
     sidebarOpen,
+    settings,
     toggleSidebar
   } = useAppStore()
+  const pluginRightPanels = getRightPanels(
+    settings.enabledPlugins,
+    settings.deletedPlugins
+  )
   const {
     open: rightOpen,
     activeMode,
@@ -168,6 +176,27 @@ export function TopBar() {
         >
           <Terminal className="h-4 w-4" />
         </button>
+
+        {pluginRightPanels.map((panel) => {
+          const Icon = panel.icon === 'brain' ? Brain : Puzzle
+          const active = rightOpen && activeMode === panel.id
+          return (
+            <button
+              key={panel.id}
+              type="button"
+              onClick={() => (active ? toggleRightOpen() : openMode(panel.id))}
+              title={panel.title}
+              aria-label={panel.title}
+              className={`inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors ${
+                active
+                  ? 'bg-[var(--bg-surface-hover)] text-[var(--accent)]'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+              }`}
+            >
+              <Icon className="h-4 w-4" />
+            </button>
+          )
+        })}
 
         <button
           type="button"

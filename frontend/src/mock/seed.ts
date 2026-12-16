@@ -1,3 +1,7 @@
+import {
+  buildDemoSubagentFixture,
+  DEMO_SUBAGENT_PARENT_SESSION_ID
+} from '@shared/pi-subagent-demo'
 import type {
   AppSettings,
   ModelInfo,
@@ -28,6 +32,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCollapseThinking: true,
   autoExpandRunningTool: true,
   enabledPlugins: {
+    'pi-bot': true,
+    'pi-subagent': true,
     'pi-im': true,
     'demo-checklist': true,
     'git-diff-lens': true,
@@ -193,7 +199,124 @@ export const MOCK_WORKSPACES: Workspace[] = [
   }
 ]
 
+const demoSubagentFixture = buildDemoSubagentFixture({
+  parentSessionId: DEMO_SUBAGENT_PARENT_SESSION_ID,
+  workspaceId: 'ws-pi-app',
+  cwd: 'D:\\WorkSpace\\Pi-App',
+  model: {
+    provider: 'Anthropic',
+    id: 'claude-sonnet-4-20250514',
+    name: 'Claude Sonnet 4'
+  },
+  baseTime: now
+})
+
+export const MOCK_SUBAGENT_FIXTURE = demoSubagentFixture
+
 export const MOCK_SESSIONS: SessionDetail[] = [
+  {
+    id: DEMO_SUBAGENT_PARENT_SESSION_ID,
+    workspaceId: 'ws-pi-app',
+    cwd: 'D:\\WorkSpace\\Pi-App',
+    title: '多 Agent 协作演示（并行侦察 / 编码 / 审查）',
+    status: 'idle',
+    model: {
+      provider: 'Anthropic',
+      id: 'claude-sonnet-4-20250514',
+      name: 'Claude Sonnet 4'
+    },
+    thinkingLevel: 'medium',
+    messageCount: 2,
+    createdAt: now - 2 * min,
+    updatedAt: now - 5 * 1000,
+    usage: {
+      inputTokens: 4490,
+      outputTokens: 560,
+      contextUsed: 5050,
+      contextWindow: 200000
+    },
+    statusText: 'Ready',
+    messages: [
+      {
+        id: 'msg-demo-sub-u1',
+        role: 'user',
+        content:
+          '请帮我并行拆解以下任务：1）侦察插件宿主与子会话生命周期实现；2）补充并发调度中的 Abort 取消信号传播；3）审查事件流隔离与防递归边界。',
+        createdAt: now - 72 * 1000
+      },
+      {
+        id: 'msg-demo-sub-a1',
+        role: 'assistant',
+        model: {
+          provider: 'Anthropic',
+          id: 'claude-sonnet-4-20250514',
+          name: 'Claude Sonnet 4'
+        },
+        createdAt: now - 70 * 1000,
+        completedAt: now - 45 * 1000,
+        blocks: [
+          {
+            type: 'thinking',
+            blockId: 'blk-demo-sub-th1',
+            isStreaming: false,
+            durationMs: 1800,
+            content:
+              '用户的需求包含三个相对独立的维度（架构侦察、实现补丁、代码安全审计），适合通过 `subagent` 工具的并行模式分别委派给 `scout`、`worker` 和 `reviewer` 三个隔离上下文的子 Agent 协同推进。'
+          },
+          {
+            type: 'text',
+            blockId: 'blk-demo-sub-tx0',
+            isStreaming: false,
+            content:
+              '我将使用 `subagent` 并行模式，把这项任务智能分配给 3 个专职子 Agent 协同执行：\n- **scout**：快速侦察 `plugin-host.ts` 与 `session-hub.ts` 核心入口\n- **worker**：实现并发取消信号传播并校验类型\n- **reviewer**：审计事件流隔离与防递归边界'
+          },
+          {
+            type: 'tool_call',
+            blockId: 'blk-demo-sub-tc1',
+            toolCallId: 'tc-demo-subagent-1',
+            toolName: 'subagent',
+            args: {
+              tasks: [
+                {
+                  agent: 'scout',
+                  title: '侦察插件宿主与会话生命周期',
+                  task: '侦察 src/worker/plugin-host.ts 与 src/worker/session-hub.ts，梳理插件工具注册、系统提示词注入以及会话生命周期清理逻辑。'
+                },
+                {
+                  agent: 'worker',
+                  title: '实现并发调度与取消传播',
+                  task: '基于 scout 的架构梳理，补充并发任务重试与 Abort 信号传播处理，并输出核心改动 diff。'
+                },
+                {
+                  agent: 'reviewer',
+                  title: '审计并发隔离与事件状态机',
+                  task: '审查本次并发调度与子会话隔离改动，重点排查取消信号泄漏、状态竞争以及递归调用风险。'
+                }
+              ]
+            },
+            status: 'success',
+            startedAt: now - 68 * 1000,
+            endedAt: now - 49 * 1000,
+            result: demoSubagentFixture.toolDetails,
+            resultText:
+              'Parallel subagents dispatched (3 agents): scout completed, worker & reviewer in progress.',
+            meta: demoSubagentFixture.toolDetails as unknown as Record<string, unknown>
+          },
+          {
+            type: 'text',
+            blockId: 'blk-demo-sub-tx1',
+            isStreaming: false,
+            content: `已为当前任务派发 3 个独立子 Agent（**scout** 已完成，**worker** 与 **reviewer** 正在工作中）：
+
+### 交互体验指引
+1. **查看右上角实时状态**：留意本会话右上角的 **「2 个 Agent 工作中 · 共 3」** 徽章，随时掌握后台并行 Agent 数量与进度。
+2. **一键切入子 Agent 会话页**：点击右上角徽章展开列表，或直接点击上方卡片中任意一行的 **「查看会话 ↗」**，即可切换到该 Agent 的专属会话页面，查看其完整的思考过程、工具调用与 Diff。
+3. **在子会话输入框直接对话 / 插话**：进入任意 Subagent 页面后，可直接在底部输入框发送指令继续追问、引导方向，或点击顶部 **「← 返回主会话」** 随时切回。`
+          }
+        ]
+      }
+    ]
+  },
   {
     id: 'sess-demo-preview-all',
     workspaceId: 'ws-pi-app',

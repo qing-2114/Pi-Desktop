@@ -9,7 +9,7 @@ import {
   X,
   Zap
 } from 'lucide-react'
-import type { Attachment, ModelInfo, ThinkingLevel } from '@/types/models'
+import type { Attachment, ModelInfo, SessionDetail, ThinkingLevel } from '@/types/models'
 import type { SlashCommandDefinition } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
 import {
@@ -75,26 +75,56 @@ function recordRecentModel(
   return next
 }
 
-export function Composer() {
+export interface ComposerProps {
+  sessionOverride?: SessionDetail
+  placeholderOverride?: string
+  onSelectModelOverride?: (model: ModelInfo) => void
+  onSelectThinkingOverride?: (level: ThinkingLevel) => void
+}
+
+export function Composer({
+  sessionOverride,
+  placeholderOverride,
+  onSelectModelOverride,
+  onSelectThinkingOverride
+}: ComposerProps = {}) {
   const {
     activeSessionId,
     sessions,
     models,
     settings,
-    composerDraft,
+    composerDraft: storeComposerDraft,
     composerAutoSubmitNonce,
     inlinePickerMode,
     inlinePickerQuery,
     openInlinePicker,
     piDynamicCommands,
     setPiDynamicCommands,
-    setComposerDraft,
+    setComposerDraft: setStoreComposerDraft,
     setSessionModel,
     setSessionThinking,
     pushToast
   } = useAppStore()
 
-  const session = sessions[activeSessionId]
+  const isOverride = Boolean(sessionOverride)
+  const [localDrafts, setLocalDrafts] = useState<Record<string, string>>({})
+  const session = sessionOverride ?? sessions[activeSessionId]
+  const effectiveSessionId = session?.id ?? activeSessionId
+
+  const composerDraft = isOverride
+    ? (localDrafts[effectiveSessionId] ?? '')
+    : storeComposerDraft
+
+  const setComposerDraft = useCallback(
+    (next: string) => {
+      if (isOverride) {
+        setLocalDrafts((prev) => ({ ...prev, [effectiveSessionId]: next }))
+      } else {
+        setStoreComposerDraft(next)
+      }
+    },
+    [isOverride, effectiveSessionId, setStoreComposerDraft]
+  )
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [slashIndex, setSlashIndex] = useState(0)
   const [pickerIndex, setPickerIndex] = useState(0)
@@ -126,21 +156,29 @@ export function Composer() {
   const handleSelectModelAndRemember = useCallback(
     (m: ModelInfo) => {
       if (!session) return
-      setSessionModel(session.id, m)
+      if (onSelectModelOverride) {
+        onSelectModelOverride(m)
+      } else {
+        setSessionModel(session.id, m)
+      }
       setRecentModels(recordRecentModel(m.provider, m.id, session.thinkingLevel))
     },
-    [session, setSessionModel]
+    [session, onSelectModelOverride, setSessionModel]
   )
 
   const handleSelectThinkingAndRemember = useCallback(
     (lvl: ThinkingLevel) => {
       if (!session) return
-      setSessionThinking(session.id, lvl)
+      if (onSelectThinkingOverride) {
+        onSelectThinkingOverride(lvl)
+      } else {
+        setSessionThinking(session.id, lvl)
+      }
       if (session.model) {
         setRecentModels(recordRecentModel(session.model.provider, session.model.id, lvl))
       }
     },
-    [session, setSessionThinking]
+    [session, onSelectThinkingOverride, setSessionThinking]
   )
 
   // Global shortcuts: Alt+M (model picker), Alt+T (thinking picker)
@@ -196,7 +234,7 @@ export function Composer() {
 
   // Lazily fetch Pi SDK dynamic slash commands (extensions, prompt templates, skills) for the active session
   useEffect(() => {
-    if (!activeSessionId) return
+    if (isOverride || !activeSessionId) return
     if (piDynamicCommands[activeSessionId] !== undefined) return
     const api = getDesktopAPI()
     if (!api) return
@@ -214,7 +252,7 @@ export function Composer() {
     return () => {
       cancelled = true
     }
-  }, [activeSessionId, piDynamicCommands, setPiDynamicCommands])
+  }, [isOverride, activeSessionId, piDynamicCommands, setPiDynamicCommands])
 
   useEffect(() => {
     if (!contextOpen) return
@@ -258,11 +296,20 @@ export function Composer() {
     Array<SlashCommandDefinition & { pluginId?: string }>
   >(() => {
     const builtinNames = new Set(builtinCommands.map((c) => c.name.toLowerCase()))
-    const pluginCmds = getPluginSlashCommands(settings.enabledPlugins)
+    const pluginCmds = getPluginSlashCommands(
+      settings.enabledPlugins,
+      settings.deletedPlugins
+    )
     const dynamicRaw = activeSessionId ? (piDynamicCommands[activeSessionId] ?? []) : []
     const dynamicCmds = mapPiDynamicCommands(dynamicRaw, builtinNames)
     return [...builtinCommands, ...pluginCmds, ...dynamicCmds]
-  }, [activeSessionId, builtinCommands, piDynamicCommands, settings.enabledPlugins])
+  }, [
+    activeSessionId,
+    builtinCommands,
+    piDynamicCommands,
+    settings.enabledPlugins,
+    settings.deletedPlugins
+  ])
 
   // Detect active inline picker: either explicitly opened (via /model, /thinking, Alt+M, Alt+T)
   // or live while typing `/model ...` or `/thinking ...` with a space.
@@ -563,9 +610,10 @@ export function Composer() {
     void sendPrompt(session.id, raw || '请查看我发送的附件', currentAttachments)
   }
 
-  // Handle plugin autoSubmit request
+  // Handle plugin autoSubmit request (main session only)
   const lastNonceRef = useRef(composerAutoSubmitNonce)
   useEffect(() => {
+    if (isOverride) return
     if (composerAutoSubmitNonce !== lastNonceRef.current) {
       lastNonceRef.current = composerAutoSubmitNonce
       if (composerDraft.trim()) {
@@ -573,7 +621,7 @@ export function Composer() {
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [composerAutoSubmitNonce])
+  }, [composerAutoSubmitNonce, isOverride])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (activeInlinePicker) {
@@ -973,7 +1021,8 @@ export function Composer() {
             placeholder={
               isStreaming
                 ? '运行中：Enter 立即插话，Ctrl+Enter 排队追问...'
-                : '输入指令，键入 / 唤起命令，支持粘贴图片或添加附件...'
+                : (placeholderOverride ??
+                  '输入指令，键入 / 唤起命令，支持粘贴图片或添加附件...')
             }
             className="block max-h-48 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />

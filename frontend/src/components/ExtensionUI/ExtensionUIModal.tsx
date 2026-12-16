@@ -1,11 +1,28 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { AlertTriangle, Check, Code2, HelpCircle, X } from 'lucide-react'
+import type { UIResponse } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
+import { useSubagentStore } from '@/plugins/pi-subagent/subagent-store'
 
 export function ExtensionUIModal() {
-  const session = useAppStore((s) => s.sessions[s.activeSessionId])
-  const respondExtensionUI = useAppStore((s) => s.respondExtensionUI)
-  const request = session?.pendingUIRequest
+  const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const mainSession = useAppStore((s) => s.sessions[s.activeSessionId])
+  const rawRespondExtensionUI = useAppStore((s) => s.respondExtensionUI)
+  const viewedSubagentId = useSubagentStore(
+    (s) => s.viewingSubagentByParent[activeSessionId] ?? null
+  )
+  const subagentSession = useSubagentStore((s) =>
+    viewedSubagentId ? s.sessionsById[viewedSubagentId] : undefined
+  )
+  const clearSubagentUI = useSubagentStore((s) => s.clearPendingUIRequest)
+  const respondExtensionUI = useCallback(
+    (requestId: string, response: UIResponse) => {
+      clearSubagentUI(requestId)
+      rawRespondExtensionUI(requestId, response)
+    },
+    [clearSubagentUI, rawRespondExtensionUI]
+  )
+  const request = subagentSession?.pendingUIRequest ?? mainSession?.pendingUIRequest
 
   const [selectedVal, setSelectedVal] = useState('')
   const [inputVal, setInputVal] = useState('')

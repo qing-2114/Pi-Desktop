@@ -11,9 +11,8 @@ models/models-store.json
 models/models.json
 models/meta.json
 sessions/
-plugins/_pi-agent/
-plugins/app-settings.json
-plugins/*/storage.json
+/plugins/*
+!/plugins/.gitkeep
 
 # OS / Editor
 .DS_Store

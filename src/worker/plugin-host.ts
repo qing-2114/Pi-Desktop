@@ -10,7 +10,10 @@ import type {
   WorkerPluginHostAPI
 } from '../shared/plugin-types'
 import type { AppEvent, GlobalEventPayload } from '../shared/protocol'
+import { createPiBotWorkerPlugin } from './plugins/pi-bot'
 import { createPiImWorkerPlugin } from './plugins/pi-im'
+import { createPiMemoryWorkerPlugin } from './plugins/pi-memory'
+import { createPiSubagentWorkerPlugin } from './plugins/pi-subagent'
 import type { WorkerStateStore } from './state-store'
 
 interface ChecklistItem {
@@ -195,9 +198,27 @@ export class WorkerPluginHost {
   }
 
   private registerBuiltins(): void {
+    const piBotPlugin = createPiBotWorkerPlugin()
+    this.plugins.set(piBotPlugin.manifest.id, piBotPlugin)
+    this.contexts.set(piBotPlugin.manifest.id, this.buildContext(piBotPlugin.manifest.id))
+
+    const piSubagentPlugin = createPiSubagentWorkerPlugin()
+    this.plugins.set(piSubagentPlugin.manifest.id, piSubagentPlugin)
+    this.contexts.set(
+      piSubagentPlugin.manifest.id,
+      this.buildContext(piSubagentPlugin.manifest.id)
+    )
+
     const piImPlugin = createPiImWorkerPlugin()
     this.plugins.set(piImPlugin.manifest.id, piImPlugin)
     this.contexts.set(piImPlugin.manifest.id, this.buildContext(piImPlugin.manifest.id))
+
+    const piMemoryPlugin = createPiMemoryWorkerPlugin()
+    this.plugins.set(piMemoryPlugin.manifest.id, piMemoryPlugin)
+    this.contexts.set(
+      piMemoryPlugin.manifest.id,
+      this.buildContext(piMemoryPlugin.manifest.id)
+    )
 
     const checklistCtx = this.buildContext('demo-checklist')
     const checklistPlugin = createDemoChecklistWorkerPlugin(() => checklistCtx)
@@ -214,6 +235,7 @@ export class WorkerPluginHost {
     const getHost = this.getHost
     return {
       pluginId,
+      pluginDataDir: join(this.pluginsDir, pluginId),
       storage: createJsonPluginStorage(this.pluginsDir, pluginId),
       emit: (event, payload, sessionId) => {
         this.emitGlobal({
@@ -353,7 +375,13 @@ export class WorkerPluginHost {
     return handler(payload, ctx)
   }
 
-  getActiveTools(meta?: { sessionId: string; source?: SessionSource }): AppToolDefinition[] {
+  getActiveTools(meta?: {
+    sessionId: string
+    workspaceId?: string
+    source?: SessionSource
+    isSubagent?: boolean
+    isEphemeral?: boolean
+  }): AppToolDefinition[] {
     const settings = this.stateStore.getSettings()
     const deleted = new Set(settings.deletedPlugins ?? [])
     const tools: AppToolDefinition[] = []
@@ -367,6 +395,17 @@ export class WorkerPluginHost {
       if (plugin.tools?.length) {
         for (const tool of plugin.tools) {
           if (tool.scope === 'feishu' && meta?.source !== 'feishu') continue
+          if (tool.scope === 'pi-bot' && meta?.source !== 'pi-bot') continue
+          if (meta?.source === 'pi-bot' && tool.scope !== 'pi-bot') continue
+          if (tool.scope === 'non_bot' && meta?.source === 'pi-bot') continue
+          if (
+            tool.scope === 'main_only_non_bot' &&
+            (meta?.source === 'pi-bot' || meta?.isSubagent || meta?.isEphemeral)
+          ) {
+            continue
+          }
+          if (tool.scope === 'main_only' && meta?.isSubagent) continue
+          if (tool.matchSession && meta && !tool.matchSession(meta)) continue
           tools.push(tool)
         }
       }
@@ -376,7 +415,13 @@ export class WorkerPluginHost {
 
   getSystemPromptSections(
     cwd: string,
-    meta?: { sessionId: string; source?: SessionSource }
+    meta?: {
+      sessionId: string
+      workspaceId?: string
+      source?: SessionSource
+      isSubagent?: boolean
+      isEphemeral?: boolean
+    }
   ): string[] {
     const settings = this.stateStore.getSettings()
     const deleted = new Set(settings.deletedPlugins ?? [])

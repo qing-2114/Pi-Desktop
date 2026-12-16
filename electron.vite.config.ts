@@ -27,7 +27,8 @@ export default defineConfig({
           /^@earendil-works\/pi-.*/,
           '@silvia-odwyer/photon-node',
           'quickjs-wasi',
-          'jiti'
+          'jiti',
+          'node:sqlite'
         ]
       }
     }

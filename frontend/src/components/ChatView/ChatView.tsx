@@ -12,6 +12,7 @@ import {
 import type {
   AssistantMessage,
   ChatMessage,
+  SessionDetail,
   SystemNoticeMessage,
   UserMessage
 } from '@/types/models'
@@ -341,9 +342,11 @@ const MessageItem = memo(function MessageItem({
   return <AssistantMessageView msg={msg} sessionId={sessionId} cwd={cwd} />
 })
 
-export function ChatView() {
+export function ChatView({ sessionOverride }: { sessionOverride?: SessionDetail } = {}) {
   const activeSessionId = useAppStore((s) => s.activeSessionId)
-  const session = useAppStore((s) => s.sessions[s.activeSessionId])
+  const storeSession = useAppStore((s) => s.sessions[s.activeSessionId])
+  const session = sessionOverride ?? storeSession
+  const effectiveSessionId = session?.id ?? activeSessionId
 
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
@@ -374,7 +377,7 @@ export function ChatView() {
   useEffect(() => {
     stickToBottomRef.current = true
     scrollToBottom(false)
-  }, [activeSessionId, scrollToBottom])
+  }, [effectiveSessionId, scrollToBottom])
 
   if (!session) return null
 

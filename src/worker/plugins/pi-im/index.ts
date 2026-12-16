@@ -285,6 +285,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
   const pendingFeishuTurns = new Map<string, PendingFeishuTurn>()
   const dispatchedTaskSessions = new Set<string>()
   const lastSessionErrors = new Map<string, string>()
+  const seenBotNotificationIds = new Set<string>()
+  const lastBotForwardAtByChat = new Map<string, number>()
 
   const toPublicConfig = (): PiImPublicConfig => ({
     appId: config.appId,
@@ -968,6 +970,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     sessionId: string,
     reason: 'done' | 'aborted' | 'error'
   ): Promise<void> => {
+    if (sessionId.startsWith('pibot-')) return
+
     const pendingTurn = pendingFeishuTurns.get(sessionId)
     if (pendingTurn) {
       pendingFeishuTurns.delete(sessionId)
@@ -990,6 +994,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     } catch {
       return
     }
+
+    if (detail.source === 'pi-bot') return
 
     const { userPrompt, assistantText, toolSummary } = extractTurnExchange(
       detail.messages,
@@ -1412,6 +1418,140 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       if (!isActive) return
       pluginCtx = ctx
 
+      if (
+        event.type === 'plugin.event' &&
+        event.pluginId === 'pi-bot' &&
+        event.event === 'bot.notification'
+      ) {
+        const p = (event.payload ?? {}) as {
+          notificationId?: string
+          botId?: string
+          botName?: string
+          chatId?: string
+          chatType?: 'dm' | 'group'
+          chatTitle?: string
+          kind?: 'reply' | 'proactive' | 'routine' | 'delegation' | 'group_update' | 'error'
+          urgency?: 'low' | 'normal' | 'high'
+          title?: string
+          summary?: string
+          forwardToFeishu?: boolean
+          forceForward?: boolean
+          timestamp?: number
+        }
+        if (!p.forwardToFeishu) return
+        const isSlacking = config.presence === 'slacking'
+        const allowHighBypass = Boolean(p.forceForward && p.urgency === 'high')
+        if (!isSlacking && !allowHighBypass) return
+        if (!larkClient || (!config.boundChatId && !config.boundOpenId)) return
+
+        const notifId = p.notificationId || `${p.chatId ?? ''}:${p.timestamp ?? Date.now()}`
+        if (seenBotNotificationIds.has(notifId)) return
+        seenBotNotificationIds.add(notifId)
+        if (seenBotNotificationIds.size > 300) {
+          const first = seenBotNotificationIds.values().next().value
+          if (first) seenBotNotificationIds.delete(first)
+        }
+
+        // Throttle bursts from same chat within 20s for automated alerts (never throttle direct replies or high urgency)
+        const chatKey = p.chatId || p.botId || 'default'
+        const now = Date.now()
+        const prevAt = lastBotForwardAtByChat.get(chatKey) ?? 0
+        if (p.urgency !== 'high' && p.kind !== 'reply' && now - prevAt < 20_000) {
+          return
+        }
+        lastBotForwardAtByChat.set(chatKey, now)
+
+        const botName = p.botName || 'Bot'
+        const chatTitle = p.chatTitle || botName
+        const summary = truncateChars(p.summary || p.title || '有新的 Bot 动态', 600)
+
+        let headerTitle = `🤖 Bot 通知 · ${botName}`
+        let headerTemplate = 'blue'
+        switch (p.kind) {
+          case 'reply':
+            headerTitle = `💬 Bot 回复 · ${botName}`
+            headerTemplate = 'blue'
+            break
+          case 'proactive':
+            headerTitle = `✨ 主动发现 · ${botName}`
+            headerTemplate = 'purple'
+            break
+          case 'routine':
+            headerTitle = `⏰ 定时完成 · ${botName}`
+            headerTemplate = 'blue'
+            break
+          case 'delegation':
+            headerTitle = `🤝 委派完成 · ${botName}`
+            headerTemplate = 'indigo'
+            break
+          case 'group_update':
+            headerTitle = `💬 群聊通知 · ${chatTitle}`
+            headerTemplate = 'turquoise'
+            break
+          case 'error':
+            headerTitle = `⚠️ Bot 异常 · ${botName}`
+            headerTemplate = 'red'
+            break
+        }
+
+        const card = {
+          config: { wide_screen_mode: true },
+          header: {
+            title: { tag: 'plain_text', content: headerTitle },
+            template: headerTemplate
+          },
+          elements: [
+            ...(p.title && p.title !== summary
+              ? [
+                  {
+                    tag: 'div',
+                    text: {
+                      tag: 'lark_md',
+                      content: `**${p.title}**`
+                    }
+                  }
+                ]
+              : []),
+            {
+              tag: 'div',
+              text: {
+                tag: 'lark_md',
+                content: summary
+              }
+            },
+            {
+              tag: 'note',
+              elements: [
+                {
+                  tag: 'plain_text',
+                  content: `来源：Pi-Bot「${chatTitle}」· ${p.chatType === 'group' ? '群聊' : '单聊'} · 摸鱼模式自动转发`
+                }
+              ]
+            }
+          ]
+        }
+
+        const fallbackText = `${headerTitle}\n${p.title ? `${p.title}\n` : ''}${summary}`
+        await sendFeishuCard(
+          { chatId: config.boundChatId, openId: config.boundOpenId },
+          card,
+          fallbackText
+        )
+
+        // Append summary-only digest to Feishu command center (never reads plugins/pi-bot/ files)
+        await enqueueNotificationForFeishuSession(ctx, {
+          timestamp: p.timestamp ?? now,
+          workspaceId: '',
+          workspaceName: `Pi-Bot · ${chatTitle}`,
+          cwd: '',
+          sessionId: p.chatId || `bot-${p.botId ?? 'unknown'}`,
+          sessionTitle: p.title || headerTitle,
+          status: p.kind === 'error' ? 'error' : 'done',
+          summary: truncateChars(`[${botName}] ${summary}`, 120)
+        })
+        return
+      }
+
       if (event.type === 'turn.start') {
         lastSessionErrors.delete(event.sessionId)
         return
@@ -1423,6 +1563,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       }
 
       if (event.type === 'ui.request') {
+        if (event.sessionId.startsWith('pibot-')) return
         const shouldNotifyFeishu =
           pendingFeishuTurns.has(event.sessionId) ||
           dispatchedTaskSessions.has(event.sessionId) ||

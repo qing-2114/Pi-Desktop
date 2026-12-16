@@ -1,0 +1,454 @@
+import { randomUUID } from 'node:crypto'
+import type { WorkerPluginHostAPI } from '../../../shared/plugin-types'
+import {
+  PI_BOT_JOURNAL_INJECT_COUNT,
+  PI_BOT_JOURNAL_INJECT_MAX_BYTES,
+  PI_BOT_MEMORY_INJECT_MAX_BYTES,
+  PI_BOT_MEMORY_MAX_ITEM_CHARS,
+  PI_BOT_MEMORY_MAX_ITEMS,
+  type BotJournalEntry,
+  type BotMemoryItem,
+  type BotModelRef,
+  type BotNoteSummary,
+  type BotProfile,
+  type BotTimelineMessage
+} from '../../../shared/pi-bot-types'
+import type { PiBotStorage } from './storage'
+
+function utf8Bytes(str: string): number {
+  return Buffer.byteLength(str, 'utf-8')
+}
+
+function truncateChars(text: string, maxChars: number): string {
+  const clean = text.replace(/\s+/g, ' ').trim()
+  const chars = Array.from(clean)
+  if (chars.length <= maxChars) return clean
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`
+}
+
+function normalizeForDedup(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '')
+    .trim()
+}
+
+export class BotMemoryManager {
+  constructor(private readonly storage: PiBotStorage) {}
+
+  // ============================================================================
+  // Layer 2: Controlled Itemized Memories (≤256 items, ≤300 chars, ≤8KB inject)
+  // ============================================================================
+
+  listMemories(botId: string): BotMemoryItem[] {
+    return this.storage
+      .loadMemories(botId)
+      .sort((a, b) => {
+        if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+        return b.updatedAt - a.updatedAt
+      })
+  }
+
+  upsertMemory(
+    botId: string,
+    input: {
+      id?: string
+      content: string
+      tags?: string[]
+      pinned?: boolean
+      confidence?: number
+      source?: BotMemoryItem['source']
+    }
+  ): BotMemoryItem {
+    const cleanContent = truncateChars(input.content, PI_BOT_MEMORY_MAX_ITEM_CHARS)
+    if (!cleanContent) {
+      throw new Error('记忆内容不能为空')
+    }
+
+    const now = Date.now()
+    const items = this.storage.loadMemories(botId)
+
+    // Update existing by id
+    if (input.id) {
+      const idx = items.findIndex((m) => m.id === input.id)
+      if (idx >= 0) {
+        const updated: BotMemoryItem = {
+          ...items[idx],
+          content: cleanContent,
+          tags: input.tags ?? items[idx].tags,
+          pinned: input.pinned ?? items[idx].pinned,
+          confidence:
+            input.confidence !== undefined
+              ? Math.min(1, Math.max(0.1, input.confidence))
+              : items[idx].confidence,
+          updatedAt: now,
+          lastAccessedAt: now
+        }
+        items[idx] = updated
+        this.storage.saveMemories(botId, items)
+        return updated
+      }
+    }
+
+    // Deduplicate against existing entries
+    const normNew = normalizeForDedup(cleanContent)
+    const duplicate = items.find((m) => {
+      const normOld = normalizeForDedup(m.content)
+      return normOld === normNew || (normNew.length >= 10 && normOld.includes(normNew))
+    })
+    if (duplicate) {
+      duplicate.content = cleanContent
+      if (input.tags?.length) duplicate.tags = input.tags
+      if (input.pinned !== undefined) duplicate.pinned = input.pinned
+      duplicate.confidence = Math.max(duplicate.confidence, input.confidence ?? 0.8)
+      duplicate.updatedAt = now
+      duplicate.lastAccessedAt = now
+      this.storage.saveMemories(botId, items)
+      return duplicate
+    }
+
+    const created: BotMemoryItem = {
+      id: `mem-${randomUUID().slice(0, 8)}`,
+      content: cleanContent,
+      tags: input.tags?.filter(Boolean).slice(0, 6),
+      pinned: Boolean(input.pinned),
+      confidence: Math.min(1, Math.max(0.1, input.confidence ?? 0.85)),
+      source: input.source ?? 'manual',
+      createdAt: now,
+      updatedAt: now,
+      lastAccessedAt: now
+    }
+
+    items.unshift(created)
+    const trimmed = this.enforceMaxItems(items)
+    this.storage.saveMemories(botId, trimmed)
+    return created
+  }
+
+  deleteMemory(botId: string, memoryId: string): boolean {
+    const items = this.storage.loadMemories(botId)
+    const next = items.filter((m) => m.id !== memoryId)
+    if (next.length === items.length) return false
+    this.storage.saveMemories(botId, next)
+    return true
+  }
+
+  clearMemories(botId: string): void {
+    this.storage.saveMemories(botId, [])
+  }
+
+  private enforceMaxItems(items: BotMemoryItem[]): BotMemoryItem[] {
+    if (items.length <= PI_BOT_MEMORY_MAX_ITEMS) return items
+    const pinned = items.filter((m) => m.pinned)
+    const normal = items
+      .filter((m) => !m.pinned)
+      .sort((a, b) => {
+        const scoreA = a.confidence * 0.4 + (a.lastAccessedAt / 1e13) * 0.6
+        const scoreB = b.confidence * 0.4 + (b.lastAccessedAt / 1e13) * 0.6
+        return scoreB - scoreA
+      })
+    const remainingSlots = Math.max(0, PI_BOT_MEMORY_MAX_ITEMS - pinned.length)
+    return [...pinned.slice(0, PI_BOT_MEMORY_MAX_ITEMS), ...normal.slice(0, remainingSlots)]
+  }
+
+  // ============================================================================
+  // Layer 3 & 4 Helpers (Notes & Journal)
+  // ============================================================================
+
+  listNotes(botId: string): BotNoteSummary[] {
+    return this.storage.listNotes(botId)
+  }
+
+  readNote(botId: string, slug: string): { slug: string; content: string } | null {
+    return this.storage.readNote(botId, slug)
+  }
+
+  writeNote(botId: string, slug: string, content: string): BotNoteSummary {
+    return this.storage.writeNote(botId, slug, content)
+  }
+
+  deleteNote(botId: string, slug: string): boolean {
+    return this.storage.deleteNote(botId, slug)
+  }
+
+  appendJournal(
+    botId: string,
+    kind: BotJournalEntry['kind'],
+    summary: string
+  ): BotJournalEntry {
+    const entry: BotJournalEntry = {
+      id: `jrn-${randomUUID().slice(0, 8)}`,
+      kind,
+      summary: truncateChars(summary, 320),
+      createdAt: Date.now()
+    }
+    this.storage.appendJournal(botId, entry)
+    return entry
+  }
+
+  readJournal(botId: string, limit = 30): BotJournalEntry[] {
+    return this.storage.readJournal(botId, limit)
+  }
+
+  // ============================================================================
+  // Budget-Controlled System Prompt Assembly (≤ 8KB memories, ≤ 2KB journal)
+  // ============================================================================
+
+  buildSystemPrompt(
+    bot: BotProfile,
+    opts?: {
+      handoffSummary?: string
+      extraContext?: string
+      subtaskDepth?: number
+      readOnly?: boolean
+    }
+  ): string {
+    const sections: string[] = []
+
+    // 1. Persona (Layer 1 — full injection)
+    const persona = this.storage.readPersona(bot.id).trim()
+    sections.push(
+      [
+        `# Bot 身份：${bot.name}`,
+        bot.roleSummary ? `> 职责定位：${bot.roleSummary}` : '',
+        '',
+        persona || `你是「${bot.name}」，请以专业、自然、简洁的风格协助用户。`
+      ]
+        .filter(Boolean)
+        .join('\n')
+    )
+
+    // Optional pi-bot internal shared user profile (strictly isolated from coding workbench)
+    const userProfile = this.storage.readUserProfile().trim()
+    if (userProfile) {
+      const cappedProfile =
+        utf8Bytes(userProfile) > 2048 ? userProfile.slice(0, 700) : userProfile
+      sections.push(`## 用户画像（Pi-Bot 专属）\n${cappedProfile}`)
+    }
+
+    // 2. Controlled Memories (Layer 2 — sorted by pinned + recency + confidence, hard-capped ≤ 8192 UTF-8 bytes)
+    const memories = this.storage.loadMemories(bot.id).sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1
+      const scoreA = a.confidence * 0.35 + (a.lastAccessedAt / 1e13) * 0.65
+      const scoreB = b.confidence * 0.35 + (b.lastAccessedAt / 1e13) * 0.65
+      return scoreB - scoreA
+    })
+
+    if (memories.length > 0) {
+      const lines: string[] = []
+      let usedBytes = 0
+      for (const item of memories) {
+        const prefix = item.pinned ? '- [置顶] ' : '- '
+        const tagSuffix = item.tags?.length ? ` (${item.tags.join(', ')})` : ''
+        const line = `${prefix}${item.content}${tagSuffix}`
+        const lineBytes = utf8Bytes(`${line}\n`)
+        if (usedBytes + lineBytes > PI_BOT_MEMORY_INJECT_MAX_BYTES) break
+        lines.push(line)
+        usedBytes += lineBytes
+      }
+      if (lines.length > 0) {
+        sections.push(
+          `## 长期记忆（共 ${memories.length} 条，已注入高优先级 ${lines.length} 条）\n${lines.join('\n')}`
+        )
+      }
+    }
+
+    // 3. Notes Index (Layer 3 — titles only; read on demand via bot_note_read)
+    const notes = this.storage.listNotes(bot.id)
+    if (notes.length > 0) {
+      const noteLines = notes
+        .slice(0, 30)
+        .map((n) => `- \`${n.slug}\`：${n.title}`)
+      sections.push(
+        `## 专项笔记索引（如需详细内容，请调用 \`bot_note_read\` 按需读取）\n${noteLines.join('\n')}`
+      )
+    }
+
+    // 4. Recent Journal (Layer 4 — last 10 entries, ≤ 2048 UTF-8 bytes)
+    const journal = this.storage.readJournal(bot.id, PI_BOT_JOURNAL_INJECT_COUNT)
+    if (journal.length > 0) {
+      const jLines: string[] = []
+      let jBytes = 0
+      for (let i = journal.length - 1; i >= 0; i--) {
+        const entry = journal[i]
+        const ts = new Date(entry.createdAt).toLocaleString('zh-CN', {
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit'
+        })
+        const line = `- [${ts}] (${entry.kind}) ${entry.summary}`
+        const bytes = utf8Bytes(`${line}\n`)
+        if (jBytes + bytes > PI_BOT_JOURNAL_INJECT_MAX_BYTES) break
+        jLines.unshift(line)
+        jBytes += bytes
+      }
+      if (jLines.length > 0) {
+        sections.push(`## 近期后台动态日志\n${jLines.join('\n')}`)
+      }
+    }
+
+    // 5. Handoff summary from previous Fold / Session Rotation
+    const handoff = (opts?.handoffSummary ?? bot.handoffSummary ?? '').trim()
+    if (handoff) {
+      sections.push(`## 上一阶段对话交接摘要\n${handoff}`)
+    }
+
+    // 6. Runtime capability guidance
+    const capLines: string[] = [
+      '## 运行规则与工具说明',
+      '- 如需沉淀新的长期事实、偏好或待办约定，可调用 `bot_memory_write`；如需整理长篇专题资料，可调用 `bot_note_write`。',
+      '- 如需主动向用户发送重要提醒（带红点与系统/飞书通知），可调用 `bot_notify_user`。'
+    ]
+    if ((opts?.subtaskDepth ?? 0) === 0 && bot.allowCrossModelSubtask) {
+      capLines.push(
+        `- 你已开启「跨模型子会话协作」能力（单轮最多 ${bot.maxSubtasksPerTurn} 次）。遇到复杂代码重构、深度推理、多模态读图等需要其他模型助力的任务时，可先调用 \`bot_list_models\` 查看可用模型，再调用 \`bot_run_subtask\` 拉起独立子会话完成攻坚并汇总结果。`
+      )
+    } else if ((opts?.subtaskDepth ?? 0) > 0) {
+      capLines.push(
+        '- 你当前运行在一次性子任务会话（Side Session）中，禁止再次嵌套拉起子任务。请聚焦核心任务，输出清晰、精炼、可直接交付的结论。'
+      )
+    }
+    if (opts?.readOnly) {
+      capLines.push('- 当前为只读分析模式，禁止修改任何本地文件或执行破坏性命令。')
+    }
+    sections.push(capLines.join('\n'))
+
+    if (opts?.extraContext?.trim()) {
+      sections.push(opts.extraContext.trim())
+    }
+
+    return sections.join('\n\n---\n\n')
+  }
+
+  // ============================================================================
+  // Silent Memory Extraction & Rotation Handoff Summary
+  // ============================================================================
+
+  async extractMemoriesFromMessages(
+    host: WorkerPluginHostAPI,
+    bot: BotProfile,
+    recentMessages: BotTimelineMessage[],
+    routerModel?: BotModelRef | null
+  ): Promise<number> {
+    const transcript = this.formatTimelineForSummary(recentMessages, 24)
+    if (!transcript.trim()) return 0
+
+    const existingMemories = this.storage
+      .loadMemories(bot.id)
+      .slice(0, 40)
+      .map((m) => `- ${m.content}`)
+      .join('\n')
+
+    const modelRef = routerModel ?? bot.defaultModel ?? undefined
+    try {
+      const raw = await host.completeText({
+        providerId: modelRef?.provider,
+        modelId: modelRef?.modelId,
+        thinkingLevel: 'off',
+        systemPrompt:
+          '你是记忆提炼器。请从给定对话中提取值得长期记住的事实、用户偏好、关键决策或长期目标。忽略寒暄、一次性临时细节和已存在的记忆。严格返回 JSON 数组，格式：[{"content":"不超过120字的精炼事实","tags":["标签"],"confidence":0.85}]。若无值得提取的新记忆，返回 []。不要输出 Markdown 代码块以外的多余文字。',
+        prompt: [
+          `Bot 名称：${bot.name}`,
+          existingMemories ? `已有记忆（避免重复）：\n${existingMemories}` : '',
+          `近期对话：\n${transcript}`
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        maxTokens: 600,
+        timeoutMs: 25_000
+      })
+
+      const parsed = this.extractJsonArray(raw)
+      let added = 0
+      for (const item of parsed.slice(0, 6)) {
+        const content = String(item.content ?? '').trim()
+        if (content.length < 4) continue
+        const tags = Array.isArray(item.tags)
+          ? item.tags.map((t) => String(t).trim()).filter(Boolean)
+          : undefined
+        const confidence =
+          typeof item.confidence === 'number' ? item.confidence : 0.8
+        this.upsertMemory(bot.id, {
+          content,
+          tags,
+          confidence,
+          source: 'extracted'
+        })
+        added++
+      }
+      return added
+    } catch (err) {
+      console.warn(`[pi-bot] Silent memory extraction failed for ${bot.id}:`, err)
+      return 0
+    }
+  }
+
+  async generateHandoffSummary(
+    host: WorkerPluginHostAPI,
+    bot: BotProfile,
+    recentMessages: BotTimelineMessage[],
+    routerModel?: BotModelRef | null
+  ): Promise<string> {
+    const transcript = this.formatTimelineForSummary(recentMessages, 30)
+    if (!transcript.trim()) return bot.handoffSummary ?? ''
+
+    const modelRef = routerModel ?? bot.defaultModel ?? undefined
+    try {
+      const raw = await host.completeText({
+        providerId: modelRef?.provider,
+        modelId: modelRef?.modelId,
+        thinkingLevel: 'off',
+        systemPrompt:
+          '你是会话轮转交接摘要助手。请将以下近期对话浓缩为一段结构化交接摘要（控制在 600 字以内），包含：1）正在推进的主题/任务；2）已达成的关键结论或产出；3）待跟进事项。使用简洁中文要点，直接输出正文。',
+        prompt: [
+          bot.handoffSummary ? `此前交接摘要：\n${bot.handoffSummary}` : '',
+          `最新对话片段：\n${transcript}`
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
+        maxTokens: 900,
+        timeoutMs: 25_000
+      })
+      return raw.trim().slice(0, 2500)
+    } catch (err) {
+      console.warn(`[pi-bot] Handoff summary generation failed for ${bot.id}:`, err)
+      return transcript.slice(-1200)
+    }
+  }
+
+  private formatTimelineForSummary(
+    messages: BotTimelineMessage[],
+    maxCount: number
+  ): string {
+    const slice = messages.slice(-maxCount)
+    const lines: string[] = []
+    for (const msg of slice) {
+      if (msg.kind === 'user') {
+        lines.push(`[用户] ${msg.content.slice(0, 800)}`)
+      } else if (msg.kind === 'bot') {
+        lines.push(`[${msg.botName}] ${msg.content.slice(0, 1000)}`)
+      } else if (msg.kind === 'helper_card' && msg.helper.resultSummary) {
+        lines.push(
+          `[后台任务:${msg.helper.title}] ${msg.helper.resultSummary.slice(0, 500)}`
+        )
+      }
+    }
+    return lines.join('\n\n')
+  }
+
+  private extractJsonArray(raw: string): Array<Record<string, unknown>> {
+    const cleaned = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '').trim()
+    const start = cleaned.indexOf('[')
+    const end = cleaned.lastIndexOf(']')
+    if (start === -1 || end <= start) return []
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1))
+      return Array.isArray(parsed)
+        ? parsed.filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+        : []
+    } catch {
+      return []
+    }
+  }
+}

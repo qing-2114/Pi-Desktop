@@ -114,9 +114,22 @@ export type SessionEventPayload =
   | { type: 'ui.status'; sessionId: string; text: string | null }
   | { type: 'session.error'; sessionId: string; message: string; code?: string }
 
+export interface DesktopNotificationPayload {
+  title: string
+  body: string
+  pluginId?: string
+  navigateTo?: {
+    mainViewId?: string
+    chatId?: string
+    botId?: string
+  }
+}
+
 export type GlobalEventPayload =
   | { type: 'session.created'; session: SessionDetail }
+  | { type: 'workspace.removed'; workspaceId: string }
   | { type: 'plugin.event'; pluginId: string; event: string; payload: unknown; sessionId?: string }
+  | { type: 'desktop.notify'; payload: DesktopNotificationPayload }
   | {
       type: 'worker.lifecycle'
       state: 'ready' | 'crashed' | 'restarting'
@@ -135,12 +148,16 @@ export type AppEvent = EventEnvelope & AppEventPayload
 export interface CreateSessionRequest {
   workspaceId: string
   cwd?: string
+  title?: string
   source?: SessionSource
   notifyCreated?: boolean
   model?: { provider: string; id: string }
   thinkingLevel?: ThinkingLevel
   ephemeral?: boolean
   parentSessionId?: string
+  customSystemPrompt?: string
+  tools?: string[]
+  excludeTools?: string[]
 }
 
 export interface SendPromptRequest {
@@ -343,6 +360,7 @@ export interface PiDesktopAPI {
     updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
     restartWorker(): Promise<void>
     getChangelog(): Promise<ChangelogResult>
+    notifyDesktop(payload: DesktopNotificationPayload): Promise<void>
     quit(): Promise<void>
   }
 

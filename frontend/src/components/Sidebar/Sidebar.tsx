@@ -16,30 +16,22 @@ import {
   X
 } from 'lucide-react'
 import type { SessionDetail, Workspace } from '@/types/models'
-import { useAppStore } from '@/stores/app-store'
+import {
+  SIDEBAR_DEFAULT_WIDTH,
+  SIDEBAR_MAX_WIDTH,
+  SIDEBAR_MIN_WIDTH,
+  useAppStore
+} from '@/stores/app-store'
 import { createPluginContext } from '@/plugins/context'
-import { getSidebarTopSlots, isPluginEnabled } from '@/plugins/registry'
+import { getMainViews, getSidebarTopSlots, isPluginEnabled } from '@/plugins/registry'
+import { MainViewSwitcher } from '@/components/Layout/MainViewSwitcher'
 import { FeishuIcon } from '@/plugins/pi-im/FeishuIcon'
 import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
 import { formatCompactTime, resolveTheme } from '@/utils/format'
 
-const SIDEBAR_WIDTH_KEY = 'pi-desktop-sidebar-width-v1'
-const DEFAULT_WIDTH = 268
-const MIN_WIDTH = 210
-const MAX_WIDTH = 440
-
-function loadSidebarWidth(): number {
-  try {
-    const raw = localStorage.getItem(SIDEBAR_WIDTH_KEY)
-    const parsed = raw ? Number(raw) : NaN
-    if (!Number.isNaN(parsed)) {
-      return Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, parsed))
-    }
-  } catch {
-    // ignore storage errors
-  }
-  return DEFAULT_WIDTH
-}
+const DEFAULT_WIDTH = SIDEBAR_DEFAULT_WIDTH
+const MIN_WIDTH = SIDEBAR_MIN_WIDTH
+const MAX_WIDTH = SIDEBAR_MAX_WIDTH
 
 export function Sidebar() {
   const {
@@ -59,10 +51,11 @@ export function Sidebar() {
     setAddWorkspaceOpen,
     setTheme,
     setSettingsOpen,
-    pushToast
+    pushToast,
+    sidebarWidth: width,
+    setSidebarWidth: setWidth
   } = useAppStore()
 
-  const [width, setWidth] = useState<number>(loadSidebarWidth)
   const [isResizing, setIsResizing] = useState(false)
   const [pendingDeleteWs, setPendingDeleteWs] = useState<Workspace | null>(null)
   const [deletingWs, setDeletingWs] = useState(false)
@@ -324,16 +317,7 @@ export function Sidebar() {
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
     }
-  }, [isResizing])
-
-  useEffect(() => {
-    if (isResizing) return
-    try {
-      localStorage.setItem(SIDEBAR_WIDTH_KEY, String(width))
-    } catch {
-      // ignore storage errors
-    }
-  }, [width, isResizing])
+  }, [isResizing, setWidth])
 
   const { feishuSessions, sessionsByWorkspace, standaloneSessions } = useMemo(() => {
     const map: Record<string, SessionDetail[]> = {}
@@ -491,8 +475,22 @@ export function Sidebar() {
       style={{ width: `${width}px` }}
       className="relative flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none"
     >
+      {/* Primary Main View Switcher (only shown when a plugin registers mainViews, e.g. pi-bot) */}
+      {(() => {
+        const mainViews = getMainViews(
+          settings.enabledPlugins,
+          settings.deletedPlugins
+        )
+        if (mainViews.length === 0) return null
+        return (
+          <div className="shrink-0 px-3 pt-3 pb-1">
+            <MainViewSwitcher views={mainViews} />
+          </div>
+        )
+      })()}
+
       {/* Top Primary Action */}
-      <div className="shrink-0 px-3 pt-3 pb-2">
+      <div className="shrink-0 px-3 pt-2 pb-2">
         <button
           type="button"
           onClick={() => createSession(activeWorkspaceId || null)}

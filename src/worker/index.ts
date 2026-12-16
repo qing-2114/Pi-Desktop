@@ -65,17 +65,30 @@ async function bootstrap(): Promise<void> {
     },
     (sessionId) => hub.getSessionCwd(sessionId),
     () => ({
+      getAgentDir: () => hub.getAgentDir(),
       listWorkspaces: () => hub.listWorkspaces(),
       listModels: () => providerService.listModels(),
       getSettings: () => hub.getSettings(),
       listSessions: (workspaceId) => hub.listSessions(workspaceId),
       getSession: (sessionId) => hub.getSession(sessionId),
+      getSessionUsage: (sessionId) => hub.getSessionUsage(sessionId),
       createSession: (req) => hub.createSession(req),
+      createSubagentSession: (req) => hub.createSubagentSession(req),
+      disposeSession: (sessionId) => hub.disposeSession(sessionId),
+      deleteSession: (sessionId) => hub.deleteSession(sessionId),
+      compactSession: (sessionId, customInstructions) =>
+        hub.compact(sessionId, customInstructions),
+      setSessionModel: (sessionId, provider, modelId) =>
+        hub.setModel(sessionId, provider, modelId),
+      setSessionThinking: (sessionId, level) => hub.setThinking(sessionId, level),
       prompt: (req) => hub.prompt(req),
+      runSessionPromptAndWait: (sessionId, text, signal) =>
+        hub.runSessionPromptAndWait(sessionId, text, signal),
       followUp: (sessionId, text) => hub.followUp(sessionId, text),
       steer: (sessionId, text) => hub.steer(sessionId, text),
       abort: (sessionId) => hub.abort(sessionId),
       emitSystemNotice: (sessionId, notice) => hub.emitSystemNotice(sessionId, notice),
+      notifyDesktop: (payload) => hub.notifyDesktop(payload),
       completeText: (params) => hub.completeText(params)
     })
   )
@@ -237,9 +250,11 @@ async function bootstrap(): Promise<void> {
         return pluginHost.list()
       case 'plugin.setEnabled':
         await pluginHost.setEnabled(String(p.pluginId ?? ''), Boolean(p.enabled))
+        await hub.disposeIdleSessions()
         return { ok: true }
       case 'plugin.delete':
         await pluginHost.delete(String(p.pluginId ?? ''))
+        await hub.disposeIdleSessions()
         return { ok: true }
       case 'plugin.invoke':
         return pluginHost.invoke(

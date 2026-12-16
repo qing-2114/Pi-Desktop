@@ -1,0 +1,373 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Bell, Bot, Cpu, Moon, Save, ShieldCheck, Sparkles } from 'lucide-react'
+import type { BotModelRef } from '@shared/pi-bot-types'
+import type { RendererPluginContext } from '@/types/plugin'
+import { useAppStore } from '@/stores/app-store'
+import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
+import { usePiBotStore } from '../pi-bot-store'
+
+const FOLLOW_APP_DEFAULT = '__app_default__'
+
+export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
+  const snapshot = usePiBotStore((s) => s.snapshot)
+  const loaded = usePiBotStore((s) => s.loaded)
+  const fetchSnapshot = usePiBotStore((s) => s.fetchSnapshot)
+  const updateConfig = usePiBotStore((s) => s.updateConfig)
+  const updateSharedUserProfile = usePiBotStore((s) => s.updateSharedUserProfile)
+
+  const models = useAppStore((s) => s.models)
+  const [profileDraft, setProfileDraft] = useState('')
+  const [savingProfile, setSavingProfile] = useState(false)
+
+  useEffect(() => {
+    if (!loaded) void fetchSnapshot()
+  }, [loaded, fetchSnapshot])
+
+  useEffect(() => {
+    setProfileDraft(snapshot.sharedUserProfile)
+  }, [snapshot.sharedUserProfile])
+
+  const cfg = snapshot.config
+
+  const routerModelOptions = useMemo<Array<SelectOption<string>>>(() => {
+    return [
+      { value: FOLLOW_APP_DEFAULT, label: '跟随应用默认模型' },
+      ...models.map((m) => ({
+        value: `${m.providerId ?? m.provider}::${m.id}`,
+        label: m.name || m.id,
+        meta: m.provider
+      }))
+    ]
+  }, [models])
+
+  const selectedRouterValue = cfg.routerModel
+    ? `${cfg.routerModel.provider}::${cfg.routerModel.modelId}`
+    : FOLLOW_APP_DEFAULT
+
+  const handleRouterModelChange = (val: string) => {
+    if (val === FOLLOW_APP_DEFAULT) {
+      void updateConfig({ routerModel: null })
+      return
+    }
+    const picked = models.find(
+      (m) => `${m.providerId ?? m.provider}::${m.id}` === val
+    )
+    if (!picked) return
+    const ref: BotModelRef = {
+      provider: picked.providerId ?? picked.provider,
+      modelId: picked.id,
+      label: picked.name || picked.id
+    }
+    void updateConfig({ routerModel: ref })
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Header Banner */}
+      <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-4">
+        <div className="flex items-start gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-indigo-500/15 text-indigo-400">
+            <Bot className="h-5 w-5" />
+          </div>
+          <div className="space-y-1">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              Pi-Bot 智能体团队设置
+            </h3>
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+              所有 Bot 人设、四层记忆、笔记与聊天记录均物理隔离存储在{' '}
+              <code className="rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[11px]">
+                plugins/pi-bot/
+              </code>
+              ，绝不被常规编程工作区主会话读取或注入。
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Model & Runtime Lifecycle */}
+      <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <Cpu className="h-4 w-4 text-sky-400" />
+          <span>路由模型与底层会话轮转</span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              群聊路由 / 记忆提炼模型（建议选轻量快模型）
+            </label>
+            <CustomSelect
+              value={selectedRouterValue}
+              options={routerModelOptions}
+              onChange={handleRouterModelChange}
+              className="w-full"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                Fold 自动轮转阈值 (%)
+              </label>
+              <input
+                type="number"
+                min={40}
+                max={95}
+                value={Math.round(cfg.foldThresholdRatio * 100)}
+                onChange={(e) => {
+                  const pct = Math.min(95, Math.max(40, Number(e.target.value) || 75))
+                  void updateConfig({ foldThresholdRatio: pct / 100 })
+                }}
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+                空闲回收超时 (分钟)
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={60}
+                value={cfg.idleDisposeMinutes}
+                onChange={(e) =>
+                  void updateConfig({
+                    idleDisposeMinutes: Math.min(
+                      60,
+                      Math.max(1, Number(e.target.value) || 5)
+                    )
+                  })
+                }
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Muse Proactive Defaults */}
+      <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <Sparkles className="h-4 w-4 text-violet-400" />
+          <span>Muse 主动发现默认防打扰门控</span>
+        </div>
+
+        <div className="grid grid-cols-3 gap-3">
+          <div>
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              最低价值评分 (1-10)
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={10}
+              value={cfg.defaultProactiveMinScore}
+              onChange={(e) =>
+                void updateConfig({
+                  defaultProactiveMinScore: Math.min(
+                    10,
+                    Math.max(1, Number(e.target.value) || 7)
+                  )
+                })
+              }
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              冷却时间 (分钟)
+            </label>
+            <input
+              type="number"
+              min={5}
+              max={1440}
+              value={cfg.defaultProactiveCooldownMinutes}
+              onChange={(e) =>
+                void updateConfig({
+                  defaultProactiveCooldownMinutes: Math.max(
+                    5,
+                    Number(e.target.value) || 120
+                  )
+                })
+              }
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+            />
+          </div>
+          <div>
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              单 Bot 每日配额
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={20}
+              value={cfg.defaultProactiveDailyCap}
+              onChange={(e) =>
+                void updateConfig({
+                  defaultProactiveDailyCap: Math.min(
+                    20,
+                    Math.max(1, Number(e.target.value) || 4)
+                  )
+                })
+              }
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs"
+            />
+          </div>
+        </div>
+      </div>
+
+      {/* Notifications & Quiet Hours & Feishu Slacking Integration */}
+      <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <Bell className="h-4 w-4 text-amber-400" />
+          <span>通知通道、勿扰时段与飞书摸鱼联动</span>
+        </div>
+
+        <div className="space-y-2.5 text-xs">
+          <label className="flex cursor-pointer items-center justify-between">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                Electron 原生桌面系统通知
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                点击系统通知直接唤起窗口并定位到对应 Bot 会话
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={cfg.enableDesktopNotifications}
+              onChange={(e) =>
+                void updateConfig({ enableDesktopNotifications: e.target.checked })
+              }
+              className="h-4 w-4 accent-indigo-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between border-t border-[var(--border-subtle)] pt-2.5">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                与 pi-im 飞书插件摸鱼联动
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                当侧边栏处于「摸鱼」模式时，自动将 Bot 主动发现、定时汇报以飞书卡片推送
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={cfg.enableFeishuForwardOnSlacking}
+              onChange={(e) =>
+                void updateConfig({
+                  enableFeishuForwardOnSlacking: e.target.checked
+                })
+              }
+              className="h-4 w-4 accent-indigo-500"
+            />
+          </label>
+
+          {/* Quiet Hours */}
+          <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+            <label className="flex cursor-pointer items-center justify-between">
+              <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                <Moon className="h-3.5 w-3.5 text-indigo-400" />
+                <span>勿扰时段（静默写入消息流，不弹窗不推飞书）</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={cfg.quietHours.enabled}
+                onChange={(e) =>
+                  void updateConfig({
+                    quietHours: { ...cfg.quietHours, enabled: e.target.checked }
+                  })
+                }
+                className="h-4 w-4 accent-indigo-500"
+              />
+            </label>
+
+            {cfg.quietHours.enabled && (
+              <div className="flex flex-wrap items-center gap-3 pl-5">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--text-muted)]">开始</span>
+                  <input
+                    type="time"
+                    value={cfg.quietHours.start}
+                    onChange={(e) =>
+                      void updateConfig({
+                        quietHours: { ...cfg.quietHours, start: e.target.value }
+                      })
+                    }
+                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[11px] text-[var(--text-muted)]">结束</span>
+                  <input
+                    type="time"
+                    value={cfg.quietHours.end}
+                    onChange={(e) =>
+                      void updateConfig({
+                        quietHours: { ...cfg.quietHours, end: e.target.value }
+                      })
+                    }
+                    className="rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs"
+                  />
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={cfg.quietHours.allowHighUrgencyBypass}
+                    onChange={(e) =>
+                      void updateConfig({
+                        quietHours: {
+                          ...cfg.quietHours,
+                          allowHighUrgencyBypass: e.target.checked
+                        }
+                      })
+                    }
+                    className="accent-indigo-500"
+                  />
+                  紧急通知（high）穿透勿扰
+                </label>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Pi-Bot Exclusive Shared User Profile */}
+      <div className="space-y-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+            <ShieldCheck className="h-4 w-4 text-emerald-400" />
+            <span>Pi-Bot 专属用户画像（shared/user-profile.md）</span>
+          </div>
+          <button
+            type="button"
+            disabled={savingProfile}
+            onClick={async () => {
+              setSavingProfile(true)
+              try {
+                await updateSharedUserProfile(profileDraft)
+              } finally {
+                setSavingProfile(false)
+              }
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-foreground)] disabled:opacity-40"
+          >
+            <Save className="h-3.5 w-3.5" />
+            保存画像
+          </button>
+        </div>
+        <p className="text-[11px] text-[var(--text-muted)]">
+          仅在 Pi-Bot 内部各 Bot 间共享（例如你的作息、语言偏好、关注领域），绝不注入常规编程工作区。
+        </p>
+        <textarea
+          rows={4}
+          value={profileDraft}
+          onChange={(e) => setProfileDraft(e.target.value)}
+          placeholder="例如：偏好简洁中文回复；关注 AI Agent 与前端工程；工作日 9:30 看晨报…"
+          className="w-full resize-y rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-2.5 text-xs leading-relaxed text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+        />
+      </div>
+    </div>
+  )
+}

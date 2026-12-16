@@ -18,6 +18,7 @@ import {
   type BotRuntimeState,
   type BotTimelineMessage,
   type BotUpdateInput,
+  type GroupArtifactDetail,
   type PiBotConfig,
   type PiBotSnapshot
 } from '@shared/pi-bot-types'
@@ -99,6 +100,7 @@ interface PiBotStoreState {
   runningGroups: Record<string, boolean>
   drawerOpen: boolean
   drawerTab: 'overview' | 'memory' | 'routines'
+  groupDrawerTab: 'settings' | 'artifacts'
 
   // Sync & Event Reducers
   fetchSnapshot: () => Promise<void>
@@ -108,9 +110,11 @@ interface PiBotStoreState {
   loadBotDetail: (botId: string) => Promise<BotDetailPayload | null>
   setDrawerOpen: (open: boolean) => void
   setDrawerTab: (tab: 'overview' | 'memory' | 'routines') => void
+  setGroupDrawerTab: (tab: 'settings' | 'artifacts') => void
 
   appendChatMessage: (chatId: string, message: BotTimelineMessage) => void
   updateChatMessage: (chatId: string, message: BotTimelineMessage) => void
+  removeChatMessage: (chatId: string, messageId: string) => void
   applyStreamDelta: (payload: {
     chatId: string
     messageId: string
@@ -162,6 +166,10 @@ interface PiBotStoreState {
     attachments?: Attachment[]
   ) => Promise<void>
   abortGroup: (groupId: string) => Promise<void>
+  nudgeGroupBot: (groupId: string, botId: string) => Promise<void>
+  readGroupArtifact: (groupId: string, slug: string) => Promise<GroupArtifactDetail | null>
+  writeGroupArtifact: (groupId: string, slug: string, content: string) => Promise<void>
+  deleteGroupArtifact: (groupId: string, slug: string) => Promise<void>
 
   createRoutine: (input: BotRoutineCreateInput) => Promise<BotRoutine | null>
   updateRoutine: (
@@ -185,6 +193,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   runningGroups: {},
   drawerOpen: false,
   drawerTab: 'overview',
+  groupDrawerTab: 'settings',
 
   fetchSnapshot: async () => {
     try {
@@ -295,6 +304,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
 
   setDrawerOpen: (drawerOpen) => set({ drawerOpen }),
   setDrawerTab: (drawerTab) => set({ drawerTab }),
+  setGroupDrawerTab: (groupDrawerTab) => set({ groupDrawerTab }),
 
   appendChatMessage: (chatId, message) => {
     set((s) => {
@@ -326,6 +336,19 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
           [chatId]: exists
             ? prev.map((m) => (m.id === message.id ? message : m))
             : [...prev, message]
+        }
+      }
+    })
+  },
+
+  removeChatMessage: (chatId, messageId) => {
+    set((s) => {
+      const prev = s.messagesByChat[chatId]
+      if (!prev) return s
+      return {
+        messagesByChat: {
+          ...s.messagesByChat,
+          [chatId]: prev.filter((m) => m.id !== messageId)
         }
       }
     })
@@ -769,6 +792,42 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
     await invokePiBot('abortGroup', { groupId }).catch(() => {})
   },
 
+  nudgeGroupBot: async (groupId, botId) => {
+    try {
+      await invokePiBot('nudgeGroupBot', { groupId, botId })
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `点名接话失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  readGroupArtifact: async (groupId, slug) => {
+    return invokePiBot<GroupArtifactDetail>('readGroupArtifact', { groupId, slug })
+  },
+
+  writeGroupArtifact: async (groupId, slug, content) => {
+    try {
+      await invokePiBot('writeGroupArtifact', { groupId, slug, content })
+      useAppStore.getState().pushToast('已保存群共享产物', 'success')
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `保存群共享产物失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  deleteGroupArtifact: async (groupId, slug) => {
+    await invokePiBot('deleteGroupArtifact', { groupId, slug }).catch(() => {})
+    useAppStore.getState().pushToast('已删除群共享产物', 'info')
+  },
+
   createRoutine: async (input) => {
     try {
       const created = await invokePiBot<BotRoutine>('createRoutine', input)
@@ -944,6 +1003,12 @@ const piBotEventUnsubs: Array<() => void> = [
     const p = payload as { chatId?: string; message?: BotTimelineMessage } | undefined
     if (p?.chatId && p?.message) {
       usePiBotStore.getState().updateChatMessage(p.chatId, p.message)
+    }
+  }),
+  subscribePluginEvent('pi-bot', 'chat_message_remove', (payload) => {
+    const p = payload as { chatId?: string; messageId?: string } | undefined
+    if (p?.chatId && p?.messageId) {
+      usePiBotStore.getState().removeChatMessage(p.chatId, p.messageId)
     }
   }),
   subscribePluginEvent('pi-bot', 'chat_stream_delta', (payload) => {

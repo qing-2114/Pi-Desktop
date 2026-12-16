@@ -133,12 +133,42 @@ export interface BotUpdateInput {
   pinned?: boolean
 }
 
+export type BotGroupMode = 'relay' | 'roundtable' | 'mention_only'
+
+export function resolveGroupMode(
+  group: Pick<BotGroup, 'mode' | 'autoRoute'>
+): BotGroupMode {
+  if (
+    group.mode === 'relay' ||
+    group.mode === 'roundtable' ||
+    group.mode === 'mention_only'
+  ) {
+    return group.mode
+  }
+  return group.autoRoute === false ? 'mention_only' : 'relay'
+}
+
+export interface GroupArtifactSummary {
+  slug: string
+  title: string
+  updatedAt: number
+  sizeBytes: number
+}
+
+export interface GroupArtifactDetail extends GroupArtifactSummary {
+  content: string
+}
+
 export interface BotGroup {
   id: string
   name: string
   description?: string
+  /** Group-level SOP / collaboration rules injected into every group bot turn */
+  sop?: string
   memberBotIds: string[]
-  /** Max bot-to-bot @mention relay hops per user message (1..5, default 2) */
+  /** Speaking & orchestration mode: relay (接力协作) | roundtable (全员圆桌) | mention_only (仅 @ 触发) */
+  mode?: BotGroupMode
+  /** Max bot-to-bot @mention relay hops per user message (1..5, default 5) */
   maxHops: number
   autoRoute: boolean
   forwardToFeishu: boolean
@@ -150,7 +180,9 @@ export interface BotGroup {
 export interface BotGroupCreateInput {
   name: string
   description?: string
+  sop?: string
   memberBotIds: string[]
+  mode?: BotGroupMode
   maxHops?: number
   autoRoute?: boolean
   forwardToFeishu?: boolean
@@ -160,7 +192,9 @@ export interface BotGroupCreateInput {
 export interface BotGroupUpdateInput {
   name?: string
   description?: string
+  sop?: string
   memberBotIds?: string[]
+  mode?: BotGroupMode
   maxHops?: number
   autoRoute?: boolean
   forwardToFeishu?: boolean
@@ -311,6 +345,7 @@ export type BotTimelineMessage =
       thinkingLevel?: ThinkingLevel
       toolCalls?: BotHelperToolCall[]
       helperThreads?: BotHelperThreadData[]
+      mentionedBotIds?: string[]
       badge?: 'proactive' | 'routine' | 'delegation' | 'reply'
       isStreaming?: boolean
       error?: string
@@ -399,6 +434,7 @@ export interface PiBotSnapshot {
   chatPreviews: Record<string, BotChatPreview>
   unreadCounts: Record<string, number>
   contextUsageByBot: Record<string, { contextUsed: number; contextWindow: number }>
+  groupArtifactsByGroup?: Record<string, GroupArtifactSummary[]>
   sharedUserProfile: string
 }
 

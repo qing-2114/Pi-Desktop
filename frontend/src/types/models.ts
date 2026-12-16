@@ -164,6 +164,7 @@ export type AssistantBlock =
 
 export interface UserMessage {
   id: string
+  entryId?: string
   role: 'user'
   content: string
   attachments?: Attachment[]

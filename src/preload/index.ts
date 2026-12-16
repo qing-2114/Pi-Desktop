@@ -49,6 +49,7 @@ const api: PiDesktopAPI = {
       ipcRenderer.invoke('pi-desktop:session:setArchived', sessionId, archived),
     clear: (sessionId) => ipcRenderer.invoke('pi-desktop:session:clear', sessionId),
     prompt: (req) => ipcRenderer.invoke('pi-desktop:session:prompt', req),
+    editMessage: (req) => ipcRenderer.invoke('pi-desktop:session:editMessage', req),
     steer: (sessionId, text) =>
       ipcRenderer.invoke('pi-desktop:session:steer', sessionId, text),
     followUp: (sessionId, text) =>

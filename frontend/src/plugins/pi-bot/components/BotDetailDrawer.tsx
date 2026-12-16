@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
   BookOpen,
+  Check,
   Clock,
+  Copy,
   Edit3,
+  Eye,
   FileText,
+  MessageSquarePlus,
   Pin,
   Play,
   Plus,
   Save,
+  ScrollText,
   Sparkles,
   Trash2,
   UserMinus,
@@ -16,14 +21,35 @@ import {
 } from 'lucide-react'
 import {
   PI_BOT_MEMORY_MAX_ITEMS,
+  resolveGroupMode,
+  type BotGroupMode,
   type BotProfile,
   type RoutineKind,
   type RoutineScheduleType
 } from '@shared/pi-bot-types'
 import { formatCompactTime } from '@/utils/format'
 import { isElectronRuntime } from '@/services/desktop-client'
+import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
 import { usePiBotStore } from '../pi-bot-store'
 import { BotAvatar } from './BotAvatar'
+
+const GROUP_SOP_PRESETS = [
+  {
+    label: '选题→成稿→审校',
+    content:
+      '1. 选题/调研角色先完成事实核查与角度筛选，将完整简报通过 group_artifact_write 写入 `brief`，并在群聊中简要说明并 @写作角色 接手。\n2. 写作角色先调用 group_artifact_read 读取 `brief`，完成正文草稿写入 `draft`，并在群聊中发成稿并 @选题/审校角色 核对。\n3. 审校角色指出具体修改点，如需改稿再 @写作角色 修订并输出终稿 `final`。'
+  },
+  {
+    label: '调研→分析→总结',
+    content:
+      '1. 情报/调研角色收集一手信息写入共享产物 `research`，并在群聊 @分析角色。\n2. 分析角色提炼关键结论与风险写入 `analysis`，完成后 @总管或总结角色 收尾交付。'
+  },
+  {
+    label: '需求→实现→评审',
+    content:
+      '1. 产品/规划角色先明确目标与验收标准写入 `spec`，并 @开发角色 接手。\n2. 开发角色完成后汇报关键改动并 @评审角色 检查边界条件与缺陷。'
+  }
+]
 
 export function BotDetailDrawer({
   onEditBot
@@ -36,6 +62,8 @@ export function BotDetailDrawer({
   const drawerOpen = usePiBotStore((s) => s.drawerOpen)
   const drawerTab = usePiBotStore((s) => s.drawerTab)
   const setDrawerTab = usePiBotStore((s) => s.setDrawerTab)
+  const groupDrawerTab = usePiBotStore((s) => s.groupDrawerTab)
+  const setGroupDrawerTab = usePiBotStore((s) => s.setGroupDrawerTab)
   const loadBotDetail = usePiBotStore((s) => s.loadBotDetail)
   const updateBot = usePiBotStore((s) => s.updateBot)
   const deleteBot = usePiBotStore((s) => s.deleteBot)
@@ -51,6 +79,11 @@ export function BotDetailDrawer({
   const runRoutineNow = usePiBotStore((s) => s.runRoutineNow)
   const updateGroup = usePiBotStore((s) => s.updateGroup)
   const deleteGroup = usePiBotStore((s) => s.deleteGroup)
+  const nudgeGroupBot = usePiBotStore((s) => s.nudgeGroupBot)
+  const readGroupArtifact = usePiBotStore((s) => s.readGroupArtifact)
+  const writeGroupArtifact = usePiBotStore((s) => s.writeGroupArtifact)
+  const deleteGroupArtifact = usePiBotStore((s) => s.deleteGroupArtifact)
+  const runningGroups = usePiBotStore((s) => s.runningGroups)
 
   const isGroup = activeChatId.startsWith('group_')
   const activeBotId = !isGroup && activeChatId.startsWith('dm_') ? activeChatId.slice(3) : ''
@@ -87,9 +120,16 @@ export function BotDetailDrawer({
   const [rtnMinScore, setRtnMinScore] = useState(7)
   const [rtnForward, setRtnForward] = useState(true)
 
-  // Group editor
+  // Group editor & shared artifacts
   const [grpNameDraft, setGrpNameDraft] = useState('')
   const [grpDescDraft, setGrpDescDraft] = useState('')
+  const [grpSopDraft, setGrpSopDraft] = useState('')
+  const [openArtifactSlug, setOpenArtifactSlug] = useState<string | null>(null)
+  const [artifactContentDraft, setArtifactContentDraft] = useState('')
+  const [artifactEditMode, setArtifactEditMode] = useState(false)
+  const [creatingArtifact, setCreatingArtifact] = useState(false)
+  const [newArtifactSlug, setNewArtifactSlug] = useState('')
+  const [copiedArtifact, setCopiedArtifact] = useState(false)
 
   useEffect(() => {
     if (activeBotId) {
@@ -107,8 +147,11 @@ export function BotDetailDrawer({
     if (activeGroup) {
       setGrpNameDraft(activeGroup.name)
       setGrpDescDraft(activeGroup.description ?? '')
+      setGrpSopDraft(activeGroup.sop ?? '')
+      setOpenArtifactSlug(null)
+      setCreatingArtifact(false)
     }
-  }, [activeGroup?.id, activeGroup?.name, activeGroup?.description])
+  }, [activeGroup?.id, activeGroup?.name, activeGroup?.description, activeGroup?.sop])
 
   const botRoutines = useMemo(
     () => snapshot.routines.filter((r) => r.botId === activeBotId),
@@ -119,14 +162,33 @@ export function BotDetailDrawer({
   const isElectron = isElectronRuntime()
 
   // ============================================================================
-  // Group Chat Right Drawer
+  // Group Chat Right Drawer (Settings & SOP | Shared Artifacts)
   // ============================================================================
   if (isGroup && activeGroup) {
     const memberSet = new Set(activeGroup.memberBotIds)
     const nonMembers = snapshot.bots.filter((b) => !memberSet.has(b.id))
+    const currentMode: BotGroupMode = resolveGroupMode(activeGroup)
+    const artifacts = snapshot.groupArtifactsByGroup?.[activeGroup.id] ?? []
+    const groupBusy = Boolean(runningGroups[activeGroup.id])
+
+    const handleOpenArtifact = async (slug: string) => {
+      const doc = await readGroupArtifact(activeGroup.id, slug)
+      setOpenArtifactSlug(slug)
+      setArtifactContentDraft(doc?.content ?? '')
+      setArtifactEditMode(false)
+      setCreatingArtifact(false)
+    }
+
+    const handleCopyArtifact = () => {
+      if (!artifactContentDraft) return
+      void navigator.clipboard.writeText(artifactContentDraft).then(() => {
+        setCopiedArtifact(true)
+        setTimeout(() => setCopiedArtifact(false), 1800)
+      })
+    }
 
     return (
-      <aside className="flex h-full w-[300px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] overflow-y-auto">
+      <aside className="flex h-full w-[320px] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-sidebar)] overflow-hidden">
         <div
           className={`app-drag-region flex h-12 shrink-0 items-center border-b border-[var(--border-subtle)] px-4 ${
             isElectron ? 'pr-[144px]' : ''
@@ -134,165 +196,468 @@ export function BotDetailDrawer({
         >
           <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
             <Users className="h-4 w-4 text-sky-400" />
-            <span>群聊详情与编排</span>
+            <span>群聊协作工作台</span>
           </div>
         </div>
 
-        <div className="space-y-4 p-4">
-          <div className="space-y-2">
-            <label className="block text-[11px] font-medium text-[var(--text-muted)]">
-              群名称
-            </label>
-            <input
-              type="text"
-              value={grpNameDraft}
-              onChange={(e) => setGrpNameDraft(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-            <label className="block text-[11px] font-medium text-[var(--text-muted)]">
-              群简介
-            </label>
-            <textarea
-              rows={2}
-              value={grpDescDraft}
-              onChange={(e) => setGrpDescDraft(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
-            />
-            <button
-              type="button"
-              onClick={() =>
-                void updateGroup(activeGroup.id, {
-                  name: grpNameDraft,
-                  description: grpDescDraft
-                })
-              }
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-foreground)]"
-            >
-              <Save className="h-3.5 w-3.5" />
-              保存群资料
-            </button>
-          </div>
+        {/* Group Drawer Tabs */}
+        <div className="grid shrink-0 grid-cols-2 gap-1 border-b border-[var(--border-subtle)] p-2">
+          <button
+            type="button"
+            onClick={() => setGroupDrawerTab('settings')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors ${
+              groupDrawerTab === 'settings'
+                ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-2xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <ScrollText className="h-3.5 w-3.5" />
+            <span>编排与 SOP</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setGroupDrawerTab('artifacts')}
+            className={`inline-flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors ${
+              groupDrawerTab === 'artifacts'
+                ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-2xs'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <FileText className="h-3.5 w-3.5" />
+            <span>共享产物</span>
+            {artifacts.length > 0 && (
+              <span className="rounded-full bg-indigo-500/15 px-1.5 text-[10px] font-semibold text-indigo-400 tabular-nums">
+                {artifacts.length}
+              </span>
+            )}
+          </button>
+        </div>
 
-          {/* Routing Controls */}
-          <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 text-xs">
-            <label className="flex cursor-pointer items-center justify-between">
-              <span className="text-[var(--text-primary)]">未 @ 时自动发言路由</span>
-              <input
-                type="checkbox"
-                checked={activeGroup.autoRoute}
-                onChange={(e) =>
-                  void updateGroup(activeGroup.id, { autoRoute: e.target.checked })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-            <div className="flex items-center justify-between">
-              <span className="text-[var(--text-primary)]">接力熔断上限</span>
-              <input
-                type="number"
-                min={1}
-                max={5}
-                value={activeGroup.maxHops}
-                onChange={(e) =>
-                  void updateGroup(activeGroup.id, {
-                    maxHops: Math.min(5, Math.max(1, Number(e.target.value) || 2))
-                  })
-                }
-                className="w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-center text-xs"
-              />
-            </div>
-            <label className="flex cursor-pointer items-center justify-between">
-              <span className="text-[var(--text-primary)]">摸鱼转发飞书</span>
-              <input
-                type="checkbox"
-                checked={activeGroup.forwardToFeishu}
-                onChange={(e) =>
-                  void updateGroup(activeGroup.id, {
-                    forwardToFeishu: e.target.checked
-                  })
-                }
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
-          </div>
+        <div className="flex-1 overflow-y-auto p-4">
+          {groupDrawerTab === 'artifacts' ? (
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-semibold text-[var(--text-primary)]">
+                    群共享产物区 (Artifacts)
+                  </div>
+                  <div className="text-[10.5px] text-[var(--text-muted)]">
+                    Bot 之间接力共用的简报、草稿与终稿文档
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCreatingArtifact(true)
+                    setOpenArtifactSlug(null)
+                    setNewArtifactSlug('')
+                    setArtifactContentDraft('')
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-foreground)]"
+                >
+                  <Plus className="h-3 w-3" />
+                  新建
+                </button>
+              </div>
 
-          {/* Members */}
-          <div className="space-y-2">
-            <div className="text-[11px] font-semibold text-[var(--text-muted)] uppercase">
-              群成员 ({activeGroup.memberBotIds.length})
-            </div>
-            <div className="space-y-1">
-              {activeGroup.memberBotIds.map((bid) => {
-                const b = snapshot.bots.find((x) => x.id === bid)
-                if (!b) return null
-                return (
-                  <div
-                    key={b.id}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2.5 py-1.5"
-                  >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <BotAvatar spec={b.avatar} size={24} />
-                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                        {b.name}
-                      </span>
-                    </div>
-                    {activeGroup.memberBotIds.length > 1 && (
+              {creatingArtifact && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
+                  <input
+                    type="text"
+                    value={newArtifactSlug}
+                    onChange={(e) => setNewArtifactSlug(e.target.value)}
+                    placeholder="文档标识，例如 brief / draft / final"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <textarea
+                    rows={6}
+                    value={artifactContentDraft}
+                    onChange={(e) => setArtifactContentDraft(e.target.value)}
+                    placeholder="# 文档标题&#10;&#10;在这里输入 Markdown 内容…"
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)]"
+                  />
+                  <div className="flex items-center justify-end gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setCreatingArtifact(false)}
+                      className="rounded-lg px-2.5 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!newArtifactSlug.trim() || !artifactContentDraft.trim()}
+                      onClick={async () => {
+                        const slug = newArtifactSlug.trim()
+                        await writeGroupArtifact(activeGroup.id, slug, artifactContentDraft)
+                        setCreatingArtifact(false)
+                        setOpenArtifactSlug(slug)
+                        setArtifactEditMode(false)
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-foreground)] disabled:opacity-40"
+                    >
+                      <Save className="h-3 w-3" />
+                      保存
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {openArtifactSlug && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3">
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+                    <span className="truncate font-mono text-xs font-semibold text-[var(--text-primary)]">
+                      {openArtifactSlug}.md
+                    </span>
+                    <div className="flex shrink-0 items-center gap-1">
                       <button
                         type="button"
-                        title="移出群聊"
-                        onClick={() =>
-                          void updateGroup(activeGroup.id, {
-                            memberBotIds: activeGroup.memberBotIds.filter(
-                              (id) => id !== b.id
-                            )
-                          })
-                        }
-                        className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-400"
+                        onClick={handleCopyArtifact}
+                        title="复制全文"
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
                       >
-                        <UserMinus className="h-3.5 w-3.5" />
+                        {copiedArtifact ? (
+                          <Check className="h-3 w-3 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span>{copiedArtifact ? '已复制' : '复制'}</span>
                       </button>
-                    )}
+                      <button
+                        type="button"
+                        onClick={() => setArtifactEditMode((v) => !v)}
+                        title={artifactEditMode ? '预览' : '编辑'}
+                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                      >
+                        {artifactEditMode ? (
+                          <>
+                            <Eye className="h-3 w-3" />
+                            <span>预览</span>
+                          </>
+                        ) : (
+                          <>
+                            <Edit3 className="h-3 w-3" />
+                            <span>编辑</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                )
-              })}
-            </div>
 
-            {nonMembers.length > 0 && (
-              <div className="pt-2">
-                <div className="mb-1 text-[11px] text-[var(--text-muted)]">
-                  拉入其他 Bot
+                  {artifactEditMode ? (
+                    <>
+                      <textarea
+                        rows={10}
+                        value={artifactContentDraft}
+                        onChange={(e) => setArtifactContentDraft(e.target.value)}
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 p-2 font-mono text-[11.5px] leading-relaxed text-[var(--text-primary)] focus:outline-none"
+                      />
+                      <div className="flex items-center justify-between">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteGroupArtifact(activeGroup.id, openArtifactSlug)
+                            setOpenArtifactSlug(null)
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          删除
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await writeGroupArtifact(
+                              activeGroup.id,
+                              openArtifactSlug,
+                              artifactContentDraft
+                            )
+                            setArtifactEditMode(false)
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1 text-xs font-medium text-[var(--accent-foreground)]"
+                        >
+                          <Save className="h-3 w-3" />
+                          保存修改
+                        </button>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="max-h-[420px] overflow-y-auto text-xs">
+                      <MarkdownRenderer content={artifactContentDraft} />
+                    </div>
+                  )}
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {nonMembers.map((b) => (
+              )}
+
+              {artifacts.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-8 text-center text-xs text-[var(--text-muted)]">
+                  暂无共享产物。群内 Bot 写作或调研时可自动写入这里，你也可以手动创建简报供它们接力读取。
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {artifacts.map((art) => {
+                    const active = openArtifactSlug === art.slug
+                    return (
+                      <div
+                        key={art.slug}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-colors ${
+                          active
+                            ? 'border-indigo-400/50 bg-[var(--bg-canvas)]'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 hover:border-[var(--border-strong)]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => void handleOpenArtifact(art.slug)}
+                          className="min-w-0 flex-1 text-left"
+                        >
+                          <div className="truncate text-xs font-medium text-[var(--text-primary)]">
+                            {art.title}
+                          </div>
+                          <div className="mt-0.5 flex items-center gap-2 font-mono text-[10.5px] text-[var(--text-muted)]">
+                            <span>{art.slug}.md</span>
+                            <span>·</span>
+                            <span>{formatCompactTime(art.updatedAt)}</span>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          title="删除产物"
+                          onClick={async () => {
+                            await deleteGroupArtifact(activeGroup.id, art.slug)
+                            if (openArtifactSlug === art.slug) setOpenArtifactSlug(null)
+                          }}
+                          className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {/* Speaking Mode & Relay Controls */}
+              <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 p-3 text-xs">
+                <div>
+                  <div className="mb-1.5 font-medium text-[var(--text-primary)]">
+                    群聊发言模式
+                  </div>
+                  <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-0.5">
+                    {(
+                      [
+                        { id: 'relay', label: '接力协作' },
+                        { id: 'roundtable', label: '全员圆桌' },
+                        { id: 'mention_only', label: '仅 @ 触发' }
+                      ] as const
+                    ).map((m) => (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() =>
+                          void updateGroup(activeGroup.id, { mode: m.id })
+                        }
+                        className={`rounded-md py-1 text-[11px] font-medium transition-colors ${
+                          currentMode === m.id
+                            ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-2xs'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="mt-1.5 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+                    {currentMode === 'relay'
+                      ? '路由器选定第 1 位负责人先动手，再由 Bot 公开 @ 下一位依次接力。'
+                      : currentMode === 'roundtable'
+                        ? '群成员依次发言，认为无需补充的 Bot 可输出 [PASS] 静默跳过。'
+                        : '仅当你明确 @某位 Bot 或点击成员头像点名时才回复。'}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2">
+                  <span className="text-[var(--text-primary)]">接力协作上限（1~5 轮）</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    value={activeGroup.maxHops}
+                    onChange={(e) =>
+                      void updateGroup(activeGroup.id, {
+                        maxHops: Math.min(5, Math.max(1, Number(e.target.value) || 5))
+                      })
+                    }
+                    className="w-14 rounded border border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-2 py-0.5 text-center text-xs"
+                  />
+                </div>
+                <label className="flex cursor-pointer items-center justify-between">
+                  <span className="text-[var(--text-primary)]">摸鱼转发飞书</span>
+                  <input
+                    type="checkbox"
+                    checked={activeGroup.forwardToFeishu}
+                    onChange={(e) =>
+                      void updateGroup(activeGroup.id, {
+                        forwardToFeishu: e.target.checked
+                      })
+                    }
+                    className="h-4 w-4 accent-indigo-500"
+                  />
+                </label>
+              </div>
+
+              {/* Group Info & Shared SOP */}
+              <div className="space-y-2">
+                <label className="block text-[11px] font-medium text-[var(--text-muted)]">
+                  群名称
+                </label>
+                <input
+                  type="text"
+                  value={grpNameDraft}
+                  onChange={(e) => setGrpNameDraft(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                />
+                <label className="block text-[11px] font-medium text-[var(--text-muted)]">
+                  群简介
+                </label>
+                <textarea
+                  rows={2}
+                  value={grpDescDraft}
+                  onChange={(e) => setGrpDescDraft(e.target.value)}
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                />
+                <div className="flex items-center justify-between pt-1">
+                  <label className="text-[11px] font-medium text-[var(--text-muted)]">
+                    群协作规范 / SOP（自动注入每位成员）
+                  </label>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {GROUP_SOP_PRESETS.map((preset) => (
                     <button
-                      key={b.id}
+                      key={preset.label}
                       type="button"
-                      onClick={() =>
-                        void updateGroup(activeGroup.id, {
-                          memberBotIds: [...activeGroup.memberBotIds, b.id]
-                        })
-                      }
-                      className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      onClick={() => setGrpSopDraft(preset.content)}
+                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
                     >
-                      <UserPlus className="h-3 w-3" />
-                      {b.name}
+                      + {preset.label}
                     </button>
                   ))}
                 </div>
+                <textarea
+                  rows={5}
+                  value={grpSopDraft}
+                  onChange={(e) => setGrpSopDraft(e.target.value)}
+                  placeholder="固定本群的协作分工、交接顺序和产物命名（例如：选题写 brief → @写作助手 写 draft → @选题助手 审校）"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs leading-relaxed text-[var(--text-primary)]"
+                />
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateGroup(activeGroup.id, {
+                      name: grpNameDraft,
+                      description: grpDescDraft,
+                      sop: grpSopDraft
+                    })
+                  }
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-1.5 text-xs font-medium text-[var(--accent-foreground)]"
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  保存群资料与 SOP
+                </button>
               </div>
-            )}
-          </div>
 
-          <div className="border-t border-[var(--border-subtle)] pt-3">
-            <button
-              type="button"
-              onClick={() => void deleteGroup(activeGroup.id)}
-              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-              解散群聊
-            </button>
-          </div>
+              {/* Members */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)] uppercase">
+                  群成员 ({activeGroup.memberBotIds.length})
+                </div>
+                <div className="space-y-1">
+                  {activeGroup.memberBotIds.map((bid) => {
+                    const b = snapshot.bots.find((x) => x.id === bid)
+                    if (!b) return null
+                    return (
+                      <div
+                        key={b.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 px-2.5 py-1.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <BotAvatar spec={b.avatar} size={24} />
+                          <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                            {b.name}
+                          </span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={groupBusy}
+                            title={`点名让「${b.name}」接话`}
+                            onClick={() => void nudgeGroupBot(activeGroup.id, b.id)}
+                            className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-indigo-400 disabled:opacity-40"
+                          >
+                            <MessageSquarePlus className="h-3.5 w-3.5" />
+                          </button>
+                          {activeGroup.memberBotIds.length > 1 && (
+                            <button
+                              type="button"
+                              title="移出群聊"
+                              onClick={() =>
+                                void updateGroup(activeGroup.id, {
+                                  memberBotIds: activeGroup.memberBotIds.filter(
+                                    (id) => id !== b.id
+                                  )
+                                })
+                              }
+                              className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-rose-400"
+                            >
+                              <UserMinus className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+
+                {nonMembers.length > 0 && (
+                  <div className="pt-2">
+                    <div className="mb-1 text-[11px] text-[var(--text-muted)]">
+                      拉入其他 Bot
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {nonMembers.map((b) => (
+                        <button
+                          key={b.id}
+                          type="button"
+                          onClick={() =>
+                            void updateGroup(activeGroup.id, {
+                              memberBotIds: [...activeGroup.memberBotIds, b.id]
+                            })
+                          }
+                          className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                          <UserPlus className="h-3 w-3" />
+                          {b.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="border-t border-[var(--border-subtle)] pt-3">
+                <button
+                  type="button"
+                  onClick={() => void deleteGroup(activeGroup.id)}
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 py-1.5 text-xs font-medium text-rose-400 hover:bg-rose-500/20"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  解散群聊
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </aside>
     )
@@ -386,19 +751,6 @@ export function BotDetailDrawer({
                 </span>
               </div>
               <label className="flex cursor-pointer items-center justify-between border-t border-[var(--border-subtle)] pt-2">
-                <span className="text-[var(--text-primary)]">允许跨模型子会话</span>
-                <input
-                  type="checkbox"
-                  checked={activeBot.allowCrossModelSubtask}
-                  onChange={(e) =>
-                    void updateBot(activeBot.id, {
-                      allowCrossModelSubtask: e.target.checked
-                    })
-                  }
-                  className="h-4 w-4 accent-indigo-500"
-                />
-              </label>
-              <label className="flex cursor-pointer items-center justify-between">
                 <span className="text-[var(--text-primary)]">摸鱼转发飞书</span>
                 <input
                   type="checkbox"

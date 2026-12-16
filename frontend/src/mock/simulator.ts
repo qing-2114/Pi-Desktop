@@ -6,6 +6,8 @@ interface ActiveRun {
   aborted: boolean
   steerMessages: string[]
   messageId: string
+  settled: Promise<void>
+  resolveSettled: () => void
 }
 
 const activeRuns = new Map<string, ActiveRun>()
@@ -183,7 +185,17 @@ export async function sendPrompt(
   store.appendMessage(sessionId, makeUserMessage(text, attachments, 'normal'))
 
   const messageId = `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-  const run: ActiveRun = { aborted: false, steerMessages: [], messageId }
+  let resolveSettled!: () => void
+  const settled = new Promise<void>((resolve) => {
+    resolveSettled = resolve
+  })
+  const run: ActiveRun = {
+    aborted: false,
+    steerMessages: [],
+    messageId,
+    settled,
+    resolveSettled
+  }
   activeRuns.set(sessionId, run)
 
   store.startAssistantTurn(sessionId, messageId)
@@ -477,6 +489,7 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
   } finally {
     const wasAborted = run.aborted
     activeRuns.delete(sessionId)
+    run.resolveSettled()
     useAppStore.getState().completeAssistantTurn(sessionId, messageId)
     useAppStore
       .getState()
@@ -496,6 +509,23 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
       }
     }
   }
+}
+
+export async function editUserMessage(
+  sessionId: string,
+  messageId: string,
+  text: string,
+  attachments?: Attachment[]
+) {
+  const existingRun = activeRuns.get(sessionId)
+  if (existingRun) {
+    existingRun.aborted = true
+    useAppStore.getState().cancelExtensionUI(sessionId, '已中止当前任务以重新发送')
+    await existingRun.settled
+  }
+
+  useAppStore.getState().truncateSessionMessages(sessionId, messageId)
+  await sendPrompt(sessionId, text, attachments)
 }
 
 export function steerSession(sessionId: string, text: string) {

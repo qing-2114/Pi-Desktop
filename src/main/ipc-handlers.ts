@@ -13,6 +13,7 @@ import type {
 import type {
   CreateSessionRequest,
   DesktopNotificationPayload,
+  EditUserMessageRequest,
   FetchModelsRequest,
   NavigateTreeRequest,
   SendPromptRequest
@@ -239,6 +240,12 @@ export function registerIpcHandlers(
 
   ipcMain.handle('pi-desktop:session:prompt', (_e, req: SendPromptRequest) =>
     workerHost.call('session.prompt', req, 60000)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:editMessage',
+    (_e, req: EditUserMessageRequest) =>
+      workerHost.call('session.editMessage', req, 60000)
   )
 
   ipcMain.handle(

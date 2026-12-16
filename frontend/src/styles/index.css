@@ -209,6 +209,27 @@
   color: var(--text-primary);
 }
 
+.pi-mention {
+  display: inline;
+  font-weight: 700;
+  color: var(--mention-text);
+  background: var(--mention-bg);
+  border-radius: 5px;
+  padding: 0.05em 0.35em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
+.pi-mention-on-accent {
+  display: inline;
+  font-weight: 700;
+  background: color-mix(in srgb, var(--accent-foreground) 14%, transparent);
+  border-radius: 5px;
+  padding: 0.05em 0.32em;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+
 /* Shiki code container resets */
 .shiki-wrap pre {
   margin: 0 !important;

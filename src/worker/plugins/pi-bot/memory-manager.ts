@@ -297,18 +297,10 @@ export class BotMemoryManager {
     // 6. Runtime capability guidance
     const capLines: string[] = [
       '## 运行规则与工具说明',
+      '- 请直接使用你自身的模型与可用工具（如文件读写、命令检索等）独立完成自己的任务，不要发起任何后台子会话或委派子任务卡片。',
       '- 如需沉淀新的长期事实、偏好或待办约定，可调用 `bot_memory_write`；如需整理长篇专题资料，可调用 `bot_note_write`。',
       '- 如需主动向用户发送重要提醒（带红点与系统/飞书通知），可调用 `bot_notify_user`。'
     ]
-    if ((opts?.subtaskDepth ?? 0) === 0 && bot.allowCrossModelSubtask) {
-      capLines.push(
-        `- 你已开启「跨模型子会话协作」能力（单轮最多 ${bot.maxSubtasksPerTurn} 次）。遇到复杂代码重构、深度推理、多模态读图等需要其他模型助力的任务时，可先调用 \`bot_list_models\` 查看可用模型，再调用 \`bot_run_subtask\` 拉起独立子会话完成攻坚并汇总结果。`
-      )
-    } else if ((opts?.subtaskDepth ?? 0) > 0) {
-      capLines.push(
-        '- 你当前运行在一次性子任务会话（Side Session）中，禁止再次嵌套拉起子任务。请聚焦核心任务，输出清晰、精炼、可直接交付的结论。'
-      )
-    }
     if (opts?.readOnly) {
       capLines.push('- 当前为只读分析模式，禁止修改任何本地文件或执行破坏性命令。')
     }

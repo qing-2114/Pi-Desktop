@@ -7,6 +7,7 @@ import type {
 import type {
   AppEvent,
   CreateSessionRequest,
+  EditUserMessageRequest,
   FetchModelsRequest,
   NavigateTreeRequest,
   SendPromptRequest,
@@ -57,7 +58,7 @@ async function bootstrap(): Promise<void> {
 
   let hub!: SessionHub
 
-  const pluginHost = new WorkerPluginHost(
+  const pluginHost: WorkerPluginHost = new WorkerPluginHost(
     paths.pluginsDir,
     stateStore,
     (globalEvent) => {
@@ -89,6 +90,11 @@ async function bootstrap(): Promise<void> {
       abort: (sessionId) => hub.abort(sessionId),
       emitSystemNotice: (sessionId, notice) => hub.emitSystemNotice(sessionId, notice),
       notifyDesktop: (payload) => hub.notifyDesktop(payload),
+      invokePlugin: <T = unknown>(
+        pluginId: string,
+        action: string,
+        payload?: unknown
+      ): Promise<T> => pluginHost.invoke(pluginId, action, payload) as Promise<T>,
       completeText: (params) => hub.completeText(params)
     })
   )
@@ -154,6 +160,9 @@ async function bootstrap(): Promise<void> {
         return hub.clearSession(String(p.sessionId ?? ''))
       case 'session.prompt':
         await hub.prompt(p as unknown as SendPromptRequest)
+        return { ok: true }
+      case 'session.editMessage':
+        await hub.editUserMessage(p as unknown as EditUserMessageRequest)
         return { ok: true }
       case 'session.steer':
         await hub.steer(String(p.sessionId ?? ''), String(p.text ?? ''))

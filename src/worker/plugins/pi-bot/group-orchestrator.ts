@@ -3,7 +3,9 @@ import type { Attachment } from '../../../shared/models'
 import type { WorkerPluginContext } from '../../../shared/plugin-types'
 import {
   groupChatId,
+  resolveGroupMode,
   type BotGroup,
+  type BotGroupMode,
   type BotNotificationPayload,
   type BotProfile,
   type BotTimelineMessage,
@@ -121,19 +123,28 @@ export class GroupOrchestrator {
 
     if (members.length === 0) return
 
+    const mode = resolveGroupMode(group)
+
     const controller = new AbortController()
     this.activeControllers.set(groupId, controller)
     ctx.emit('group_running', { groupId, running: true })
 
     try {
-      // Layer 1: Explicit @mentions
+      // Layer 1: Explicit @mentions always take strict priority
       let initialSpeakers: BotProfile[] = []
-      if (mentionedSet.size > 0) {
+      const hasExplicitMentions = mentionedSet.size > 0
+      if (hasExplicitMentions) {
         initialSpeakers = Array.from(mentionedSet)
           .map((id) => members.find((m) => m.id === id))
           .filter((b): b is BotProfile => Boolean(b))
-      } else if (group.autoRoute) {
-        // Layer 2: Lightweight natural speaker routing
+      } else if (mode === 'mention_only') {
+        // Mention-only mode: stay silent unless explicitly @mentioned
+        return
+      } else if (mode === 'roundtable') {
+        // Roundtable mode: every member speaks sequentially (may [PASS] if nothing new to add)
+        initialSpeakers = [...members]
+      } else {
+        // Relay mode: pick the best starter Bot to own step 1, then @relay up to maxHops
         initialSpeakers = await this.routeNaturalSpeakers(ctx, group, members, chatId)
       }
 
@@ -141,51 +152,114 @@ export class GroupOrchestrator {
         return
       }
 
-      const maxHops = Math.min(5, Math.max(1, group.maxHops || 2))
-      let currentQueue = initialSpeakers.slice(0, 3)
-      let hop = 0
-
-      while (currentQueue.length > 0 && hop <= maxHops && !controller.signal.aborted) {
-        const nextHopMentions: BotProfile[] = []
-
-        for (const speaker of currentQueue) {
-          if (controller.signal.aborted) break
-
-          const replyText = await this.runGroupBotTurn(
-            ctx,
-            group,
-            members,
-            speaker,
-            chatId,
-            hop,
-            maxHops,
-            controller.signal
-          )
-
-          if (!replyText || controller.signal.aborted) continue
-
-          // Layer 3: Bot-to-bot @mention relay (circuit-broken by maxHops)
-          if (hop < maxHops) {
-            const mentionedByBot = this.extractMentionedBots(replyText, members).filter(
-              (b) =>
-                b.id !== speaker.id &&
-                !nextHopMentions.some((x) => x.id === b.id)
-            )
-            for (const target of mentionedByBot.slice(0, 2)) {
-              nextHopMentions.push(target)
-            }
-          }
-        }
-
-        hop++
-        currentQueue = nextHopMentions.slice(0, 2)
-      }
+      await this.runRelayChain(ctx, group, members, chatId, initialSpeakers, controller, {
+        mode,
+        allowPassOnFirstHop: mode === 'roundtable' && !hasExplicitMentions
+      })
     } finally {
       if (this.activeControllers.get(groupId) === controller) {
         this.activeControllers.delete(groupId)
       }
       ctx.emit('group_running', { groupId, running: false })
       this.callbacks.onStateChanged()
+    }
+  }
+
+  /**
+   * Click-to-nudge: directly ask a specific group member Bot to take the floor next
+   * without requiring the user to type a prompt. Subsequent @mentions still relay up to maxHops.
+   */
+  async nudgeBot(
+    ctx: WorkerPluginContext,
+    groupId: string,
+    botId: string
+  ): Promise<void> {
+    const group = this.callbacks.getGroup(groupId)
+    if (!group) throw new Error(`未找到群聊：${groupId}`)
+    const members = group.memberBotIds
+      .map((id) => this.callbacks.getBot(id))
+      .filter((b): b is BotProfile => Boolean(b))
+    const target = members.find((m) => m.id === botId)
+    if (!target) throw new Error(`该 Bot 不在群聊「${group.name}」中`)
+
+    this.abortGroup(groupId)
+    const chatId = groupChatId(group.id)
+    const controller = new AbortController()
+    this.activeControllers.set(groupId, controller)
+    ctx.emit('group_running', { groupId, running: true })
+
+    try {
+      await this.runRelayChain(ctx, group, members, chatId, [target], controller, {
+        mode: resolveGroupMode(group),
+        allowPassOnFirstHop: false,
+        nudgedFirstSpeaker: true
+      })
+    } finally {
+      if (this.activeControllers.get(groupId) === controller) {
+        this.activeControllers.delete(groupId)
+      }
+      ctx.emit('group_running', { groupId, running: false })
+      this.callbacks.onStateChanged()
+    }
+  }
+
+  private async runRelayChain(
+    ctx: WorkerPluginContext,
+    group: BotGroup,
+    members: BotProfile[],
+    chatId: string,
+    initialSpeakers: BotProfile[],
+    controller: AbortController,
+    opts: {
+      mode: BotGroupMode
+      allowPassOnFirstHop: boolean
+      nudgedFirstSpeaker?: boolean
+    }
+  ): Promise<void> {
+    const maxHops = Math.min(5, Math.max(1, group.maxHops || 5))
+    let currentQueue =
+      opts.mode === 'roundtable' ? initialSpeakers.slice(0, 6) : initialSpeakers.slice(0, 3)
+    let hop = 0
+
+    while (currentQueue.length > 0 && hop <= maxHops && !controller.signal.aborted) {
+      const nextHopMentions: BotProfile[] = []
+
+      for (const speaker of currentQueue) {
+        if (controller.signal.aborted) break
+
+        const replyText = await this.runGroupBotTurn(
+          ctx,
+          group,
+          members,
+          speaker,
+          chatId,
+          hop,
+          maxHops,
+          controller.signal,
+          {
+            mode: opts.mode,
+            allowPass: hop === 0 && opts.allowPassOnFirstHop,
+            nudged: hop === 0 && Boolean(opts.nudgedFirstSpeaker)
+          }
+        )
+
+        if (!replyText || controller.signal.aborted) continue
+
+        // Layer 3: Bot-to-bot @mention relay (circuit-broken by maxHops, up to 5 rounds)
+        if (hop < maxHops) {
+          const mentionedByBot = this.extractMentionedBots(replyText, members).filter(
+            (b) =>
+              b.id !== speaker.id &&
+              !nextHopMentions.some((x) => x.id === b.id)
+          )
+          for (const target of mentionedByBot.slice(0, 2)) {
+            nextHopMentions.push(target)
+          }
+        }
+      }
+
+      hop++
+      currentQueue = nextHopMentions.slice(0, 2)
     }
   }
 
@@ -210,7 +284,7 @@ export class GroupOrchestrator {
         modelId: cfg.routerModel?.modelId,
         thinkingLevel: 'off',
         systemPrompt:
-          '你是群聊发言路由器。根据群成员职责与最近消息，决定哪些 Bot 应该回复用户。规则：1）只选最相关的 0 到 2 个 Bot；2）如果只是闲聊或不需要所有人刷屏，选 1 个最合适的；3）如果没人需要发言，返回空数组。严格输出 JSON：{"speakers":["botId1"],"reason":"简短理由"}。',
+          '你是群聊发言路由器。根据群成员职责与最近消息，决定第一轮应该由哪位 Bot 先发言。规则：1）如果用户的任务需要多位成员按步骤接力协作（如先选题/调研、再写作/校对），只选第 1 个最应该先动手的 Bot（仅 1 个），后续由它在群聊中直接 @下一位成员 公开交接；2）只有当用户明确向大家分别提问（如“你们各自能做什么”）时，才同时选最多 2 个 Bot；3）闲聊或单人即可回答时选 1 个；无需发言返回空数组。严格输出 JSON：{"speakers":["botId1"],"reason":"简短理由"}。',
         prompt: [
           `群名：${group.name}`,
           group.description ? `群简介：${group.description}` : '',
@@ -261,7 +335,12 @@ export class GroupOrchestrator {
     chatId: string,
     hop: number,
     maxHops: number,
-    signal: AbortSignal
+    signal: AbortSignal,
+    opts: {
+      mode: BotGroupMode
+      allowPass: boolean
+      nudged?: boolean
+    }
   ): Promise<string> {
     const recent = this.storage.readChatMessages(chatId, 18)
     const windowText = this.formatGroupWindow(recent)
@@ -272,19 +351,44 @@ export class GroupOrchestrator {
       )
       .join('\n')
 
+    const otherMembers = members.filter((m) => m.id !== speaker.id)
+    const otherMentionsText = otherMembers.map((m) => `@${m.name}`).join(' / ')
+    const artifacts = this.storage.listGroupArtifacts(group.id)
+    const artifactLines =
+      artifacts.length > 0
+        ? artifacts
+            .slice(0, 20)
+            .map((a) => `- \`${a.slug}\`：${a.title}（${Math.max(1, Math.round(a.sizeBytes / 1024))}KB）`)
+            .join('\n')
+        : '（当前暂无共享产物，可调用 `group_artifact_write` 创建）'
+
+    const modeLabel =
+      opts.mode === 'roundtable'
+        ? '全员圆桌'
+        : opts.mode === 'mention_only'
+          ? '仅 @ 触发'
+          : '接力协作'
+
     const extraContext = [
-      `## 当前群聊上下文：${group.name}`,
+      `## 当前群聊上下文：${group.name}（模式：${modeLabel}）`,
       group.description ? `群简介：${group.description}` : '',
-      `群成员名单：\n${rosterLines}`,
-      '群聊发言规则：',
-      '1. 你正在多人 Bot 群聊中发言，请直接针对最新消息给出你的专业回复，不要重复其他 Bot 已经说过的废话。',
+      group.sop?.trim()
+        ? `## 群协作规范 / SOP（所有成员必须严格遵守）\n${group.sop.trim()}`
+        : '',
+      `## 群成员名单\n${rosterLines}`,
+      `## 群共享产物区（Shared Artifacts）\n${artifactLines}\n- 如需沉淀较长的选题简报、调研材料、初稿或修订稿，请优先用 \`group_artifact_write\` 写入共享产物区（如 \`brief\`、\`draft\`、\`final\`），并在群聊回复中给出简明结论与 @ 交接，提醒队友用 \`group_artifact_read\` 读取，避免在聊天气泡里反复粘贴冗长中间稿。`,
+      '## 群聊发言与协作规则',
+      '1. 你正在多人 Bot 群聊中发言，请聚焦你自己的专业职责，直接使用你自己的能力与工具独立完成你这一环的工作，不要越俎代庖把其他群成员的活也全包了，也不要重复其他 Bot 已经说过的内容。',
       '2. 你的私聊记忆已为你注入，但请勿泄露无关的私聊隐私；私聊与群聊上下文保持隔离。',
-      hop < maxHops
-        ? `3. 如果你认为明确需要另一位群成员接力补充，可以在回复末尾用 @成员名 点名（当前接力轮次 ${hop}/${maxHops}）；若无需接力则不要 @ 其他人。`
-        : '3. 当前已达本轮群聊最大接力次数，请给出收尾总结，不要再 @ 其他 Bot。'
+      hop < maxHops && otherMembers.length > 0
+        ? `3. 公开 @ 协作接力（当前接力轮次 ${hop}/${maxHops}）：如果你完成自己负责的部分后，需要群里另一位成员接手、成稿、补充或审校，**必须在你的群聊回复正文里明确写出对方的准确 @名字（${otherMentionsText}）** 并附上要交接的要点/产物名或问题，让用户在群对话框里直接看到你们的 @ 交流，系统会自动触发被 @ 的成员下一轮发言。若当前任务已完整交付、不需要其他成员继续，则不要 @ 其他人。`
+        : `3. 当前已达本轮群聊最大接力次数（${maxHops}/${maxHops}），请基于群内已有讨论与共享产物直接交付最终成果或收尾总结，不要再 @ 其他 Bot。`,
+      opts.allowPass
+        ? '4. 自主沉默：当前为全员圆桌模式，如果你认为前面成员已经把问题说透、你没有新的补充视角或专业增量，请**只输出 `[PASS]`** 静默跳过，不要为了凑回复说客套话。'
+        : ''
     ]
       .filter(Boolean)
-      .join('\n')
+      .join('\n\n')
 
     // Emit placeholder streaming indicator in group chat
     const msgId = `gb-${Date.now()}-${randomUUID().slice(0, 6)}`
@@ -295,6 +399,7 @@ export class GroupOrchestrator {
       botId: speaker.id,
       botName: speaker.name,
       content: '',
+      thinking: '',
       modelLabel: this.runtime.resolveModelLabel(ctx, speaker.defaultModel),
       thinkingLevel: speaker.defaultThinkingLevel,
       toolCalls: [],
@@ -307,39 +412,61 @@ export class GroupOrchestrator {
       ? ctx.host.listWorkspaces().find((w) => w.id === group.defaultWorkspaceId)?.path
       : undefined
 
+    const taskPrompt = opts.nudged
+      ? `以下是群聊「${group.name}」近期消息记录（按时间顺序）：\n\n${windowText || '（暂无历史消息）'}\n\n用户刚刚点名请你（${speaker.name}）基于当前群聊进展发言接话，请直接输出你要发到群里的内容：`
+      : `以下是群聊「${group.name}」近期消息记录（按时间顺序）：\n\n${windowText}\n\n现在轮到你（${speaker.name}）在群里发言，请直接输出你要发到群里的内容：`
+
     const res = await this.runtime.runSideSession(ctx, {
       bot: speaker,
       kind: 'delegation',
       title: `群聊发言 · ${group.name}`,
-      taskPrompt: `以下是群聊「${group.name}」近期消息记录（按时间顺序）：\n\n${windowText}\n\n现在轮到你（${speaker.name}）在群里发言，请直接输出你要发到群里的内容：`,
+      taskPrompt,
       parentChatId: chatId,
       attachCardToChat: false,
       model: speaker.defaultModel,
       thinkingLevel: speaker.defaultThinkingLevel,
       cwd: groupWsCwd,
       extraSystemContext: extraContext,
-      subtaskDepth: 0,
-      externalSignal: signal
+      subtaskDepth: 1,
+      externalSignal: signal,
+      streamTargetMessage: botMsg
     })
+
+    const rawFinal = (res.finalText || botMsg.content || '').trim()
+    // Voluntary silence ([PASS] / [SILENT]) — remove placeholder cleanly without polluting chat history
+    if (
+      res.status === 'completed' &&
+      opts.allowPass &&
+      /^\[(pass|silent)\]$/i.test(rawFinal)
+    ) {
+      ctx.emit('chat_message_remove', { chatId, messageId: msgId })
+      return ''
+    }
 
     botMsg.isStreaming = false
     botMsg.completedAt = Date.now()
     botMsg.modelLabel = res.helper.modelLabel ?? botMsg.modelLabel
     botMsg.toolCalls = res.helper.toolCalls
     if (res.status === 'aborted') {
-      botMsg.content = res.finalText || '（已中止发言）'
+      botMsg.content = rawFinal || '（已中止发言）'
     } else if (res.status === 'failed') {
       botMsg.error = res.errorMessage
-      botMsg.content = res.finalText || `发言失败：${res.errorMessage || '未知错误'}`
+      botMsg.content = rawFinal || `发言失败：${res.errorMessage || '未知错误'}`
     } else {
-      botMsg.content = res.finalText || '（无回复内容）'
+      botMsg.content = rawFinal || '（无回复内容）'
     }
+
+    const mentionedBots = this.extractMentionedBots(botMsg.content, members).filter(
+      (b) => b.id !== speaker.id
+    )
+    botMsg.mentionedBotIds =
+      mentionedBots.length > 0 ? mentionedBots.map((b) => b.id) : undefined
 
     this.storage.appendChatMessage(chatId, botMsg)
     ctx.emit('chat_message_update', { chatId, message: botMsg })
 
-    // Emit group notification if configured and not aborted
-    if (group.forwardToFeishu && res.status === 'completed' && hop === 0) {
+    // Emit group notification when completed
+    if (res.status === 'completed') {
       this.callbacks.onNotification({
         notificationId: `grp-${msgId}`,
         botId: speaker.id,

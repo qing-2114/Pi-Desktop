@@ -36,6 +36,7 @@ import type {
   ChangelogResult,
   CreateSessionRequest,
   DesktopNotificationPayload,
+  EditUserMessageRequest,
   ExportSessionResult,
   ForkCandidateMessage,
   ForkSessionResult,
@@ -946,6 +947,108 @@ export class SessionHub {
           })
         }
       })
+  }
+
+  async editUserMessage(req: EditUserMessageRequest): Promise<void> {
+    const meta = this.getSessionMetaAny(req.sessionId)
+    if (!meta) {
+      throw new Error(`未找到会话：${req.sessionId}`)
+    }
+    const cleanText = req.text.trim()
+    const hasAttachments = Boolean(req.attachments && req.attachments.length > 0)
+    if (!cleanText && !hasAttachments) {
+      throw new Error('消息内容不能为空。')
+    }
+
+    const ephemeral = this.ephemeralMetas.get(req.sessionId)
+    const resolvedModel = this.resolveTargetModel(meta, Boolean(ephemeral))
+    if (!resolvedModel) {
+      const errMsg = '尚未配置可用模型，请先在「设置 → 模型供应商」中添加供应商和模型。'
+      this.emit({
+        type: 'ui.notify',
+        sessionId: req.sessionId,
+        level: 'warning',
+        title: '未配置模型',
+        message: errMsg
+      })
+      throw new Error(errMsg)
+    }
+
+    const runtime = await this.ensureSessionRuntime(req.sessionId)
+
+    // Cancel any pending UI dialog and stop any active generation/compaction before rewinding
+    this.cancelPendingUIForSession(req.sessionId, 'aborted')
+    if (runtime.handle.isStreaming || runtime.status !== 'idle') {
+      await runtime.handle.abort()
+      runtime.status = 'idle'
+      runtime.statusText = 'Ready'
+    }
+    runtime.handle.clearQueue()
+
+    // Locate the edited user message on the active branch and rewind strictly before it
+    const target = runtime.handle.findUserMessageEntry({
+      entryId: req.entryId,
+      messageId: req.messageId,
+      userMessageIndex: req.userMessageIndex
+    })
+
+    if (target) {
+      const navResult = await runtime.handle.navigateTree(target.entry.id, {
+        summarize: false
+      })
+      if (navResult.cancelled || navResult.aborted) {
+        throw new Error('回溯会话节点被取消。')
+      }
+
+      // If editing the very first user message and the session title was auto-generated, update it
+      if (!ephemeral && target.index === 0 && cleanText) {
+        const oldClean = target.text.replace(/\s+/g, ' ').trim()
+        const oldAuto24 = oldClean.length > 24 ? `${oldClean.slice(0, 24)}…` : oldClean
+        const oldAuto22 = oldClean.length > 22 ? `${oldClean.slice(0, 22)}…` : oldClean
+        if (
+          meta.title === '新会话' ||
+          meta.title === oldAuto24 ||
+          meta.title === oldAuto22
+        ) {
+          const singleLine = cleanText.replace(/\s+/g, ' ').trim()
+          const nextTitle =
+            singleLine.length > 24 ? `${singleLine.slice(0, 24)}…` : singleLine
+          meta.title = nextTitle
+          runtime.handle.rename(nextTitle)
+        }
+      }
+    }
+
+    runtime.lastUsage = runtime.handle.getUsage()
+    if (!ephemeral) {
+      this.syncSessionFileMeta(req.sessionId, runtime.handle)
+    }
+
+    const truncatedDetail = this.buildSessionDetail(meta)
+
+    // Keep any ephemeral side sessions attached to this parent aligned with the truncated branch
+    for (const childMeta of this.ephemeralMetas.values()) {
+      if (childMeta.parentSessionId === req.sessionId) {
+        childMeta.syncedParentMsgCount = Math.min(
+          childMeta.syncedParentMsgCount,
+          truncatedDetail.messages.length
+        )
+      }
+    }
+
+    // Emit an atomic snapshot BEFORE prompt() so renderer discards all invalidated messages first
+    this.emit({
+      type: 'session.snapshot',
+      sessionId: req.sessionId,
+      session: truncatedDetail
+    })
+
+    // Re-send the edited prompt from the rewound branch point
+    await this.prompt({
+      sessionId: req.sessionId,
+      text: cleanText || '请查看我发送的附件',
+      attachments: req.attachments
+    })
   }
 
   async steer(sessionId: string, text: string): Promise<void> {

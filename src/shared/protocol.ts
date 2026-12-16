@@ -34,6 +34,7 @@ export interface EventEnvelope {
 export type SessionEventPayload =
   | { type: 'session.status'; sessionId: string; status: SessionStatus; statusText?: string; error?: string }
   | { type: 'session.title'; sessionId: string; title: string }
+  | { type: 'session.snapshot'; sessionId: string; session: SessionDetail }
   | { type: 'message.user'; sessionId: string; message: UserMessage }
   | { type: 'message.system'; sessionId: string; message: SystemNoticeMessage }
   | {
@@ -166,6 +167,15 @@ export interface SendPromptRequest {
   attachments?: Attachment[]
   /** Optional internal context prepended for the LLM without polluting the visible user bubble */
   contextPreamble?: string
+}
+
+export interface EditUserMessageRequest {
+  sessionId: string
+  messageId: string
+  entryId?: string
+  userMessageIndex: number
+  text: string
+  attachments?: Attachment[]
 }
 
 export interface FetchModelsRequest {
@@ -385,6 +395,7 @@ export interface PiDesktopAPI {
     setArchived(sessionId: string, archived: boolean): Promise<void>
     clear(sessionId: string): Promise<SessionDetail>
     prompt(req: SendPromptRequest): Promise<void>
+    editMessage(req: EditUserMessageRequest): Promise<void>
     steer(sessionId: string, text: string): Promise<void>
     followUp(sessionId: string, text: string): Promise<void>
     abort(sessionId: string): Promise<void>

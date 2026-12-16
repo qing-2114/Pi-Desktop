@@ -10,12 +10,14 @@ import {
   type BotDetailPayload,
   type BotGroup,
   type BotGroupCreateInput,
+  type BotGroupMode,
   type BotGroupUpdateInput,
   type BotNotificationPayload,
   type BotProfile,
   type BotRoutine,
   type BotRoutineCreateInput,
   type BotUpdateInput,
+  type GroupArtifactSummary,
   type PiBotConfig,
   type PiBotQuietHours,
   type PiBotSnapshot
@@ -119,6 +121,12 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       ...bots.map((b) => dmChatId(b.id)),
       ...groups.map((g) => groupChatId(g.id))
     ]
+    const groupArtifactsByGroup: Record<string, GroupArtifactSummary[]> = {}
+    if (storage) {
+      for (const g of groups) {
+        groupArtifactsByGroup[g.id] = storage.listGroupArtifacts(g.id)
+      }
+    }
     return {
       config: structuredClone(config),
       bots: [...bots].sort((a, b) => {
@@ -132,6 +140,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       chatPreviews: storage?.buildChatPreviews(chatIds, unreadCounts) ?? {},
       unreadCounts: { ...unreadCounts },
       contextUsageByBot: runtime?.getContextUsages() ?? {},
+      groupArtifactsByGroup,
       sharedUserProfile: storage?.readUserProfile() ?? ''
     }
   }
@@ -200,7 +209,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       avatar: input.avatar ?? generateRandomAvatar(`${name}-${now}`),
       defaultModel: input.defaultModel ?? null,
       defaultThinkingLevel: input.defaultThinkingLevel ?? 'medium',
-      allowCrossModelSubtask: input.allowCrossModelSubtask ?? true,
+      allowCrossModelSubtask: false,
       allowedSubtaskModels: input.allowedSubtaskModels ?? [],
       maxSubtasksPerTurn: Math.min(8, Math.max(1, input.maxSubtasksPerTurn ?? 3)),
       defaultWorkspaceId: input.defaultWorkspaceId || undefined,
@@ -301,13 +310,17 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       throw new Error('请至少选择一位 Bot 加入群聊')
     }
     const now = Date.now()
+    const mode: BotGroupMode =
+      input.mode ?? (input.autoRoute === false ? 'mention_only' : 'relay')
     const group: BotGroup = {
       id: `grp-${randomUUID().slice(0, 8)}`,
       name,
       description: input.description?.trim() || undefined,
+      sop: input.sop?.trim() || undefined,
       memberBotIds: validMembers,
-      maxHops: Math.min(5, Math.max(1, input.maxHops ?? 2)),
-      autoRoute: input.autoRoute ?? true,
+      mode,
+      maxHops: Math.min(5, Math.max(1, input.maxHops ?? 5)),
+      autoRoute: mode !== 'mention_only',
       forwardToFeishu: input.forwardToFeishu ?? true,
       defaultWorkspaceId: input.defaultWorkspaceId || undefined,
       createdAt: now,
@@ -447,7 +460,15 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       manageGroupMembersInternal(groupId, addIds, removeIds),
     createRoutine: (input) => createRoutineInternal(input),
     toggleRoutine: (routineId, enabled) => toggleRoutineInternal(routineId, enabled),
-    emitNotification: (payload) => dispatchNotification(payload)
+    emitNotification: (payload) => dispatchNotification(payload),
+    listGroupArtifacts: (groupId) => storage?.listGroupArtifacts(groupId) ?? [],
+    readGroupArtifact: (groupId, slug) => storage?.readGroupArtifact(groupId, slug) ?? null,
+    writeGroupArtifact: (groupId, slug, content) => {
+      if (!storage) throw new Error('pi-bot 尚未初始化')
+      const summary = storage.writeGroupArtifact(groupId, slug, content)
+      emitSnapshot()
+      return summary
+    }
   })
 
   return {
@@ -721,6 +742,14 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
               new Set(p.patch.memberBotIds.filter((id) => bots.some((b) => b.id === id)))
             )
           : cur.memberBotIds
+        const nextMode: BotGroupMode =
+          p.patch?.mode !== undefined
+            ? p.patch.mode
+            : p.patch?.autoRoute !== undefined
+              ? p.patch.autoRoute
+                ? 'relay'
+                : 'mention_only'
+              : (cur.mode ?? (cur.autoRoute === false ? 'mention_only' : 'relay'))
         groups[idx] = {
           ...cur,
           name: p.patch?.name !== undefined ? p.patch.name.trim() || cur.name : cur.name,
@@ -728,13 +757,17 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
             p.patch?.description !== undefined
               ? p.patch.description.trim() || undefined
               : cur.description,
+          sop:
+            p.patch?.sop !== undefined
+              ? p.patch.sop.trim() || undefined
+              : cur.sop,
           memberBotIds: nextMembers,
+          mode: nextMode,
           maxHops:
             p.patch?.maxHops !== undefined
               ? Math.min(5, Math.max(1, p.patch.maxHops))
               : cur.maxHops,
-          autoRoute:
-            p.patch?.autoRoute !== undefined ? p.patch.autoRoute : cur.autoRoute,
+          autoRoute: nextMode !== 'mention_only',
           forwardToFeishu:
             p.patch?.forwardToFeishu !== undefined
               ? p.patch.forwardToFeishu
@@ -791,6 +824,47 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
         const p = (payload ?? {}) as { groupId: string }
         groupOrchestrator!.abortGroup(p.groupId)
         return { ok: true }
+      },
+
+      async nudgeGroupBot(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string; botId: string }
+        if (!p.groupId || !p.botId) throw new Error('缺少 groupId 或 botId')
+        void groupOrchestrator!
+          .nudgeBot(ctx, p.groupId, p.botId)
+          .catch((err) => {
+            console.error('[pi-bot] nudgeGroupBot error:', err)
+          })
+        return { ok: true }
+      },
+
+      // Group Shared Artifacts
+      async listGroupArtifacts(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string }
+        return storage!.listGroupArtifacts(p.groupId)
+      },
+
+      async readGroupArtifact(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string; slug: string }
+        return storage!.readGroupArtifact(p.groupId, p.slug)
+      },
+
+      async writeGroupArtifact(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string; slug: string; content: string }
+        const summary = storage!.writeGroupArtifact(p.groupId, p.slug, p.content)
+        emitSnapshot()
+        return { summary, artifacts: storage!.listGroupArtifacts(p.groupId) }
+      },
+
+      async deleteGroupArtifact(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { groupId: string; slug: string }
+        storage!.deleteGroupArtifact(p.groupId, p.slug)
+        emitSnapshot()
+        return { artifacts: storage!.listGroupArtifacts(p.groupId) }
       },
 
       // Routines & Muse Discovery

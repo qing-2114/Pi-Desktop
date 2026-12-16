@@ -140,6 +140,7 @@ export interface WorkerPluginHostAPI {
     notice: Omit<SystemNoticeMessage, 'id' | 'role' | 'createdAt'>
   ): void
   notifyDesktop(payload: DesktopNotificationPayload): void
+  invokePlugin<T = unknown>(pluginId: string, action: string, payload?: unknown): Promise<T>
   completeText(params: {
     providerId?: string
     modelId?: string

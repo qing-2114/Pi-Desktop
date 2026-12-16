@@ -53,3 +53,11 @@ export function formatElapsedDuration(ms?: number): string {
   const secs = totalSec % 60
   return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`
 }
+
+export function formatMessageTime(ts: number): string {
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return ''
+  const hh = String(d.getHours())
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}

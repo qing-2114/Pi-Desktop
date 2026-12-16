@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Users, X } from 'lucide-react'
+import type { BotGroupMode } from '@shared/pi-bot-types'
 import { useAppStore } from '@/stores/app-store'
 import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
 import { usePiBotStore } from '../pi-bot-store'
@@ -21,9 +22,10 @@ export function CreateGroupModal({
 
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')
+  const [sop, setSop] = useState('')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
-  const [maxHops, setMaxHops] = useState(2)
-  const [autoRoute, setAutoRoute] = useState(true)
+  const [mode, setMode] = useState<BotGroupMode>('relay')
+  const [maxHops, setMaxHops] = useState(5)
   const [forwardToFeishu, setForwardToFeishu] = useState(true)
   const [workspaceId, setWorkspaceId] = useState<string>(NO_WORKSPACE)
   const [saving, setSaving] = useState(false)
@@ -32,9 +34,10 @@ export function CreateGroupModal({
     if (!open) return
     setName('')
     setDescription('')
+    setSop('')
     setSelectedIds(bots.slice(0, Math.min(3, bots.length)).map((b) => b.id))
-    setMaxHops(2)
-    setAutoRoute(true)
+    setMode('relay')
+    setMaxHops(5)
     setForwardToFeishu(true)
     setWorkspaceId(workspaces[0]?.id ?? NO_WORKSPACE)
   }, [open, bots, workspaces])
@@ -60,9 +63,11 @@ export function CreateGroupModal({
       await createGroup({
         name: name.trim(),
         description: description.trim() || undefined,
+        sop: sop.trim() || undefined,
         memberBotIds: selectedIds,
+        mode,
         maxHops,
-        autoRoute,
+        autoRoute: mode !== 'mention_only',
         forwardToFeishu,
         defaultWorkspaceId: workspaceId === NO_WORKSPACE ? undefined : workspaceId
       })
@@ -129,6 +134,18 @@ export function CreateGroupModal({
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
+            <div>
+              <label className="mb-1 block text-xs font-medium text-[var(--text-secondary)]">
+                群协作规范 / SOP（可选）
+              </label>
+              <textarea
+                rows={3}
+                value={sop}
+                onChange={(e) => setSop(e.target.value)}
+                placeholder="例如：选题助手先出简报写入共享产物 brief 并 @写作助手，写作助手出稿后 @选题助手 审校"
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
           </div>
 
           {/* Bot Selector */}
@@ -188,22 +205,40 @@ export function CreateGroupModal({
 
           {/* Group Orchestration Options */}
           <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 p-3">
-            <label className="flex cursor-pointer items-center justify-between text-xs">
-              <div>
-                <div className="font-medium text-[var(--text-primary)]">
-                  未 @ 时自动发言路由
-                </div>
-                <div className="text-[11px] text-[var(--text-muted)]">
-                  自动选择 0~2 位最相关的 Bot 回复，避免全员刷屏
-                </div>
+            <div className="text-xs">
+              <div className="mb-1.5 font-medium text-[var(--text-primary)]">
+                群聊协作模式
               </div>
-              <input
-                type="checkbox"
-                checked={autoRoute}
-                onChange={(e) => setAutoRoute(e.target.checked)}
-                className="h-4 w-4 accent-indigo-500"
-              />
-            </label>
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+                {(
+                  [
+                    { id: 'relay', label: '接力协作' },
+                    { id: 'roundtable', label: '全员圆桌' },
+                    { id: 'mention_only', label: '仅 @ 触发' }
+                  ] as const
+                ).map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setMode(item.id)}
+                    className={`rounded-md py-1.5 text-[11px] font-medium transition-colors ${
+                      mode === item.id
+                        ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-2xs'
+                        : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+              <div className="mt-1 text-[11px] text-[var(--text-muted)]">
+                {mode === 'relay'
+                  ? '单阶段单负责人：自动选首棒 Bot 先动手，完成后公开 @ 下一位接力'
+                  : mode === 'roundtable'
+                    ? '所有成员依次发言，无需补充的 Bot 可静默 [PASS] 跳过'
+                    : '仅被 @ 或点名的 Bot 发言，最省 Token'}
+              </div>
+            </div>
 
             <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-xs">
               <div>
@@ -211,7 +246,7 @@ export function CreateGroupModal({
                   Bot 接力轮次熔断上限（maxHops）
                 </div>
                 <div className="text-[11px] text-[var(--text-muted)]">
-                  防止群内 Bot 互相 @ 导致死循环（1~5 轮）
+                  防止群内 Bot 互相 @ 导致死循环（1~5 轮，默认 5 轮）
                 </div>
               </div>
               <input
@@ -220,7 +255,7 @@ export function CreateGroupModal({
                 max={5}
                 value={maxHops}
                 onChange={(e) =>
-                  setMaxHops(Math.min(5, Math.max(1, Number(e.target.value) || 2)))
+                  setMaxHops(Math.min(5, Math.max(1, Number(e.target.value) || 5)))
                 }
                 className="w-14 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-center text-xs text-[var(--text-primary)]"
               />

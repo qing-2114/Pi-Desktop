@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  ArrowRight,
+  ArrowUp,
   AtSign,
   Bot,
   ChevronDown,
@@ -7,25 +9,30 @@ import {
   Clock,
   Cpu,
   Edit3,
+  FileText,
   Hash,
   Layers,
   Loader2,
   PanelRight,
   RotateCcw,
-  Send,
+  ScrollText,
   Sparkles,
   Square,
   Trash2,
-  Wrench
+  Wrench,
+  Zap
 } from 'lucide-react'
-import type {
-  BotHelperThreadData,
-  BotProfile,
-  BotTimelineMessage
+import {
+  resolveGroupMode,
+  type BotGroupMode,
+  type BotHelperThreadData,
+  type BotProfile,
+  type BotTimelineMessage
 } from '@shared/pi-bot-types'
 import { useAppStore } from '@/stores/app-store'
 import { isElectronRuntime } from '@/services/desktop-client'
 import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
+import { buildMentionRegex, splitTextByMentions } from '@/utils/mentions'
 import { usePiBotStore } from '../pi-bot-store'
 import { BotAvatar } from './BotAvatar'
 
@@ -253,12 +260,43 @@ function FoldDividerItem({
 
 function BotMessageBubble({
   msg,
-  bot
+  bot,
+  botsMap,
+  groupMembers,
+  mentionNames
 }: {
   msg: Extract<BotTimelineMessage, { kind: 'bot' }>
   bot?: BotProfile
+  botsMap: Map<string, BotProfile>
+  groupMembers?: BotProfile[]
+  mentionNames?: readonly string[]
 }) {
   const [showThinking, setShowThinking] = useState(false)
+
+  const mentionedBots = useMemo(() => {
+    const picked: BotProfile[] = []
+    if (msg.mentionedBotIds?.length) {
+      for (const id of msg.mentionedBotIds) {
+        const b = botsMap.get(id)
+        if (b && b.id !== msg.botId && !picked.some((x) => x.id === b.id)) {
+          picked.push(b)
+        }
+      }
+    }
+    if (picked.length === 0 && groupMembers && groupMembers.length > 1 && msg.content) {
+      const lower = msg.content.toLowerCase()
+      for (const m of groupMembers) {
+        if (m.id === msg.botId) continue
+        if (
+          lower.includes(`@${m.name.toLowerCase()}`) ||
+          lower.includes(`@${m.id.toLowerCase()}`)
+        ) {
+          picked.push(m)
+        }
+      }
+    }
+    return picked
+  }, [msg.mentionedBotIds, msg.content, msg.botId, botsMap, groupMembers])
 
   return (
     <div className="flex items-start gap-2.5">
@@ -272,6 +310,15 @@ function BotMessageBubble({
           <span className="font-semibold text-[var(--text-primary)]">
             {bot?.name ?? msg.botName}
           </span>
+          {mentionedBots.map((target) => (
+            <span
+              key={target.id}
+              className="inline-flex items-center gap-0.5 rounded-full bg-indigo-500/12 px-2 py-0.5 text-[10.5px] font-medium text-indigo-400"
+            >
+              <ArrowRight className="h-2.5 w-2.5" />
+              @{target.name}
+            </span>
+          ))}
           <span className="text-[10.5px] tabular-nums text-[var(--text-muted)]">
             {formatTimeHHMM(msg.createdAt)}
           </span>
@@ -345,7 +392,11 @@ function BotMessageBubble({
 
           {/* Main Content */}
           {msg.content ? (
-            <MarkdownRenderer content={msg.content} isStreaming={msg.isStreaming} />
+            <MarkdownRenderer
+              content={msg.content}
+              isStreaming={msg.isStreaming}
+              mentionNames={mentionNames}
+            />
           ) : msg.isStreaming ? (
             <div className="flex items-center gap-2 py-0.5 text-xs text-[var(--text-muted)]">
               <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-400" />
@@ -375,12 +426,15 @@ export function BotChatPane({
   const runningGroups = usePiBotStore((s) => s.runningGroups)
   const drawerOpen = usePiBotStore((s) => s.drawerOpen)
   const setDrawerOpen = usePiBotStore((s) => s.setDrawerOpen)
+  const setGroupDrawerTab = usePiBotStore((s) => s.setGroupDrawerTab)
   const sendDm = usePiBotStore((s) => s.sendDm)
   const abortDm = usePiBotStore((s) => s.abortDm)
   const rotateBotContext = usePiBotStore((s) => s.rotateBotContext)
   const abortHelper = usePiBotStore((s) => s.abortHelper)
   const sendGroupMessage = usePiBotStore((s) => s.sendGroupMessage)
   const abortGroup = usePiBotStore((s) => s.abortGroup)
+  const nudgeGroupBot = usePiBotStore((s) => s.nudgeGroupBot)
+  const updateGroup = usePiBotStore((s) => s.updateGroup)
   const clearChat = usePiBotStore((s) => s.clearChat)
 
   const sendShortcut = useAppStore((s) => s.settings.sendShortcut)
@@ -414,7 +468,50 @@ export function BotChatPane({
       .filter((b): b is BotProfile => Boolean(b))
   }, [activeGroup, botsMap])
 
+  const activeGroupMode: BotGroupMode = activeGroup
+    ? resolveGroupMode(activeGroup)
+    : 'relay'
+  const activeGroupArtifacts = activeGroup
+    ? (snapshot.groupArtifactsByGroup?.[activeGroup.id] ?? [])
+    : []
+  const groupModeLabel =
+    activeGroupMode === 'roundtable'
+      ? '全员圆桌'
+      : activeGroupMode === 'mention_only'
+        ? '仅 @ 触发'
+        : '接力协作'
+
   const messages = messagesByChat[activeChatId] ?? []
+
+  const mentionNamesKey = (() => {
+    const names = new Set<string>()
+    for (const m of groupMembers) {
+      if (m.name) names.add(m.name)
+      if (m.id) names.add(m.id)
+    }
+    for (const b of snapshot.bots) {
+      if (b.name) names.add(b.name)
+      if (b.id) names.add(b.id)
+    }
+    for (const msg of messages) {
+      if (msg.kind === 'bot' && msg.botName) {
+        names.add(msg.botName)
+      }
+    }
+    if (isGroup) {
+      names.add('所有人')
+      names.add('全体成员')
+    }
+    return Array.from(names).sort().join('\0')
+  })()
+
+  const mentionNames = useMemo(
+    () => (mentionNamesKey ? mentionNamesKey.split('\0') : []),
+    [mentionNamesKey]
+  )
+
+  const mentionRegex = useMemo(() => buildMentionRegex(mentionNames), [mentionNames])
+
   const botState = activeBot ? (snapshot.runtimeStates[activeBot.id] ?? 'idle') : 'idle'
   const isBusy = isGroup
     ? Boolean(activeGroup && runningGroups[activeGroup.id])
@@ -571,35 +668,76 @@ export function BotChatPane({
           </div>
         ) : activeGroup ? (
           <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex -space-x-2">
-              {groupMembers.slice(0, 4).map((m) => (
-                <BotAvatar
-                  key={m.id}
-                  spec={m.avatar}
-                  state={snapshot.runtimeStates[m.id] ?? 'idle'}
-                  size={28}
-                  className="ring-2 ring-[var(--bg-canvas)]"
-                />
-              ))}
-            </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <Hash className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <Hash className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
                 <h2 className="truncate text-sm font-semibold text-[var(--text-primary)]">
                   {activeGroup.name}
                 </h2>
-                <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)]">
-                  {groupMembers.length} 位 Bot · 最多 {activeGroup.maxHops} 轮接力
-                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="群聊协作模式"
+                  className="app-no-drag hidden items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-0.5 sm:inline-flex"
+                >
+                  {(
+                    [
+                      { id: 'relay', label: '接力协作' },
+                      { id: 'roundtable', label: '全员圆桌' },
+                      { id: 'mention_only', label: '仅 @' }
+                    ] as const
+                  ).map((item) => {
+                    const selected = activeGroupMode === item.id
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() =>
+                          void updateGroup(activeGroup.id, { mode: item.id })
+                        }
+                        className={`rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+                          selected
+                            ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-2xs'
+                            : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
               <p className="truncate text-[11.5px] text-[var(--text-muted)]">
-                {activeGroup.description || '输入 @ 可精准指定回复 Bot，直接发送由路由器自动分配'}
+                {activeGroup.description ||
+                  (activeGroupMode === 'roundtable'
+                    ? '全员圆桌：成员依次发言，无需补充时可自动沉默跳过'
+                    : activeGroupMode === 'mention_only'
+                      ? '仅 @ 触发：仅被 @ 的成员回复，可点击下方头像随时点名接话'
+                      : `接力协作：自动选首棒并用 @ 接力（最多 ${activeGroup.maxHops} 轮）`)}
               </p>
             </div>
           </div>
         ) : null}
 
         <div className="app-no-drag flex shrink-0 items-center gap-1">
+          {activeGroup && (
+            <button
+              type="button"
+              onClick={() => {
+                setGroupDrawerTab('artifacts')
+                setDrawerOpen(true)
+              }}
+              title="查看群共享产物区（草稿、简报与协作文档）"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+            >
+              <FileText className="h-3.5 w-3.5 text-indigo-400" />
+              <span className="hidden sm:inline">共享产物</span>
+              {activeGroupArtifacts.length > 0 && (
+                <span className="rounded-full bg-indigo-500/15 px-1.5 text-[10px] font-semibold text-indigo-400 tabular-nums">
+                  {activeGroupArtifacts.length}
+                </span>
+              )}
+            </button>
+          )}
           {activeBot && (
             <>
               <button
@@ -637,9 +775,62 @@ export function BotChatPane({
         </div>
       </div>
 
+      {/* Click-to-Nudge Member Strip + Group SOP Shortcut (Group Chats Only) */}
+      {isGroup && activeGroup && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 bg-[var(--bg-surface)]/30 px-4 py-1.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
+            <span className="shrink-0 text-[10.5px] text-[var(--text-muted)]">
+              点名接话:
+            </span>
+            {groupMembers.map((m) => {
+              const st = snapshot.runtimeStates[m.id] ?? 'idle'
+              const working = st === 'thinking' || st === 'working'
+              return (
+                <button
+                  key={m.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => void nudgeGroupBot(activeGroup.id, m.id)}
+                  title={`点击让「${m.name}」基于当前群聊进展立刻接话`}
+                  className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] transition-colors disabled:opacity-50 ${
+                    working
+                      ? 'border-indigo-400/50 bg-indigo-500/10 text-indigo-300'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/80 text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                  }`}
+                >
+                  <BotAvatar spec={m.avatar} state={st} size={18} />
+                  <span className="max-w-[110px] truncate font-medium">{m.name}</span>
+                </button>
+              )
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => {
+              setGroupDrawerTab('settings')
+              setDrawerOpen(true)
+            }}
+            title={
+              activeGroup.sop?.trim()
+                ? `群协作 SOP：${activeGroup.sop.slice(0, 120)}`
+                : '配置群协作规范（SOP），固定各 Bot 的分工与接力顺序'
+            }
+            className={`inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors ${
+              activeGroup.sop?.trim()
+                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-400 hover:bg-emerald-500/15'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60 text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+            }`}
+          >
+            <ScrollText className="h-3 w-3" />
+            <span>{activeGroup.sop?.trim() ? 'SOP 已生效' : '设置 SOP'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Continuous Message Timeline */}
-      <div className="flex-1 overflow-y-auto px-4 py-4">
-        <div className="mx-auto max-w-3xl space-y-4">
+      <div className="flex-1 overflow-y-auto px-4 py-4 sm:px-6">
+        <div className="mx-auto max-w-[820px] space-y-4">
           {messages.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-center">
               {activeBot && (
@@ -653,7 +844,7 @@ export function BotChatPane({
               <p className="mt-1 max-w-md text-xs text-[var(--text-muted)]">
                 {activeBot
                   ? `${activeBot.roleSummary}。聊天时间线永久连续，底层会话支持自动折叠轮转与四层隔离记忆。`
-                  : '在下方输入消息开始多 Bot 协作，输入 @ 可呼出指定 Bot。'}
+                  : '在下方输入消息开始多 Bot 协作，输入 @ 可呼出指定 Bot，群成员之间也会通过 @ 对方公开沟通接力。'}
               </p>
             </div>
           ) : (
@@ -681,13 +872,22 @@ export function BotChatPane({
                 )
               }
               if (msg.kind === 'user') {
+                const segments = splitTextByMentions(msg.content, mentionRegex)
                 return (
                   <div key={msg.id} className="flex flex-col items-end">
                     <div className="mb-1 text-[10.5px] tabular-nums text-[var(--text-muted)]">
                       我 · {formatTimeHHMM(msg.createdAt)}
                     </div>
                     <div className="max-w-[82%] rounded-2xl rounded-tr-md bg-[var(--accent)] px-3.5 py-2 text-[13.5px] leading-relaxed text-[var(--accent-foreground)] whitespace-pre-wrap">
-                      {msg.content}
+                      {segments.map((seg, idx) =>
+                        seg.isMention ? (
+                          <span key={idx} className="pi-mention-on-accent">
+                            {seg.text}
+                          </span>
+                        ) : (
+                          seg.text
+                        )
+                      )}
                     </div>
                   </div>
                 )
@@ -697,6 +897,9 @@ export function BotChatPane({
                   key={msg.id}
                   msg={msg}
                   bot={botsMap.get(msg.botId)}
+                  botsMap={botsMap}
+                  groupMembers={isGroup ? groupMembers : undefined}
+                  mentionNames={mentionNames}
                 />
               )
             })
@@ -705,14 +908,14 @@ export function BotChatPane({
         </div>
       </div>
 
-      {/* Composer */}
-      <div className="relative shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-4 py-3">
-        <div className="mx-auto max-w-3xl">
+      {/* Composer — borderless floating style matching main workbench Composer */}
+      <div className="shrink-0 bg-[var(--bg-canvas)] px-4 pb-4 pt-1 sm:px-6">
+        <div className="relative mx-auto w-full max-w-[820px]">
           {/* @Bot Autocomplete Popup in Group Chats */}
           {isGroup && mentionMenuOpen && filteredMentionBots.length > 0 && (
             <div
-              className="mb-2 max-h-44 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1.5"
-              style={{ boxShadow: 'var(--shadow-md)' }}
+              className="absolute bottom-full left-0 right-0 z-30 mb-2 max-h-44 overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 animate-fade-in-up"
+              style={{ boxShadow: 'var(--shadow-lg)' }}
             >
               <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
                 选择要 @ 的群成员 Bot
@@ -736,50 +939,8 @@ export function BotChatPane({
             </div>
           )}
 
-          {/* Quick Action Strip */}
-          <div className="mb-2 flex items-center justify-between gap-2 text-[11.5px]">
-            <div className="flex items-center gap-1.5">
-              {isGroup && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMentionQuery('')
-                    setMentionMenuOpen((v) => !v)
-                  }}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-2 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                >
-                  <AtSign className="h-3 w-3" />
-                  <span>呼出 Bot</span>
-                </button>
-              )}
-              {activeBot && (
-                <button
-                  type="button"
-                  disabled={rotating || isBusy}
-                  onClick={() => void handleManualRotate()}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-2 py-0.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40"
-                >
-                  <RotateCcw className="h-3 w-3" />
-                  <span>/new 新上下文</span>
-                </button>
-              )}
-            </div>
-
-            {messages.length > 0 && (
-              <button
-                type="button"
-                onClick={() => void clearChat(activeChatId)}
-                title="清空当前前端聊天显示记录（不会删除 Bot 长期记忆）"
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              >
-                <Trash2 className="h-3 w-3" />
-                <span>清屏</span>
-              </button>
-            )}
-          </div>
-
-          {/* Input Box */}
-          <div className="flex items-end gap-2 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 p-2 focus-within:border-[var(--border-strong)]">
+          {/* Unified Floating Composer Card */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)] focus-within:shadow-sm">
             <textarea
               ref={textareaRef}
               rows={2}
@@ -802,34 +963,115 @@ export function BotChatPane({
               }}
               placeholder={
                 isGroup
-                  ? `在「${activeGroup?.name}」发言，输入 @ 指定 Bot…`
-                  : `给 ${activeBot?.name ?? 'Bot'} 发消息…（输入 /new 开启新上下文）`
+                  ? `在「${activeGroup?.name}」发言，键入 @ 指定 Bot…`
+                  : `给 ${activeBot?.name ?? 'Bot'} 发消息，键入 /new 开启新上下文…`
               }
-              className="max-h-36 min-h-[42px] flex-1 resize-none bg-transparent px-1.5 py-1 text-[13.5px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+              className="block max-h-48 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
 
-            {isBusy ? (
-              <button
-                type="button"
-                onClick={() => void handleStop()}
-                title="中止当前回复"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-rose-500/90 px-3 text-xs font-medium text-white transition-opacity hover:opacity-90"
-              >
-                <Square className="h-3.5 w-3.5 fill-current" />
-                <span>停止</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={!draft.trim()}
-                onClick={() => void handleSend()}
-                title="发送消息"
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-3.5 text-xs font-medium text-[var(--accent-foreground)] transition-opacity hover:opacity-90 disabled:opacity-35"
-              >
-                <Send className="h-3.5 w-3.5" />
-                <span>发送</span>
-              </button>
-            )}
+            {/* Bottom Action Toolbar inside card */}
+            <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+              <div className="flex items-center gap-1">
+                {isGroup && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMentionQuery('')
+                      setMentionMenuOpen((v) => !v)
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <AtSign className="h-3.5 w-3.5" />
+                    <span>呼出 Bot</span>
+                  </button>
+                )}
+                {activeBot && (
+                  <button
+                    type="button"
+                    disabled={rotating || isBusy}
+                    onClick={() => void handleManualRotate()}
+                    title="开启新上下文（保留长期记忆与交接摘要）"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <RotateCcw className={`h-3.5 w-3.5 ${rotating ? 'animate-spin' : ''}`} />
+                    <span className="hidden sm:inline">/new 新上下文</span>
+                  </button>
+                )}
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void clearChat(activeChatId)}
+                    title="清空当前聊天显示记录（不会删除 Bot 长期记忆）"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">清屏</span>
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                {activeBot && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => onEditBot(activeBot)}
+                      title="点击修改该 Bot 的默认模型与思考强度"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
+                    >
+                      <span className="max-w-[140px] truncate">{resolvedModelName}</span>
+                      <span className="text-[11px] font-normal capitalize text-[var(--text-muted)]">
+                        {activeBot.defaultThinkingLevel}
+                      </span>
+                    </button>
+                    <div
+                      title={
+                        contextUsage
+                          ? `上下文占用 ${contextUsage.contextUsed.toLocaleString()} / ${contextUsage.contextWindow.toLocaleString()}`
+                          : '当前上下文占用 0%'
+                      }
+                      className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 font-mono text-xs font-medium ${
+                        contextPct >= 80
+                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
+                      }`}
+                    >
+                      <Zap className="h-3 w-3" />
+                      <span>{contextPct}%</span>
+                    </div>
+                  </>
+                )}
+
+                {isGroup && activeGroup && (
+                  <span className="hidden h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-2.5 text-[11.5px] text-[var(--text-secondary)] sm:inline-flex">
+                    {groupModeLabel} · 最多 {activeGroup.maxHops} 轮接力
+                  </span>
+                )}
+
+                {isBusy ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleStop()}
+                    title="停止生成"
+                    aria-label="停止生成"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--status-danger)] text-[var(--accent-foreground)] transition-opacity hover:opacity-85"
+                  >
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!draft.trim()}
+                    onClick={() => void handleSend()}
+                    title="发送消息"
+                    aria-label="发送消息"
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-foreground)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-35"
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </div>
       </div>

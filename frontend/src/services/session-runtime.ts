@@ -10,7 +10,7 @@ import type {
   SubagentRunsRemovedEvent,
   SubagentRunUpsertEvent
 } from '@shared/pi-subagent-types'
-import type { AppEvent } from '@shared/protocol'
+import type { AppEvent, EditUserMessageRequest } from '@shared/protocol'
 import type { Attachment } from '@/types/models'
 import * as mockSimulator from '@/mock/simulator'
 import { useAppStore, type PendingDeltaItem } from '@/stores/app-store'
@@ -114,7 +114,8 @@ export function bootstrapDesktopRuntime(): () => void {
       event.type === 'assistant.block.end' ||
       event.type === 'tool.start' ||
       event.type === 'turn.end' ||
-      event.type === 'session.error'
+      event.type === 'session.error' ||
+      event.type === 'session.snapshot'
     ) {
       flushDeltasNow()
     }
@@ -403,6 +404,30 @@ export async function sendPrompt(
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     useAppStore.getState().pushToast(message, 'error', '发送失败')
+  }
+}
+
+export async function editUserMessage(
+  req: EditUserMessageRequest
+): Promise<boolean> {
+  const api = getDesktopAPI()
+  if (!api) {
+    await mockSimulator.editUserMessage(
+      req.sessionId,
+      req.messageId,
+      req.text,
+      req.attachments
+    )
+    return true
+  }
+
+  try {
+    await api.session.editMessage(req)
+    return true
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    useAppStore.getState().pushToast(message, 'error', '编辑重发失败')
+    return false
   }
 }
 

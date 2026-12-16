@@ -56,7 +56,13 @@ export class BotThreadRuntime {
   private activeStreams = new Map<string, ActiveDmStream>() // keyed by sessionId
   private activeHelpers = new Map<
     string,
-    { helper: BotHelperThreadData; chatId: string; controller: AbortController }
+    {
+      helper: BotHelperThreadData
+      chatId: string
+      controller: AbortController
+      attachCardToChat: boolean
+      streamTargetMessage?: Extract<BotTimelineMessage, { kind: 'bot' }>
+    }
   >()
   private pendingRotations = new Set<string>()
   private idleTimer: ReturnType<typeof setInterval> | null = null
@@ -502,6 +508,7 @@ export class BotThreadRuntime {
       extraSystemContext?: string
       subtaskDepth?: number
       externalSignal?: AbortSignal
+      streamTargetMessage?: Extract<BotTimelineMessage, { kind: 'bot' }>
     }
   ): Promise<{
     helper: BotHelperThreadData
@@ -541,7 +548,13 @@ export class BotThreadRuntime {
       }
     }
 
-    this.activeHelpers.set(helperId, { helper, chatId, controller })
+    this.activeHelpers.set(helperId, {
+      helper,
+      chatId,
+      controller,
+      attachCardToChat: Boolean(params.attachCardToChat),
+      streamTargetMessage: params.streamTargetMessage
+    })
 
     const emitHelperUpdate = () => {
       if (!params.attachCardToChat) return
@@ -682,10 +695,72 @@ export class BotThreadRuntime {
 
     this.lastActivityByBot.set(binding.botId, Date.now())
 
-    // Update running helper tool calls in real time
+    // Update running side session (either streaming directly into a group chat bubble,
+    // or updating an attached helper card if explicitly requested)
     if (binding.helperId) {
       const activeHelper = this.activeHelpers.get(binding.helperId)
       if (activeHelper) {
+        const targetMsg = activeHelper.streamTargetMessage
+        if (targetMsg) {
+          if (event.type === 'assistant.delta') {
+            if (event.blockType === 'thinking') {
+              targetMsg.thinking = `${targetMsg.thinking ?? ''}${event.delta}`
+              this.setBotState(ctx, binding.botId, 'thinking')
+            } else {
+              targetMsg.content = `${targetMsg.content}${event.delta}`
+              this.setBotState(ctx, binding.botId, 'working')
+            }
+            ctx.emit('chat_stream_delta', {
+              chatId: activeHelper.chatId,
+              messageId: targetMsg.id,
+              blockType: event.blockType,
+              delta: event.delta
+            })
+          } else if (event.type === 'tool.start') {
+            this.setBotState(ctx, binding.botId, 'working')
+            const tc: BotHelperToolCall = {
+              toolName: event.toolName,
+              args: event.args,
+              status: 'running',
+              startedAt: event.timestamp
+            }
+            activeHelper.helper.toolCalls.push(tc)
+            targetMsg.toolCalls = [...(targetMsg.toolCalls ?? []), { ...tc }]
+            ctx.emit('chat_message_update', {
+              chatId: activeHelper.chatId,
+              message: { ...targetMsg }
+            })
+          } else if (event.type === 'tool.end') {
+            const hTc = [...activeHelper.helper.toolCalls]
+              .reverse()
+              .find((t) => t.status === 'running')
+            if (hTc) {
+              hTc.status = event.status
+              hTc.resultText = event.resultText
+              hTc.endedAt = event.timestamp
+            }
+            const mList = [...(targetMsg.toolCalls ?? [])]
+            const mTc = [...mList].reverse().find((t) => t.status === 'running')
+            if (mTc) {
+              mTc.status = event.status
+              mTc.resultText = event.resultText
+              mTc.endedAt = event.timestamp
+              targetMsg.toolCalls = mList
+              ctx.emit('chat_message_update', {
+                chatId: activeHelper.chatId,
+                message: { ...targetMsg }
+              })
+            }
+          } else if (event.type === 'session.error') {
+            targetMsg.error = event.message
+            ctx.emit('chat_message_update', {
+              chatId: activeHelper.chatId,
+              message: { ...targetMsg }
+            })
+          }
+          return
+        }
+
         if (event.type === 'tool.start') {
           activeHelper.helper.toolCalls.push({
             toolName: event.toolName,
@@ -693,13 +768,15 @@ export class BotThreadRuntime {
             status: 'running',
             startedAt: event.timestamp
           })
-          ctx.emit('helper_upsert', {
-            chatId: activeHelper.chatId,
-            helper: {
-              ...activeHelper.helper,
-              toolCalls: [...activeHelper.helper.toolCalls]
-            }
-          })
+          if (activeHelper.attachCardToChat) {
+            ctx.emit('helper_upsert', {
+              chatId: activeHelper.chatId,
+              helper: {
+                ...activeHelper.helper,
+                toolCalls: [...activeHelper.helper.toolCalls]
+              }
+            })
+          }
         } else if (event.type === 'tool.end') {
           const tc = [...activeHelper.helper.toolCalls]
             .reverse()
@@ -708,13 +785,15 @@ export class BotThreadRuntime {
             tc.status = event.status
             tc.resultText = event.resultText
             tc.endedAt = event.timestamp
-            ctx.emit('helper_upsert', {
-              chatId: activeHelper.chatId,
-              helper: {
-                ...activeHelper.helper,
-                toolCalls: [...activeHelper.helper.toolCalls]
-              }
-            })
+            if (activeHelper.attachCardToChat) {
+              ctx.emit('helper_upsert', {
+                chatId: activeHelper.chatId,
+                helper: {
+                  ...activeHelper.helper,
+                  toolCalls: [...activeHelper.helper.toolCalls]
+                }
+              })
+            }
           }
         }
       }

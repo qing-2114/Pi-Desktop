@@ -532,6 +532,7 @@ export function reconstructMessagesFromEntries(
         .trimStart()
       const userMsg: UserMessage = {
         id: `msg-u-${entry.id}`,
+        entryId: entry.id,
         role: 'user',
         content: cleanText || text,
         attachments: attachments.length > 0 ? attachments : undefined,
@@ -862,6 +863,55 @@ export class PiSessionHandle {
   async abort(): Promise<void> {
     this.wasAborted = true
     await this.session.abort()
+  }
+
+  clearQueue(): void {
+    this.session.clearQueue()
+  }
+
+  findUserMessageEntry(opts: {
+    entryId?: string
+    messageId?: string
+    userMessageIndex?: number
+  }): { entry: SessionEntry; index: number; text: string } | null {
+    const branch = this.session.sessionManager.getBranch()
+    const userEntries: Array<{ entry: SessionEntry; index: number }> = []
+    for (const entry of branch) {
+      if (
+        entry.type === 'message' &&
+        (entry.message as unknown as Record<string, unknown>).role === 'user'
+      ) {
+        userEntries.push({ entry, index: userEntries.length })
+      }
+    }
+    if (userEntries.length === 0) return null
+
+    const extractText = (entry: SessionEntry): string => {
+      if (entry.type !== 'message') return ''
+      const msg = entry.message as unknown as Record<string, unknown>
+      return extractTextFromContent(msg.content)
+        .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+        .trimStart()
+    }
+
+    if (opts.entryId) {
+      const byEntry = userEntries.find((u) => u.entry.id === opts.entryId)
+      if (byEntry) return { ...byEntry, text: extractText(byEntry.entry) }
+    }
+    if (opts.messageId && opts.messageId.startsWith('msg-u-')) {
+      const candidateId = opts.messageId.slice('msg-u-'.length)
+      const byMsgId = userEntries.find((u) => u.entry.id === candidateId)
+      if (byMsgId) return { ...byMsgId, text: extractText(byMsgId.entry) }
+    }
+    if (
+      typeof opts.userMessageIndex === 'number' &&
+      opts.userMessageIndex >= 0 &&
+      opts.userMessageIndex < userEntries.length
+    ) {
+      const byIdx = userEntries[opts.userMessageIndex]
+      return { ...byIdx, text: extractText(byIdx.entry) }
+    }
+    return null
   }
 
   async setModel(modelRuntime: PiModelRuntimeAdapter, providerId: string, modelId: string): Promise<void> {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Bot, Cpu, Layers, X } from 'lucide-react'
+import { Bot, Cpu, X } from 'lucide-react'
 import type { ThinkingLevel } from '@/types/models'
 import type {
   BotAvatarSpec,
@@ -48,9 +48,6 @@ export function CreateBotModal({
   const [avatar, setAvatar] = useState<BotAvatarSpec>(() => createRandomClientAvatar())
   const [modelValue, setModelValue] = useState<string>(FOLLOW_APP_DEFAULT)
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('medium')
-  const [allowCrossModelSubtask, setAllowCrossModelSubtask] = useState(true)
-  const [maxSubtasksPerTurn, setMaxSubtasksPerTurn] = useState(3)
-  const [allowedSubtaskKeys, setAllowedSubtaskKeys] = useState<string[]>([])
   const [workspaceId, setWorkspaceId] = useState<string>(NO_WORKSPACE)
   const [forwardToFeishu, setForwardToFeishu] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -68,13 +65,6 @@ export function CreateBotModal({
           : FOLLOW_APP_DEFAULT
       )
       setThinkingLevel(editingBot.defaultThinkingLevel)
-      setAllowCrossModelSubtask(editingBot.allowCrossModelSubtask)
-      setMaxSubtasksPerTurn(editingBot.maxSubtasksPerTurn || 3)
-      setAllowedSubtaskKeys(
-        (editingBot.allowedSubtaskModels ?? []).map(
-          (m) => `${m.provider}::${m.modelId}`
-        )
-      )
       setWorkspaceId(editingBot.defaultWorkspaceId || NO_WORKSPACE)
       setForwardToFeishu(editingBot.forwardToFeishu)
     } else {
@@ -84,9 +74,6 @@ export function CreateBotModal({
       setAvatar(createRandomClientAvatar())
       setModelValue(FOLLOW_APP_DEFAULT)
       setThinkingLevel('medium')
-      setAllowCrossModelSubtask(true)
-      setMaxSubtasksPerTurn(3)
-      setAllowedSubtaskKeys([])
       setWorkspaceId(workspaces[0]?.id ?? NO_WORKSPACE)
       setForwardToFeishu(true)
     }
@@ -117,12 +104,6 @@ export function CreateBotModal({
 
   if (!open) return null
 
-  const toggleAllowedModel = (key: string) => {
-    setAllowedSubtaskKeys((prev) =>
-      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
-    )
-  }
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!name.trim() || saving) return
@@ -143,19 +124,6 @@ export function CreateBotModal({
         }
       }
 
-      const allowedSubtaskModels: BotModelRef[] = []
-      for (const key of allowedSubtaskKeys) {
-        const picked = models.find(
-          (m) => `${m.providerId ?? m.provider}::${m.id}` === key
-        )
-        if (!picked) continue
-        allowedSubtaskModels.push({
-          provider: picked.providerId ?? picked.provider,
-          modelId: picked.id,
-          label: picked.name || picked.id
-        })
-      }
-
       const resolvedWorkspaceId =
         workspaceId === NO_WORKSPACE ? '' : workspaceId
 
@@ -167,9 +135,7 @@ export function CreateBotModal({
           avatar: avatar.mode === 'geometric' ? avatar : undefined,
           defaultModel,
           defaultThinkingLevel: thinkingLevel,
-          allowCrossModelSubtask,
-          allowedSubtaskModels,
-          maxSubtasksPerTurn,
+          allowCrossModelSubtask: false,
           defaultWorkspaceId: resolvedWorkspaceId,
           forwardToFeishu
         })
@@ -187,9 +153,7 @@ export function CreateBotModal({
           avatar: avatar.mode === 'geometric' ? avatar : createRandomClientAvatar(),
           defaultModel,
           defaultThinkingLevel: thinkingLevel,
-          allowCrossModelSubtask,
-          allowedSubtaskModels,
-          maxSubtasksPerTurn,
+          allowCrossModelSubtask: false,
           defaultWorkspaceId: resolvedWorkspaceId || undefined,
           forwardToFeishu
         })
@@ -311,77 +275,6 @@ export function CreateBotModal({
                 />
               </div>
             </div>
-          </div>
-
-          {/* Cross-Model Subtask Permissions */}
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
-                <Layers className="h-3.5 w-3.5 text-violet-400" />
-                <span>允许新建子会话调用其他模型</span>
-              </div>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs">
-                <input
-                  type="checkbox"
-                  checked={allowCrossModelSubtask}
-                  onChange={(e) => setAllowCrossModelSubtask(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-500"
-                />
-                <span className="text-[var(--text-secondary)]">
-                  {allowCrossModelSubtask ? '已开启' : '已关闭'}
-                </span>
-              </label>
-            </div>
-
-            {allowCrossModelSubtask && (
-              <div className="space-y-2.5 pt-1">
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-[11px] text-[var(--text-muted)]">
-                    单轮最多拉起子会话数量（防烧 Token，且禁止递归嵌套）
-                  </span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={8}
-                    value={maxSubtasksPerTurn}
-                    onChange={(e) =>
-                      setMaxSubtasksPerTurn(
-                        Math.min(8, Math.max(1, Number(e.target.value) || 3))
-                      )
-                    }
-                    className="w-16 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-center text-xs text-[var(--text-primary)]"
-                  />
-                </div>
-
-                {models.length > 0 && (
-                  <div>
-                    <div className="mb-1.5 text-[11px] text-[var(--text-muted)]">
-                      可选模型白名单（不勾选表示允许调用 Pi-App 中全部已配置模型）
-                    </div>
-                    <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto">
-                      {models.map((m) => {
-                        const key = `${m.providerId ?? m.provider}::${m.id}`
-                        const checked = allowedSubtaskKeys.includes(key)
-                        return (
-                          <button
-                            key={key}
-                            type="button"
-                            onClick={() => toggleAllowedModel(key)}
-                            className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
-                              checked
-                                ? 'border-indigo-400 bg-indigo-500/15 font-medium text-indigo-300'
-                                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)]'
-                            }`}
-                          >
-                            {m.name || m.id}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
           </div>
 
           {/* Workspace & Feishu Forwarding */}

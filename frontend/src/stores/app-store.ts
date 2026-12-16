@@ -292,6 +292,7 @@ interface AppState {
 
   // Internal streaming mutation helpers (used by mock simulator)
   setSessionStatus: (sessionId: string, status: SessionStatus, statusText?: string) => void
+  truncateSessionMessages: (sessionId: string, beforeMessageId: string) => void
   appendMessage: (sessionId: string, message: ChatMessage) => void
   startAssistantTurn: (
     sessionId: string,
@@ -530,6 +531,25 @@ export const useAppStore = create<AppState>((set, get) => ({
 
       case 'session.title': {
         state.renameSession(event.sessionId, event.title, false)
+        break
+      }
+
+      case 'session.snapshot': {
+        set((s) => {
+          const nextFollowUp = { ...s.followUpQueue }
+          delete nextFollowUp[event.sessionId]
+          return {
+            sessions: {
+              ...s.sessions,
+              [event.sessionId]: event.session
+            },
+            loadedSessionIds: {
+              ...s.loadedSessionIds,
+              [event.sessionId]: true
+            },
+            followUpQueue: nextFollowUp
+          }
+        })
         break
       }
 
@@ -1753,6 +1773,32 @@ export const useAppStore = create<AppState>((set, get) => ({
             updatedAt: Date.now()
           }
         }
+      }
+    }),
+
+  truncateSessionMessages: (sessionId, beforeMessageId) =>
+    set((s) => {
+      const sess = s.sessions[sessionId]
+      if (!sess) return s
+      const idx = sess.messages.findIndex((m) => m.id === beforeMessageId)
+      if (idx === -1) return s
+      const nextMessages = sess.messages.slice(0, idx)
+      const nextFollowUp = { ...s.followUpQueue }
+      delete nextFollowUp[sessionId]
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: {
+            ...sess,
+            messages: nextMessages,
+            messageCount: nextMessages.length,
+            status: 'idle',
+            statusText: 'Ready',
+            pendingUIRequest: null,
+            updatedAt: Date.now()
+          }
+        },
+        followUpQueue: nextFollowUp
       }
     }),
 

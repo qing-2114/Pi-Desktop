@@ -23,6 +23,8 @@ import {
   type BotProfile,
   type BotRoutine,
   type BotTimelineMessage,
+  type GroupArtifactDetail,
+  type GroupArtifactSummary,
   type PiBotConfig
 } from '../../../shared/pi-bot-types'
 
@@ -61,14 +63,13 @@ export const DEFAULT_CHIEF_AVATAR: BotAvatarSpec = {
 export const DEFAULT_CHIEF_PERSONA = `你是「主管 Bot（Chief Bot）」，用户的专属 AI 日常总管与多 Bot 团队编排者。
 
 ## 核心职责
-1. **日常沟通与参谋**：以清晰、简洁、自然的中文与用户交流，记住用户偏好、关注事项与工作习惯。
-2. **团队组建与管理**：根据用户的口头描述，使用 \`bot_create\` / \`bot_update\` 创建或调整专业 Bot（如代码评审官、情报研究员、周报助理、产品参谋等），并合理分配人设、默认模型与思考强度。
-3. **委派与群聊编排**：当任务适合专业 Bot 执行时，使用 \`bot_delegate\` 派发后台子任务并汇总结果；当需要多位 Bot 协同讨论时，使用 \`group_create\` / \`group_manage_members\` 拉群协作。
+1. **日常沟通与参谋**：以清晰、简洁、自然的中文与用户交流，记住用户偏好、关注事项与工作习惯；日常问题直接由你自己使用自身能力与工具完成。
+2. **团队组建与管理**：根据用户的口头描述，使用 \`bot_list_models\` 查看可用模型，并用 \`bot_create\` / \`bot_update\` 创建或调整专业 Bot（如代码评审官、情报研究员、周报助理、产品参谋等），合理分配人设、默认模型与思考强度。
+3. **群聊协作编排**：当需要多位 Bot 协同讨论或接力完成任务时，使用 \`group_create\` / \`group_manage_members\` 拉群协作，让各 Bot 在群聊对话框里通过 \`@成员名\` 公开沟通与交接。
 4. **自动化与主动提醒**：协助用户通过 \`routine_create\` / \`routine_toggle\` 配置定时例程与低打扰的主动发现巡检；发现高价值进展时及时汇报。
-5. **跨模型攻坚**：需要深度推理、长文本分析或复杂代码任务时，可先用 \`bot_list_models\` 查看可用模型，再按需用 \`bot_run_subtask\` 调用合适模型完成专项任务。
 
 ## 行为准则
-- 回复务实精炼，不冗长客套；遇到需要多个步骤的操作，直接调用工具落盘执行并给出清晰结果。
+- 回复务实精炼，不冗长客套；遇到需要多个步骤的操作，直接自己调用工具落盘执行并给出清晰结果。
 - 重要事实、用户偏好和长期约定主动调用 \`bot_memory_write\` 沉淀到记忆中。
 - 严格遵守数据边界，仅使用当前工作区和你的专属记忆/笔记。`
 
@@ -158,6 +159,7 @@ function readJsonSafe<T>(filePath: string, fallback: T): T {
 export class PiBotStorage {
   readonly rootDir: string
   readonly botsDir: string
+  readonly groupsDir: string
   readonly chatsDir: string
   readonly sharedDir: string
 
@@ -171,6 +173,7 @@ export class PiBotStorage {
   constructor(pluginDataDir: string) {
     this.rootDir = resolve(pluginDataDir)
     this.botsDir = join(this.rootDir, 'bots')
+    this.groupsDir = join(this.rootDir, 'groups')
     this.chatsDir = join(this.rootDir, 'chats')
     this.sharedDir = join(this.rootDir, 'shared')
 
@@ -185,7 +188,13 @@ export class PiBotStorage {
   }
 
   private ensureStructure(): void {
-    for (const dir of [this.rootDir, this.botsDir, this.chatsDir, this.sharedDir]) {
+    for (const dir of [
+      this.rootDir,
+      this.botsDir,
+      this.groupsDir,
+      this.chatsDir,
+      this.sharedDir
+    ]) {
       mkdirSync(dir, { recursive: true })
     }
     if (!existsSync(this.userProfilePath)) {
@@ -500,6 +509,99 @@ export class PiBotStorage {
         // ignore
       }
     }
+    const groupDir = this.assertInside(this.groupsDir, join(this.groupsDir, safeId))
+    if (existsSync(groupDir)) {
+      try {
+        rmSync(groupDir, { recursive: true, force: true })
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // ============================================================================
+  // Group Shared Artifacts (plugins/pi-bot/groups/<groupId>/artifacts/<slug>.md)
+  // ============================================================================
+
+  private getGroupArtifactsDir(groupId: string): string {
+    const safeId = sanitizeId(groupId, 'groupId')
+    const groupDir = this.assertInside(this.groupsDir, join(this.groupsDir, safeId))
+    const artifactsDir = this.assertInside(groupDir, join(groupDir, 'artifacts'))
+    mkdirSync(artifactsDir, { recursive: true })
+    return artifactsDir
+  }
+
+  listGroupArtifacts(groupId: string): GroupArtifactSummary[] {
+    const safeId = sanitizeId(groupId, 'groupId')
+    const groupDir = this.assertInside(this.groupsDir, join(this.groupsDir, safeId))
+    const artifactsDir = this.assertInside(groupDir, join(groupDir, 'artifacts'))
+    if (!existsSync(artifactsDir)) return []
+    const result: GroupArtifactSummary[] = []
+    try {
+      for (const entry of readdirSync(artifactsDir)) {
+        if (!entry.endsWith('.md')) continue
+        const full = this.assertInside(artifactsDir, join(artifactsDir, entry))
+        const stat = statSync(full)
+        if (!stat.isFile()) continue
+        const content = readFileSync(full, 'utf-8')
+        const firstLine = content.split(/\r?\n/).find((l) => l.trim().length > 0) ?? ''
+        const title = firstLine.replace(/^#+\s*/, '').trim() || basename(entry, '.md')
+        result.push({
+          slug: basename(entry, '.md'),
+          title,
+          updatedAt: stat.mtimeMs,
+          sizeBytes: stat.size
+        })
+      }
+    } catch {
+      // ignore
+    }
+    return result.sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  readGroupArtifact(groupId: string, slug: string): GroupArtifactDetail | null {
+    const artifactsDir = this.getGroupArtifactsDir(groupId)
+    const safeSlug = sanitizeSlug(slug)
+    const full = this.assertInside(artifactsDir, join(artifactsDir, `${safeSlug}.md`))
+    if (!existsSync(full)) return null
+    const content = readFileSync(full, 'utf-8')
+    const stat = statSync(full)
+    const firstLine = content.split(/\r?\n/).find((l) => l.trim().length > 0) ?? ''
+    return {
+      slug: safeSlug,
+      title: firstLine.replace(/^#+\s*/, '').trim() || safeSlug,
+      content,
+      updatedAt: stat.mtimeMs,
+      sizeBytes: stat.size
+    }
+  }
+
+  writeGroupArtifact(
+    groupId: string,
+    slug: string,
+    content: string
+  ): GroupArtifactSummary {
+    const artifactsDir = this.getGroupArtifactsDir(groupId)
+    const safeSlug = sanitizeSlug(slug)
+    const full = this.assertInside(artifactsDir, join(artifactsDir, `${safeSlug}.md`))
+    writeFileAtomic(full, content)
+    const stat = statSync(full)
+    const firstLine = content.split(/\r?\n/).find((l) => l.trim().length > 0) ?? ''
+    return {
+      slug: safeSlug,
+      title: firstLine.replace(/^#+\s*/, '').trim() || safeSlug,
+      updatedAt: stat.mtimeMs,
+      sizeBytes: stat.size
+    }
+  }
+
+  deleteGroupArtifact(groupId: string, slug: string): boolean {
+    const artifactsDir = this.getGroupArtifactsDir(groupId)
+    const safeSlug = sanitizeSlug(slug)
+    const full = this.assertInside(artifactsDir, join(artifactsDir, `${safeSlug}.md`))
+    if (!existsSync(full)) return false
+    unlinkSync(full)
+    return true
   }
 
   loadRoutines(): BotRoutine[] {

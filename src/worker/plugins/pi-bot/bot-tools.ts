@@ -7,11 +7,14 @@ import {
   type BotCreateInput,
   type BotGroup,
   type BotGroupCreateInput,
+  type BotGroupMode,
   type BotNotificationPayload,
   type BotProfile,
   type BotRoutine,
   type BotRoutineCreateInput,
-  type BotUpdateInput
+  type BotUpdateInput,
+  type GroupArtifactDetail,
+  type GroupArtifactSummary
 } from '../../../shared/pi-bot-types'
 import type { BotMemoryManager } from './memory-manager'
 import type { BotThreadRuntime } from './thread-runtime'
@@ -34,6 +37,9 @@ export interface BotToolsDeps {
   createRoutine: (input: BotRoutineCreateInput) => BotRoutine
   toggleRoutine: (routineId: string, enabled: boolean) => BotRoutine
   emitNotification: (payload: BotNotificationPayload) => void
+  listGroupArtifacts: (groupId: string) => GroupArtifactSummary[]
+  readGroupArtifact: (groupId: string, slug: string) => GroupArtifactDetail | null
+  writeGroupArtifact: (groupId: string, slug: string, content: string) => GroupArtifactSummary
 }
 
 const VALID_THINKING: ThinkingLevel[] = [
@@ -57,12 +63,9 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     return Boolean(binding?.isChief)
   }
 
-  const canRunCrossModelSubtask = (meta: { sessionId: string }): boolean => {
+  const isGroupSession = (meta: { sessionId: string }): boolean => {
     const binding = deps.runtime.getBinding(meta.sessionId)
-    if (!binding) return false
-    if (binding.subtaskDepth >= 1) return false // Hard limit: maxSubtaskDepth = 1
-    const bot = deps.getBot(binding.botId)
-    return Boolean(bot?.allowCrossModelSubtask)
+    return Boolean(binding?.chatId.startsWith('group_'))
   }
 
   // ============================================================================
@@ -74,8 +77,9 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
       name: 'bot_list_models',
       label: '查询可用模型列表',
       description:
-        '查询 Pi-App 已配置且允许当前 Bot 调用的可用模型（含供应商、模型 ID、是否支持深度思考、上下文窗口与多模态能力）。在准备调用 bot_run_subtask 前可先调用本工具选型。',
+        '查询 Pi-App 已配置的可用模型（含供应商、模型 ID、是否支持深度思考、上下文窗口与多模态能力），便于创建或更新 Bot 时为其分配默认模型。',
       scope: 'pi-bot',
+      matchSession: isChiefSession,
       parameters: {
         type: 'object',
         properties: {}
@@ -89,19 +93,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         }
 
         const allModels = ctx.host.listModels()
-        const whitelist = bot.allowedSubtaskModels ?? []
-        const allowed =
-          whitelist.length > 0
-            ? allModels.filter((m) =>
-                whitelist.some(
-                  (w) =>
-                    w.modelId === m.id &&
-                    (w.provider === m.providerId || w.provider === m.provider)
-                )
-              )
-            : allModels
-
-        const rows = allowed.map((m) => ({
+        const rows = allModels.map((m) => ({
           provider: m.providerId ?? m.provider,
           providerName: m.provider,
           modelId: m.id,
@@ -115,153 +107,12 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         return {
           content: JSON.stringify(
             {
-              allowCrossModelSubtask: bot.allowCrossModelSubtask,
-              maxSubtasksPerTurn: bot.maxSubtasksPerTurn,
               models: rows
             },
             null,
             2
           ),
           details: { count: rows.length }
-        }
-      }
-    },
-
-    {
-      name: 'bot_run_subtask',
-      label: '跨模型子会话攻坚',
-      description:
-        '新建一个独立的临时 Side Session，调用指定的其他模型与思考强度完成专项子任务（如深度推理、复杂代码重构、多模态分析等）。执行完成后自动回收子会话并在主时间线生成可折叠子线程卡片。禁止递归嵌套。',
-      scope: 'pi-bot',
-      matchSession: canRunCrossModelSubtask,
-      parameters: {
-        type: 'object',
-        properties: {
-          title: {
-            type: 'string',
-            description: '简短子任务标题（展示在前端折叠卡片头）'
-          },
-          provider: {
-            type: 'string',
-            description: '目标模型供应商 ID 或名称（从 bot_list_models 获取）'
-          },
-          modelId: {
-            type: 'string',
-            description: '目标模型 ID（从 bot_list_models 获取）'
-          },
-          thinkingLevel: {
-            type: 'string',
-            enum: VALID_THINKING,
-            description: '可选：子任务思考强度，默认跟随当前 Bot 设置'
-          },
-          taskPrompt: {
-            type: 'string',
-            description: '清晰完整的子任务指令与必要上下文'
-          },
-          cwd: {
-            type: 'string',
-            description: '可选：子任务执行工作目录'
-          },
-          readOnly: {
-            type: 'boolean',
-            description: '可选：是否限制为只读分析模式（禁用写文件与 bash）'
-          }
-        },
-        required: ['provider', 'modelId', 'taskPrompt']
-      },
-      async execute(args, toolCtx) {
-        const ctx = deps.getPluginCtx()
-        const binding = deps.runtime.getBinding(toolCtx.sessionId)
-        const bot = binding ? deps.getBot(binding.botId) : undefined
-        if (!ctx || !binding || !bot) {
-          return { content: '无法定位当前 Bot 上下文', isError: true }
-        }
-        if (!bot.allowCrossModelSubtask) {
-          return { content: '该 Bot 未开启「允许跨模型新建子会话」权限。', isError: true }
-        }
-        if (binding.subtaskDepth >= 1) {
-          return { content: '已达到最大子会话嵌套深度（maxSubtaskDepth = 1），禁止递归调用。', isError: true }
-        }
-        const limit = Math.max(1, bot.maxSubtasksPerTurn || 3)
-        if (binding.subtaskCountInTurn >= limit) {
-          return {
-            content: `本轮已达到最大子会话调用次数上限（${limit} 次），请基于已有结果直接汇总回复。`,
-            isError: true
-          }
-        }
-
-        const provider = String(args.provider ?? '').trim()
-        const modelId = String(args.modelId ?? '').trim()
-        const taskPrompt = String(args.taskPrompt ?? '').trim()
-        if (!provider || !modelId || !taskPrompt) {
-          return { content: '缺少必填参数：provider、modelId 或 taskPrompt', isError: true }
-        }
-
-        // Enforce whitelist if configured
-        const whitelist = bot.allowedSubtaskModels ?? []
-        if (whitelist.length > 0) {
-          const ok = whitelist.some(
-            (w) =>
-              w.modelId === modelId &&
-              w.provider.toLowerCase() === provider.toLowerCase()
-          )
-          if (!ok) {
-            return {
-              content: `模型 ${provider}/${modelId} 不在该 Bot 允许调用的白名单中。`,
-              isError: true
-            }
-          }
-        }
-
-        binding.subtaskCountInTurn++
-        const title = String(args.title ?? '').trim() || `跨模型子任务 (${modelId})`
-        const thinkingLevel = parseThinking(args.thinkingLevel, bot.defaultThinkingLevel)
-
-        const res = await deps.runtime.runSideSession(ctx, {
-          bot,
-          kind: 'subtask',
-          title,
-          taskPrompt,
-          parentChatId: binding.chatId,
-          attachCardToChat: true,
-          model: { provider, modelId },
-          thinkingLevel,
-          cwd: args.cwd ? String(args.cwd) : undefined,
-          readOnly: Boolean(args.readOnly),
-          subtaskDepth: binding.subtaskDepth + 1,
-          externalSignal: toolCtx.signal
-        })
-
-        deps.memory.appendJournal(
-          bot.id,
-          'subtask',
-          `调用 ${res.helper.modelLabel ?? modelId} 完成「${title}」（${res.status}，耗时 ${Math.round((res.helper.durationMs ?? 0) / 1000)}s）`
-        )
-
-        if (res.status !== 'completed') {
-          return {
-            content: `子任务未完成（${res.status}）：${res.errorMessage || res.finalText || '无详情'}`,
-            isError: true,
-            details: { helperId: res.helper.id, status: res.status }
-          }
-        }
-
-        return {
-          content: JSON.stringify(
-            {
-              ok: true,
-              helperId: res.helper.id,
-              model: res.helper.modelLabel ?? modelId,
-              thinkingLevel,
-              durationMs: res.helper.durationMs,
-              inputTokens: res.helper.inputTokens,
-              outputTokens: res.helper.outputTokens,
-              result: res.finalText
-            },
-            null,
-            2
-          ),
-          details: { helperId: res.helper.id }
         }
       }
     },
@@ -380,6 +231,110 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         deps.memory.appendJournal(binding.botId, 'note', `更新笔记「${summary.title}」(${summary.slug})`)
         return {
           content: `已保存笔记「${summary.title}」(slug: ${summary.slug})`,
+          details: summary
+        }
+      }
+    },
+
+    {
+      name: 'group_artifact_list',
+      label: '列出群共享产物',
+      description:
+        '列出当前群聊共享产物区中的所有文档/草稿（如选题简报 brief、初稿 draft、调研报告等），供群内多位 Bot 接力读写。',
+      scope: 'pi-bot',
+      matchSession: isGroupSession,
+      parameters: {
+        type: 'object',
+        properties: {}
+      },
+      async execute(_args, toolCtx) {
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        if (!binding || !binding.chatId.startsWith('group_')) {
+          return { content: '仅群聊会话可使用群共享产物区', isError: true }
+        }
+        const groupId = binding.chatId.slice(6)
+        const list = deps.listGroupArtifacts(groupId)
+        return {
+          content: JSON.stringify({ groupId, artifacts: list }, null, 2),
+          details: { count: list.length }
+        }
+      }
+    },
+
+    {
+      name: 'group_artifact_read',
+      label: '读取群共享产物',
+      description:
+        '读取当前群聊共享产物区中指定文档（slug）的完整 Markdown 正文，便于在上一位 Bot 的简报或初稿基础上继续写作、修改或审校。',
+      scope: 'pi-bot',
+      matchSession: isGroupSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: {
+            type: 'string',
+            description: '产物文件名标识（不含 .md，例如 brief、draft、final）'
+          }
+        },
+        required: ['slug']
+      },
+      async execute(args, toolCtx) {
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        if (!binding || !binding.chatId.startsWith('group_')) {
+          return { content: '仅群聊会话可使用群共享产物区', isError: true }
+        }
+        const slug = String(args.slug ?? '').trim()
+        if (!slug) return { content: '请提供 slug', isError: true }
+        const groupId = binding.chatId.slice(6)
+        const doc = deps.readGroupArtifact(groupId, slug)
+        if (!doc) {
+          return {
+            content: `未找到群共享产物：${slug}（可先调用 group_artifact_list 查看已有文档）`,
+            isError: true
+          }
+        }
+        return {
+          content: `# ${doc.title} (slug: ${doc.slug})\n\n${doc.content}`,
+          details: { slug: doc.slug, title: doc.title, sizeBytes: doc.sizeBytes }
+        }
+      }
+    },
+
+    {
+      name: 'group_artifact_write',
+      label: '写入群共享产物',
+      description:
+        '向当前群聊共享产物区写入或更新一份共享 Markdown 文档（如 brief 选题简报、draft 初稿、review 审校意见、final 终稿），所有群成员和用户都能直接在群右侧「共享产物」面板查看与接力编辑。',
+      scope: 'pi-bot',
+      matchSession: isGroupSession,
+      parameters: {
+        type: 'object',
+        properties: {
+          slug: {
+            type: 'string',
+            description: '产物文件名标识（如 brief、draft、final，尽量简短清晰）'
+          },
+          content: {
+            type: 'string',
+            description: '完整 Markdown 内容（建议首行用 # 标题）'
+          }
+        },
+        required: ['slug', 'content']
+      },
+      async execute(args, toolCtx) {
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        if (!binding || !binding.chatId.startsWith('group_')) {
+          return { content: '仅群聊会话可使用群共享产物区', isError: true }
+        }
+        const slug = String(args.slug ?? '').trim()
+        const content = String(args.content ?? '')
+        if (!slug || !content.trim()) {
+          return { content: 'slug 和 content 均不能为空', isError: true }
+        }
+        const groupId = binding.chatId.slice(6)
+        const summary = deps.writeGroupArtifact(groupId, slug, content)
+        return {
+          content: `已保存群共享产物「${summary.title}」(slug: ${summary.slug}，${summary.sizeBytes} 字节)。你现在可以在群聊中简明说明并 @下一位成员 读取该产物继续。`,
           details: summary
         }
       }
@@ -537,10 +492,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           persona,
           defaultModel: provider && modelId ? { provider, modelId } : null,
           defaultThinkingLevel: parseThinking(args.thinkingLevel, 'medium'),
-          allowCrossModelSubtask:
-            args.allowCrossModelSubtask === undefined
-              ? true
-              : Boolean(args.allowCrossModelSubtask),
+          allowCrossModelSubtask: false,
           defaultWorkspaceId: args.defaultWorkspaceId
             ? String(args.defaultWorkspaceId).trim()
             : undefined,
@@ -616,87 +568,6 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     },
 
     {
-      name: 'bot_delegate',
-      label: '委派任务给指定 Bot',
-      description:
-        '将专项任务委派给指定的专业 Bot，在其独立的 Side Session 中按该 Bot 的人设、记忆与默认模型执行，完成后在当前对话生成折叠结果卡片并返回精炼结论。',
-      scope: 'pi-bot',
-      matchSession: isChiefSession,
-      parameters: {
-        type: 'object',
-        properties: {
-          botId: { type: 'string', description: '目标 Bot ID 或名称' },
-          title: { type: 'string', description: '委派任务简短标题' },
-          taskPrompt: { type: 'string', description: '交给目标 Bot 执行的清晰任务指令' },
-          cwd: { type: 'string', description: '可选：指定工作目录' },
-          readOnly: { type: 'boolean', description: '可选：是否限制为只读模式' }
-        },
-        required: ['botId', 'taskPrompt']
-      },
-      async execute(args, toolCtx) {
-        const ctx = deps.getPluginCtx()
-        const binding = deps.runtime.getBinding(toolCtx.sessionId)
-        if (!ctx || !binding) return { content: '无法定位当前上下文', isError: true }
-
-        const query = String(args.botId ?? '').trim()
-        const target =
-          deps.getBot(query) ??
-          deps.listBots().find((b) => b.name.toLowerCase() === query.toLowerCase())
-        if (!target) {
-          return { content: `未找到目标 Bot：${query}`, isError: true }
-        }
-        const taskPrompt = String(args.taskPrompt ?? '').trim()
-        if (!taskPrompt) return { content: '缺少 taskPrompt', isError: true }
-
-        const title = String(args.title ?? '').trim() || `委派给 ${target.name}`
-
-        const res = await deps.runtime.runSideSession(ctx, {
-          bot: target,
-          kind: 'delegation',
-          title,
-          taskPrompt,
-          parentChatId: binding.chatId,
-          attachCardToChat: true,
-          model: target.defaultModel,
-          thinkingLevel: target.defaultThinkingLevel,
-          cwd: args.cwd ? String(args.cwd) : undefined,
-          readOnly: Boolean(args.readOnly),
-          subtaskDepth: 1,
-          externalSignal: toolCtx.signal
-        })
-
-        deps.memory.appendJournal(
-          target.id,
-          'delegation',
-          `完成主管委派任务「${title}」（${res.status}）`
-        )
-
-        if (res.status !== 'completed') {
-          return {
-            content: `委派给「${target.name}」的任务未完成（${res.status}）：${res.errorMessage || res.finalText}`,
-            isError: true
-          }
-        }
-
-        return {
-          content: JSON.stringify(
-            {
-              ok: true,
-              botId: target.id,
-              botName: target.name,
-              model: res.helper.modelLabel,
-              durationMs: res.helper.durationMs,
-              result: res.finalText
-            },
-            null,
-            2
-          ),
-          details: { helperId: res.helper.id, botId: target.id }
-        }
-      }
-    },
-
-    {
       name: 'group_create',
       label: '拉 Bot 组建群聊',
       description: '从已有 Bot 中选择成员创建一个新的协作群聊。',
@@ -707,6 +578,15 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
         properties: {
           name: { type: 'string', description: '群聊名称（如「每日研报小组」）' },
           description: { type: 'string', description: '可选：群简介与协作目标' },
+          sop: {
+            type: 'string',
+            description: '可选：群协作规范 SOP（如各角色分工与交接顺序）'
+          },
+          mode: {
+            type: 'string',
+            enum: ['relay', 'roundtable', 'mention_only'],
+            description: '群聊模式：relay（接力协作，默认）、roundtable（全员圆桌）、mention_only（仅 @ 触发）'
+          },
           memberBotIds: {
             type: 'array',
             description: '拉入群聊的 Bot ID 列表',
@@ -714,7 +594,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           },
           maxHops: {
             type: 'integer',
-            description: 'Bot 之间接力回复上限（1-5，默认 2）'
+            description: 'Bot 之间接力回复上限（1-5，默认 5）'
           }
         },
         required: ['name', 'memberBotIds']
@@ -742,11 +622,17 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           return { content: '未匹配到有效的成员 Bot', isError: true }
         }
 
+        const rawMode = String(args.mode ?? '').trim()
+        const mode: BotGroupMode =
+          rawMode === 'roundtable' || rawMode === 'mention_only' ? rawMode : 'relay'
+
         const created = deps.createGroup({
           name,
           description: args.description ? String(args.description).trim() : undefined,
+          sop: args.sop ? String(args.sop).trim() : undefined,
+          mode,
           memberBotIds: Array.from(new Set(resolvedIds)),
-          maxHops: args.maxHops ? Number(args.maxHops) : 2
+          maxHops: args.maxHops ? Number(args.maxHops) : 5
         })
 
         return {

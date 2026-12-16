@@ -2,15 +2,21 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
+  Check,
   ChevronDown,
   ChevronRight,
+  Copy,
   FileCode,
   Image as ImageIcon,
   Layers,
-  Sparkles
+  Loader2,
+  Pencil,
+  Sparkles,
+  X
 } from 'lucide-react'
 import type {
   AssistantMessage,
+  Attachment,
   ChatMessage,
   SessionDetail,
   SystemNoticeMessage,
@@ -18,20 +24,242 @@ import type {
 } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
+import { editUserMessage } from '@/services/session-runtime'
 import { PiLogo } from '@/components/common/PiLogo'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from './ProcessGroup'
-import { formatElapsedDuration } from '@/utils/format'
+import { formatElapsedDuration, formatMessageTime } from '@/utils/format'
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // fall through to legacy fallback
+  }
+  try {
+    const ta = document.createElement('textarea')
+    ta.value = text
+    ta.style.position = 'fixed'
+    ta.style.opacity = '0'
+    ta.style.pointerEvents = 'none'
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand('copy')
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
 
 const UserMessageView = memo(function UserMessageView({
   msg,
-  cwd
+  userMessageIndex,
+  cwd,
+  canEdit,
+  isEditing,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit
 }: {
   msg: UserMessage
+  userMessageIndex: number
   cwd: string
+  canEdit: boolean
+  isEditing: boolean
+  onStartEdit: (messageId: string) => void
+  onCancelEdit: () => void
+  onSubmitEdit: (
+    msg: UserMessage,
+    userMessageIndex: number,
+    nextText: string,
+    nextAttachments?: Attachment[]
+  ) => Promise<boolean>
 }) {
+  const sendShortcut = useAppStore((s) => s.settings.sendShortcut)
+  const [copied, setCopied] = useState(false)
+  const [draft, setDraft] = useState(msg.content)
+  const [draftAttachments, setDraftAttachments] = useState<Attachment[]>(
+    msg.attachments ?? []
+  )
+  const [submitting, setSubmitting] = useState(false)
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+      }
+    }
+  }, [])
+
+  // Initialize edit draft and focus textarea when entering edit mode
+  useEffect(() => {
+    if (!isEditing) {
+      setSubmitting(false)
+      return
+    }
+    setDraft(msg.content)
+    setDraftAttachments(msg.attachments ?? [])
+    const raf = window.requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (!el) return
+      el.focus()
+      const len = el.value.length
+      el.setSelectionRange(len, len)
+      el.style.height = 'auto'
+      el.style.height = `${Math.min(el.scrollHeight, 320)}px`
+    })
+    return () => window.cancelAnimationFrame(raf)
+  }, [isEditing, msg.content, msg.attachments])
+
+  // Auto-resize edit textarea as draft changes
+  useEffect(() => {
+    if (!isEditing) return
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 320)}px`
+  }, [draft, isEditing])
+
+  const handleCopy = async () => {
+    const ok = await copyTextToClipboard(msg.content)
+    if (!ok) return
+    setCopied(true)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false)
+      copyTimerRef.current = null
+    }, 1800)
+  }
+
+  const canSubmitEdit =
+    !submitting && (draft.trim().length > 0 || draftAttachments.length > 0)
+
+  const handleConfirmEdit = async () => {
+    if (!canSubmitEdit) return
+    setSubmitting(true)
+    try {
+      const ok = await onSubmitEdit(
+        msg,
+        userMessageIndex,
+        draft.trim(),
+        draftAttachments.length > 0 ? draftAttachments : undefined
+      )
+      if (!ok) {
+        setSubmitting(false)
+      }
+    } catch {
+      setSubmitting(false)
+    }
+  }
+
+  const handleEditKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      if (!submitting) onCancelEdit()
+      return
+    }
+    if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+      const isMod = e.ctrlKey || e.metaKey
+      if (isMod || (sendShortcut === 'enter' && !e.shiftKey)) {
+        e.preventDefault()
+        void handleConfirmEdit()
+      }
+    }
+  }
+
+  if (isEditing) {
+    return (
+      <div className="flex justify-end">
+        <div className="w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-4 pt-3 pb-3 shadow-xs transition-colors focus-within:border-[var(--accent-border)]">
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            disabled={submitting}
+            onChange={(e) => setDraft(e.target.value)}
+            onKeyDown={handleEditKeyDown}
+            placeholder="编辑消息内容..."
+            className="block max-h-[320px] w-full resize-none overflow-y-auto bg-transparent text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+            style={{
+              fontSize: 'var(--chat-font-size, 14.5px)',
+              lineHeight: 'var(--chat-line-height, 1.65)'
+            }}
+          />
+
+          {draftAttachments.length > 0 && (
+            <div className="mt-2.5 flex flex-wrap gap-2">
+              {draftAttachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)]"
+                >
+                  {att.kind === 'image' && att.dataUrl ? (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="h-5 w-5 rounded object-cover"
+                    />
+                  ) : att.kind === 'image' ? (
+                    <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  ) : (
+                    <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                  )}
+                  <span className="max-w-[160px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() =>
+                      setDraftAttachments((prev) =>
+                        prev.filter((item) => item.id !== att.id)
+                      )
+                    }
+                    title="移除附件"
+                    aria-label={`移除附件 ${att.name}`}
+                    className="ml-0.5 rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:opacity-40"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="mt-3 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={onCancelEdit}
+              className="rounded-full bg-[var(--bg-surface-hover)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--border-subtle)] disabled:opacity-45"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!canSubmitEdit}
+              onClick={() => void handleConfirmEdit()}
+              className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-1.5 text-xs font-medium text-[var(--accent-foreground)] transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              {submitting && <Loader2 className="h-3 w-3 animate-spin" />}
+              <span>发送</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const timeLabel = formatMessageTime(msg.createdAt)
+
   return (
-    <div className="flex justify-end">
+    <div className="group flex flex-col items-end">
       <div className="max-w-[82%] space-y-2">
         {msg.deliveryMode && msg.deliveryMode !== 'normal' && (
           <div className="flex justify-end">
@@ -95,6 +323,45 @@ const UserMessageView = memo(function UserMessageView({
             </div>
           )}
         </div>
+      </div>
+
+      {/* Hover action bar: timestamp + copy + edit */}
+      <div
+        className={`mt-1 -mb-3 flex h-6 items-center justify-end gap-1 transition-opacity duration-150 ${
+          copied
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+        }`}
+      >
+        {timeLabel && (
+          <span className="mr-1 select-none text-[11.5px] tabular-nums text-[var(--text-muted)]">
+            {timeLabel}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          title={copied ? '已复制' : '复制'}
+          aria-label={copied ? '已复制' : '复制消息'}
+          className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+        >
+          {copied ? (
+            <Check className="h-3.5 w-3.5 text-[var(--text-primary)]" />
+          ) : (
+            <Copy className="h-3.5 w-3.5" />
+          )}
+        </button>
+        {canEdit && (
+          <button
+            type="button"
+            onClick={() => onStartEdit(msg.id)}
+            title="编辑"
+            aria-label="编辑消息"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          >
+            <Pencil className="h-3.5 w-3.5" />
+          </button>
+        )}
       </div>
     </div>
   )
@@ -330,14 +597,44 @@ const SystemNoticeView = memo(function SystemNoticeView({
 
 const MessageItem = memo(function MessageItem({
   msg,
+  userMessageIndex,
   sessionId,
-  cwd
+  cwd,
+  canEdit,
+  isEditing,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit
 }: {
   msg: ChatMessage
+  userMessageIndex: number
   sessionId: string
   cwd: string
+  canEdit: boolean
+  isEditing: boolean
+  onStartEdit: (messageId: string) => void
+  onCancelEdit: () => void
+  onSubmitEdit: (
+    msg: UserMessage,
+    userMessageIndex: number,
+    nextText: string,
+    nextAttachments?: Attachment[]
+  ) => Promise<boolean>
 }) {
-  if (msg.role === 'user') return <UserMessageView msg={msg} cwd={cwd} />
+  if (msg.role === 'user') {
+    return (
+      <UserMessageView
+        msg={msg}
+        userMessageIndex={userMessageIndex}
+        cwd={cwd}
+        canEdit={canEdit}
+        isEditing={isEditing}
+        onStartEdit={onStartEdit}
+        onCancelEdit={onCancelEdit}
+        onSubmitEdit={onSubmitEdit}
+      />
+    )
+  }
   if (msg.role === 'system') return <SystemNoticeView msg={msg} />
   return <AssistantMessageView msg={msg} sessionId={sessionId} cwd={cwd} />
 })
@@ -351,6 +648,7 @@ export function ChatView({ sessionOverride }: { sessionOverride?: SessionDetail 
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
   const [showScrollBtn, setShowScrollBtn] = useState(false)
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null)
   const stickToBottomRef = useRef(true)
 
   const handleScroll = useCallback(() => {
@@ -376,10 +674,47 @@ export function ChatView({ sessionOverride }: { sessionOverride?: SessionDetail 
 
   useEffect(() => {
     stickToBottomRef.current = true
+    setEditingMessageId(null)
     scrollToBottom(false)
   }, [effectiveSessionId, scrollToBottom])
 
+  const handleStartEdit = useCallback((messageId: string) => {
+    setEditingMessageId(messageId)
+  }, [])
+
+  const handleCancelEdit = useCallback(() => {
+    setEditingMessageId(null)
+  }, [])
+
+  const handleSubmitEdit = useCallback(
+    async (
+      msg: UserMessage,
+      userMessageIndex: number,
+      nextText: string,
+      nextAttachments?: Attachment[]
+    ): Promise<boolean> => {
+      if (!effectiveSessionId) return false
+      const ok = await editUserMessage({
+        sessionId: effectiveSessionId,
+        messageId: msg.id,
+        entryId: msg.entryId,
+        userMessageIndex,
+        text: nextText,
+        attachments: nextAttachments
+      })
+      if (ok) {
+        setEditingMessageId(null)
+        stickToBottomRef.current = true
+      }
+      return ok
+    },
+    [effectiveSessionId]
+  )
+
   if (!session) return null
+
+  const canEditMessages = !sessionOverride
+  let userMessageCounter = 0
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -403,14 +738,23 @@ export function ChatView({ sessionOverride }: { sessionOverride?: SessionDetail 
             </div>
           ) : (
             <div className="space-y-6 pb-6">
-              {session.messages.map((msg) => (
-                <MessageItem
-                  key={msg.id}
-                  msg={msg}
-                  sessionId={session.id}
-                  cwd={session.cwd}
-                />
-              ))}
+              {session.messages.map((msg) => {
+                const userIdx = msg.role === 'user' ? userMessageCounter++ : -1
+                return (
+                  <MessageItem
+                    key={msg.id}
+                    msg={msg}
+                    userMessageIndex={userIdx}
+                    sessionId={session.id}
+                    cwd={session.cwd}
+                    canEdit={canEditMessages}
+                    isEditing={editingMessageId === msg.id}
+                    onStartEdit={handleStartEdit}
+                    onCancelEdit={handleCancelEdit}
+                    onSubmitEdit={handleSubmitEdit}
+                  />
+                )
+              })}
               <div ref={bottomRef} />
             </div>
           )}

@@ -63,7 +63,21 @@ async function bootstrap(): Promise<void> {
     (globalEvent) => {
       hub.emit(globalEvent)
     },
-    (sessionId) => hub.getSessionCwd(sessionId)
+    (sessionId) => hub.getSessionCwd(sessionId),
+    () => ({
+      listWorkspaces: () => hub.listWorkspaces(),
+      listModels: () => providerService.listModels(),
+      getSettings: () => hub.getSettings(),
+      listSessions: (workspaceId) => hub.listSessions(workspaceId),
+      getSession: (sessionId) => hub.getSession(sessionId),
+      createSession: (req) => hub.createSession(req),
+      prompt: (req) => hub.prompt(req),
+      followUp: (sessionId, text) => hub.followUp(sessionId, text),
+      steer: (sessionId, text) => hub.steer(sessionId, text),
+      abort: (sessionId) => hub.abort(sessionId),
+      emitSystemNotice: (sessionId, notice) => hub.emitSystemNotice(sessionId, notice),
+      completeText: (params) => hub.completeText(params)
+    })
   )
 
   hub = new SessionHub(
@@ -76,6 +90,8 @@ async function bootstrap(): Promise<void> {
       postToParent({ kind: 'event', event })
     }
   )
+
+  await pluginHost.activateEnabledPlugins()
 
   const handleMethod = async (method: string, params: unknown): Promise<unknown> => {
     const p = (params ?? {}) as Record<string, unknown>

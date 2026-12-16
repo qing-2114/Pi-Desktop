@@ -17,6 +17,10 @@ import {
 } from 'lucide-react'
 import type { SessionDetail, Workspace } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
+import { createPluginContext } from '@/plugins/context'
+import { getSidebarTopSlots, isPluginEnabled } from '@/plugins/registry'
+import { FeishuIcon } from '@/plugins/pi-im/FeishuIcon'
+import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
 import { formatCompactTime, resolveTheme } from '@/utils/format'
 
 const SIDEBAR_WIDTH_KEY = 'pi-desktop-sidebar-width-v1'
@@ -42,6 +46,7 @@ export function Sidebar() {
     settings,
     workspaces,
     sessions,
+    unreadSessions,
     activeSessionId,
     activeWorkspaceId,
     selectSession,
@@ -266,14 +271,30 @@ export function Sidebar() {
     if (activeWorkspaceId) initial[activeWorkspaceId] = true
     return initial
   })
+  const [feishuExpanded, setFeishuExpanded] = useState(true)
+
+  const piImEnabled = isPluginEnabled(
+    'pi-im',
+    settings.enabledPlugins,
+    settings.deletedPlugins
+  )
+  const sidebarTopSlots = useMemo(
+    () => getSidebarTopSlots(settings.enabledPlugins, settings.deletedPlugins),
+    [settings.enabledPlugins, settings.deletedPlugins]
+  )
+  const piImSnapshot = usePiImStore((s) => s.snapshot)
+  const createFeishuSession = usePiImStore((s) => s.createFeishuSession)
 
   useEffect(() => {
-    if (activeWorkspaceId) {
+    const active = sessions[activeSessionId]
+    if (active?.source === 'feishu') {
+      setFeishuExpanded(true)
+    } else if (activeWorkspaceId) {
       setExpandedWs((prev) =>
         prev[activeWorkspaceId] ? prev : { ...prev, [activeWorkspaceId]: true }
       )
     }
-  }, [activeWorkspaceId])
+  }, [activeWorkspaceId, activeSessionId, sessions])
 
   useEffect(() => {
     if (!isResizing) return
@@ -314,16 +335,19 @@ export function Sidebar() {
     }
   }, [width, isResizing])
 
-  const { sessionsByWorkspace, standaloneSessions } = useMemo(() => {
+  const { feishuSessions, sessionsByWorkspace, standaloneSessions } = useMemo(() => {
     const map: Record<string, SessionDetail[]> = {}
     const standalone: SessionDetail[] = []
+    const feishu: SessionDetail[] = []
 
     for (const ws of workspaces) {
       map[ws.id] = []
     }
     for (const sess of Object.values(sessions)) {
       if (sess.archived) continue
-      if (!sess.workspaceId || !map[sess.workspaceId]) {
+      if (piImEnabled && sess.source === 'feishu') {
+        feishu.push(sess)
+      } else if (!sess.workspaceId || !map[sess.workspaceId]) {
         standalone.push(sess)
       } else {
         map[sess.workspaceId].push(sess)
@@ -333,9 +357,14 @@ export function Sidebar() {
       map[key].sort((a, b) => b.updatedAt - a.updatedAt)
     }
     standalone.sort((a, b) => b.updatedAt - a.updatedAt)
+    feishu.sort((a, b) => b.updatedAt - a.updatedAt)
 
-    return { sessionsByWorkspace: map, standaloneSessions: standalone }
-  }, [workspaces, sessions])
+    return {
+      feishuSessions: feishu,
+      sessionsByWorkspace: map,
+      standaloneSessions: standalone
+    }
+  }, [workspaces, sessions, piImEnabled])
 
   const resolvedTheme = resolveTheme(settings.theme)
 
@@ -365,6 +394,7 @@ export function Sidebar() {
       sess.status === 'streaming' ||
       sess.status === 'waiting_ui' ||
       sess.status === 'compacting'
+    const hasUnread = Boolean(unreadSessions[sess.id]) && !active && !isBusy
 
     return (
       <div
@@ -415,7 +445,7 @@ export function Sidebar() {
               onClick={() => selectSession(sess.id)}
               className="flex min-w-0 flex-1 items-center gap-2 text-left"
             >
-              {isBusy && (
+              {isBusy ? (
                 <span
                   className={`h-1.5 w-1.5 shrink-0 rounded-full animate-pulse-dot ${
                     sess.status === 'waiting_ui'
@@ -423,7 +453,13 @@ export function Sidebar() {
                       : 'bg-[var(--accent)]'
                   }`}
                 />
-              )}
+              ) : hasUnread ? (
+                <span
+                  title="指令已完成"
+                  aria-label="指令已完成"
+                  className="h-2 w-2 shrink-0 rounded-full bg-[var(--unread-dot)]"
+                />
+              ) : null}
               <span className="truncate text-[13px] leading-snug">{sess.title}</span>
             </button>
 
@@ -467,8 +503,121 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* Scrollable Projects + Conversations */}
+      {/* Plugin Sidebar Top Slots (e.g. pi-im 工作 | 摸鱼 toggle) */}
+      {sidebarTopSlots.map(({ pluginId, component: SlotComp }) => (
+        <div key={pluginId} className="shrink-0">
+          <SlotComp ctx={createPluginContext(pluginId)} />
+        </div>
+      ))}
+
+      {/* Scrollable Feishu + Projects + Conversations */}
       <div className="flex-1 overflow-y-auto px-3 pb-3">
+        {/* Independent Feishu Workspace Section */}
+        {piImEnabled && (() => {
+          const feishuConnected = piImSnapshot.connectionState === 'connected'
+          const feishuBound = Boolean(
+            piImSnapshot.config.appId && piImSnapshot.config.hasAppSecret
+          )
+          const feishuHasUnread =
+            !feishuExpanded &&
+            feishuSessions.some(
+              (s) => Boolean(unreadSessions[s.id]) && s.id !== activeSessionId
+            )
+
+          return (
+            <div className="mt-1 mb-3">
+              <div className="group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-surface)]/70">
+                <button
+                  type="button"
+                  onClick={() => setFeishuExpanded((v) => !v)}
+                  title={
+                    feishuBound
+                      ? feishuConnected
+                        ? '飞书工作区 · 长连接已就绪'
+                        : `飞书工作区 · 状态：${piImSnapshot.connectionState}`
+                      : '飞书工作区 · 点击右侧设置图标前往扫码绑定'
+                  }
+                  className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                >
+                  <FeishuIcon className="h-4 w-4 shrink-0" />
+                  <span
+                    className={`truncate text-[13px] ${
+                      feishuExpanded
+                        ? 'font-medium text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]'
+                    }`}
+                  >
+                    飞书
+                  </span>
+                  {feishuConnected && (
+                    <span
+                      title="飞书长连接在线"
+                      className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#00D6B9]"
+                    />
+                  )}
+                  {feishuHasUnread && (
+                    <span
+                      title="飞书工作区有已完成的会话"
+                      aria-label="飞书工作区有已完成的会话"
+                      className="h-2 w-2 shrink-0 rounded-full bg-[var(--unread-dot)]"
+                    />
+                  )}
+                </button>
+
+                <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setFeishuExpanded(true)
+                      void createFeishuSession()
+                    }}
+                    title="新建飞书会话"
+                    aria-label="新建飞书会话"
+                    className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSettingsOpen(true, 'plugins')
+                    }}
+                    title="飞书绑定与插件设置"
+                    aria-label="飞书绑定与插件设置"
+                    className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {feishuExpanded && (
+                <div className="mt-0.5 space-y-0.5 pl-4">
+                  {feishuSessions.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!feishuBound) {
+                          setSettingsOpen(true, 'plugins')
+                        } else {
+                          void createFeishuSession()
+                        }
+                      }}
+                      className="w-full rounded-lg px-3 py-1.5 text-left text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)]/70 hover:text-[var(--text-secondary)]"
+                    >
+                      {feishuBound ? '+ 新建飞书会话' : '点击扫码绑定飞书…'}
+                    </button>
+                  ) : (
+                    feishuSessions.map((sess) => renderSessionRow(sess, true))
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })()}
+
         {/* Projects Section */}
         <div className="mt-2">
           <div className="flex items-center justify-between px-1.5 py-1.5">
@@ -490,6 +639,12 @@ export function Sidebar() {
             {workspaces.map((ws, idx) => {
               const isExpanded = Boolean(expandedWs[ws.id])
               const wsSessions = sessionsByWorkspace[ws.id] ?? []
+              const wsHasUnread =
+                !isExpanded &&
+                wsSessions.some(
+                  (s) =>
+                    Boolean(unreadSessions[s.id]) && s.id !== activeSessionId
+                )
               const draggedIdx = dragState
                 ? workspaces.findIndex((w) => w.id === dragState.workspaceId)
                 : -1
@@ -559,6 +714,13 @@ export function Sidebar() {
                       >
                         {ws.name}
                       </span>
+                      {wsHasUnread && (
+                        <span
+                          title="此项目下有已完成的会话"
+                          aria-label="此项目下有已完成的会话"
+                          className="h-2 w-2 shrink-0 rounded-full bg-[var(--unread-dot)]"
+                        />
+                      )}
                     </button>
 
                     <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">

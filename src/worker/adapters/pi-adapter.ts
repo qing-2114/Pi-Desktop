@@ -133,6 +133,63 @@ export class PiModelRuntimeAdapter {
   async settle(): Promise<void> {
     await this.runtime.settleCredentialWrites()
   }
+
+  async completeText(params: {
+    providerId: string
+    modelId: string
+    thinkingLevel?: ThinkingLevel
+    systemPrompt?: string
+    prompt: string
+    maxTokens?: number
+    timeoutMs?: number
+  }): Promise<string> {
+    const model = this.runtime.getModel(params.providerId, params.modelId)
+    if (!model) {
+      throw new Error(`Model not found: ${params.providerId}/${params.modelId}`)
+    }
+    const controller = new AbortController()
+    const timeoutMs = params.timeoutMs ?? 25_000
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+
+    try {
+      const reasoning =
+        params.thinkingLevel && params.thinkingLevel !== 'off'
+          ? params.thinkingLevel
+          : undefined
+      const result = await this.runtime.completeSimple(
+        model,
+        {
+          systemPrompt: params.systemPrompt,
+          messages: [
+            {
+              role: 'user',
+              content: params.prompt,
+              timestamp: Date.now()
+            }
+          ]
+        },
+        {
+          reasoning,
+          maxTokens: reasoning ? undefined : params.maxTokens,
+          signal: controller.signal
+        }
+      )
+
+      if (result.stopReason === 'error') {
+        throw new Error(result.errorMessage || 'Model completion returned an error')
+      }
+
+      const textParts: string[] = []
+      for (const block of result.content) {
+        if (block.type === 'text' && block.text) {
+          textParts.push(block.text)
+        }
+      }
+      return textParts.join('').trim()
+    } finally {
+      clearTimeout(timer)
+    }
+  }
 }
 
 export interface PiSessionCallbacks {
@@ -468,10 +525,13 @@ export function reconstructMessagesFromEntries(
         }
         text = textParts.join('\n')
       }
+      const cleanText = text
+        .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+        .trimStart()
       const userMsg: UserMessage = {
         id: `msg-u-${entry.id}`,
         role: 'user',
-        content: text,
+        content: cleanText || text,
         attachments: attachments.length > 0 ? attachments : undefined,
         createdAt: ts,
         deliveryMode: 'normal'
@@ -911,7 +971,10 @@ export class PiSessionHandle {
         const msg = entry.message as unknown as Record<string, unknown>
         const role = String(msg.role ?? '')
         if (role === 'user') {
-          const text = extractTextFromContent(msg.content).replace(/\s+/g, ' ').trim()
+          const text = extractTextFromContent(msg.content)
+            .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+            .replace(/\s+/g, ' ')
+            .trim()
           return { role: 'user', preview: text.slice(0, 140) || '(空消息)' }
         }
         if (role === 'assistant') {

@@ -182,6 +182,7 @@ interface AppState {
   workspaces: Workspace[]
   sessions: Record<string, SessionDetail>
   loadedSessionIds: Record<string, boolean>
+  unreadSessions: Record<string, boolean>
   activeWorkspaceId: string
   activeSessionId: string
 
@@ -275,7 +276,11 @@ interface AppState {
     messageId: string,
     model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
   ) => void
-  completeAssistantTurn: (sessionId: string, messageId: string) => void
+  completeAssistantTurn: (
+    sessionId: string,
+    messageId: string,
+    reason?: 'done' | 'aborted' | 'error'
+  ) => void
   appendAssistantBlock: (
     sessionId: string,
     messageId: string,
@@ -334,6 +339,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   loadedSessionIds: isLive
     ? {}
     : Object.fromEntries(MOCK_SESSIONS.map((s) => [s.id, true])),
+  unreadSessions: {},
   activeWorkspaceId: isLive ? '' : MOCK_WORKSPACES[0].id,
   activeSessionId: isLive ? '' : MOCK_SESSIONS[0].id,
 
@@ -466,6 +472,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get()
 
     switch (event.type) {
+      case 'session.created': {
+        set((s) => ({
+          sessions: {
+            ...s.sessions,
+            [event.session.id]: event.session
+          },
+          loadedSessionIds: {
+            ...s.loadedSessionIds,
+            [event.session.id]: true
+          }
+        }))
+        break
+      }
+
       case 'worker.lifecycle': {
         set((s) => ({
           runtimeInfo: {
@@ -494,13 +514,18 @@ export const useAppStore = create<AppState>((set, get) => ({
         break
       }
 
+      case 'message.system': {
+        state.appendMessage(event.sessionId, event.message)
+        break
+      }
+
       case 'turn.start': {
         state.startAssistantTurn(event.sessionId, event.messageId, event.model)
         break
       }
 
       case 'turn.end': {
-        state.completeAssistantTurn(event.sessionId, event.messageId)
+        state.completeAssistantTurn(event.sessionId, event.messageId, event.reason)
         break
       }
 
@@ -1055,9 +1080,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     const state = get()
     const session = state.sessions[sessionId]
     if (!session) return
-    set({
-      activeSessionId: sessionId,
-      activeWorkspaceId: session.workspaceId
+    set((s) => {
+      if (!s.unreadSessions[sessionId]) {
+        return {
+          activeSessionId: sessionId,
+          activeWorkspaceId: session.workspaceId
+        }
+      }
+      const nextUnread = { ...s.unreadSessions }
+      delete nextUnread[sessionId]
+      return {
+        activeSessionId: sessionId,
+        activeWorkspaceId: session.workspaceId,
+        unreadSessions: nextUnread
+      }
     })
     state.ensureSessionLoaded(sessionId)
   },
@@ -1211,6 +1247,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const isUntouchedEmpty = (s: SessionDetail | undefined): boolean =>
       Boolean(
         s &&
+          (s.source ?? 'desktop') === 'desktop' &&
           !s.archived &&
           s.status === 'idle' &&
           s.messageCount === 0 &&
@@ -1692,6 +1729,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         createdAt: Date.now()
       }
       const nextMessages = [...sess.messages, msg]
+      let nextUnread = s.unreadSessions
+      if (s.unreadSessions[sessionId]) {
+        nextUnread = { ...s.unreadSessions }
+        delete nextUnread[sessionId]
+      }
       return {
         sessions: {
           ...s.sessions,
@@ -1702,11 +1744,12 @@ export const useAppStore = create<AppState>((set, get) => ({
             messageCount: nextMessages.length,
             updatedAt: Date.now()
           }
-        }
+        },
+        unreadSessions: nextUnread
       }
     }),
 
-  completeAssistantTurn: (sessionId, messageId) =>
+  completeAssistantTurn: (sessionId, messageId, reason = 'done') =>
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
@@ -1726,6 +1769,8 @@ export const useAppStore = create<AppState>((set, get) => ({
           })
         }
       })
+      const shouldMarkUnread =
+        reason !== 'aborted' && s.activeSessionId !== sessionId
       return {
         sessions: {
           ...s.sessions,
@@ -1734,7 +1779,15 @@ export const useAppStore = create<AppState>((set, get) => ({
             messages: nextMessages,
             updatedAt: Date.now()
           }
-        }
+        },
+        ...(shouldMarkUnread
+          ? {
+              unreadSessions: {
+                ...s.unreadSessions,
+                [sessionId]: true
+              }
+            }
+          : {})
       }
     }),
 
@@ -1815,22 +1868,30 @@ export const useAppStore = create<AppState>((set, get) => ({
     })),
 
   upsertAndSelectSession: (detail, activate = true) =>
-    set((s) => ({
-      sessions: {
-        ...s.sessions,
-        [detail.id]: detail
-      },
-      loadedSessionIds: {
-        ...s.loadedSessionIds,
-        [detail.id]: true
-      },
-      ...(activate
-        ? {
-            activeSessionId: detail.id,
-            activeWorkspaceId: detail.workspaceId || s.activeWorkspaceId
-          }
-        : {})
-    })),
+    set((s) => {
+      let nextUnread = s.unreadSessions
+      if (activate && s.unreadSessions[detail.id]) {
+        nextUnread = { ...s.unreadSessions }
+        delete nextUnread[detail.id]
+      }
+      return {
+        sessions: {
+          ...s.sessions,
+          [detail.id]: detail
+        },
+        loadedSessionIds: {
+          ...s.loadedSessionIds,
+          [detail.id]: true
+        },
+        unreadSessions: nextUnread,
+        ...(activate
+          ? {
+              activeSessionId: detail.id,
+              activeWorkspaceId: detail.workspaceId || s.activeWorkspaceId
+            }
+          : {})
+      }
+    }),
 
   refreshModelsFromBackend: async () => {
     const api = getDesktopAPI()

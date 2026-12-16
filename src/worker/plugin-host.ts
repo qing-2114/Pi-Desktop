@@ -1,13 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { SessionSource } from '../shared/models'
 import type {
   AppToolDefinition,
   PluginManifest,
   PluginStorage,
   WorkerPlugin,
-  WorkerPluginContext
+  WorkerPluginContext,
+  WorkerPluginHostAPI
 } from '../shared/plugin-types'
-import type { GlobalEventPayload } from '../shared/protocol'
+import type { AppEvent, GlobalEventPayload } from '../shared/protocol'
+import { createPiImWorkerPlugin } from './plugins/pi-im'
 import type { WorkerStateStore } from './state-store'
 
 interface ChecklistItem {
@@ -179,17 +182,23 @@ const BUILTIN_PLACEHOLDER_MANIFESTS: PluginManifest[] = [
 export class WorkerPluginHost {
   private plugins = new Map<string, WorkerPlugin>()
   private contexts = new Map<string, WorkerPluginContext>()
+  private activatedIds = new Set<string>()
 
   constructor(
     private readonly pluginsDir: string,
     private readonly stateStore: WorkerStateStore,
     private readonly emitGlobal: (event: GlobalEventPayload) => void,
-    private readonly getSessionCwd: (sessionId: string) => string | undefined
+    private readonly getSessionCwd: (sessionId: string) => string | undefined,
+    private readonly getHost: () => WorkerPluginHostAPI
   ) {
     this.registerBuiltins()
   }
 
   private registerBuiltins(): void {
+    const piImPlugin = createPiImWorkerPlugin()
+    this.plugins.set(piImPlugin.manifest.id, piImPlugin)
+    this.contexts.set(piImPlugin.manifest.id, this.buildContext(piImPlugin.manifest.id))
+
     const checklistCtx = this.buildContext('demo-checklist')
     const checklistPlugin = createDemoChecklistWorkerPlugin(() => checklistCtx)
     this.plugins.set(checklistPlugin.manifest.id, checklistPlugin)
@@ -202,6 +211,7 @@ export class WorkerPluginHost {
   }
 
   private buildContext(pluginId: string): WorkerPluginContext {
+    const getHost = this.getHost
     return {
       pluginId,
       storage: createJsonPluginStorage(this.pluginsDir, pluginId),
@@ -214,7 +224,58 @@ export class WorkerPluginHost {
           sessionId
         })
       },
-      getSessionCwd: this.getSessionCwd
+      getSessionCwd: this.getSessionCwd,
+      get host(): WorkerPluginHostAPI {
+        return getHost()
+      }
+    }
+  }
+
+  private isPluginEnabled(pluginId: string): boolean {
+    const plugin = this.plugins.get(pluginId)
+    if (!plugin) return false
+    const settings = this.stateStore.getSettings()
+    const deleted = new Set(settings.deletedPlugins ?? [])
+    if (deleted.has(pluginId)) return false
+    return settings.enabledPlugins[pluginId] ?? plugin.manifest.defaultEnabled ?? false
+  }
+
+  async activateEnabledPlugins(): Promise<void> {
+    for (const [id, plugin] of this.plugins.entries()) {
+      if (!this.isPluginEnabled(id)) continue
+      if (this.activatedIds.has(id)) continue
+      const ctx = this.contexts.get(id)
+      if (!ctx) continue
+      try {
+        await plugin.onActivate?.(ctx)
+        this.activatedIds.add(id)
+      } catch (err) {
+        console.error(`[plugin-host] Failed to activate plugin "${id}":`, err)
+      }
+    }
+  }
+
+  async deactivateAll(): Promise<void> {
+    for (const id of Array.from(this.activatedIds)) {
+      const plugin = this.plugins.get(id)
+      this.activatedIds.delete(id)
+      try {
+        await plugin?.onDeactivate?.()
+      } catch (err) {
+        console.error(`[plugin-host] Failed to deactivate plugin "${id}":`, err)
+      }
+    }
+  }
+
+  dispatchEvent(event: AppEvent): void {
+    for (const [id, plugin] of this.plugins.entries()) {
+      if (!plugin.onEvent) continue
+      if (!this.isPluginEnabled(id)) continue
+      const ctx = this.contexts.get(id)
+      if (!ctx) continue
+      void Promise.resolve(plugin.onEvent(event, ctx)).catch((err) => {
+        console.error(`[plugin-host] Plugin "${id}" onEvent error:`, err)
+      })
     }
   }
 
@@ -248,9 +309,15 @@ export class WorkerPluginHost {
     const ctx = this.contexts.get(pluginId)
     if (plugin && ctx) {
       if (enabled) {
-        await plugin.onActivate?.(ctx)
+        if (!this.activatedIds.has(pluginId)) {
+          await plugin.onActivate?.(ctx)
+          this.activatedIds.add(pluginId)
+        }
       } else {
-        await plugin.onDeactivate?.()
+        if (this.activatedIds.has(pluginId)) {
+          this.activatedIds.delete(pluginId)
+          await plugin.onDeactivate?.()
+        }
       }
     }
   }
@@ -267,7 +334,10 @@ export class WorkerPluginHost {
       deletedPlugins: Array.from(deleted)
     })
     const plugin = this.plugins.get(pluginId)
-    await plugin?.onDeactivate?.()
+    if (this.activatedIds.has(pluginId)) {
+      this.activatedIds.delete(pluginId)
+      await plugin?.onDeactivate?.()
+    }
   }
 
   async invoke(pluginId: string, action: string, payload?: unknown): Promise<unknown> {
@@ -283,7 +353,7 @@ export class WorkerPluginHost {
     return handler(payload, ctx)
   }
 
-  getActiveTools(): AppToolDefinition[] {
+  getActiveTools(meta?: { sessionId: string; source?: SessionSource }): AppToolDefinition[] {
     const settings = this.stateStore.getSettings()
     const deleted = new Set(settings.deletedPlugins ?? [])
     const tools: AppToolDefinition[] = []
@@ -295,13 +365,19 @@ export class WorkerPluginHost {
         false
       if (!enabled) continue
       if (plugin.tools?.length) {
-        tools.push(...plugin.tools)
+        for (const tool of plugin.tools) {
+          if (tool.scope === 'feishu' && meta?.source !== 'feishu') continue
+          tools.push(tool)
+        }
       }
     }
     return tools
   }
 
-  getSystemPromptSections(cwd: string): string[] {
+  getSystemPromptSections(
+    cwd: string,
+    meta?: { sessionId: string; source?: SessionSource }
+  ): string[] {
     const settings = this.stateStore.getSettings()
     const deleted = new Set(settings.deletedPlugins ?? [])
     const sections: string[] = []
@@ -312,7 +388,7 @@ export class WorkerPluginHost {
         plugin.manifest.defaultEnabled ??
         false
       if (!enabled) continue
-      const section = plugin.systemPromptSection?.(cwd)
+      const section = plugin.systemPromptSection?.(cwd, meta)
       if (section) sections.push(section)
     }
     return sections

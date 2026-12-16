@@ -1,9 +1,12 @@
+import type { PiImStatusSnapshot } from '@shared/pi-im-types'
 import type { AppEvent } from '@shared/protocol'
 import type { Attachment } from '@/types/models'
 import * as mockSimulator from '@/mock/simulator'
 import { useAppStore, type PendingDeltaItem } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { useChecklistStore } from '@/plugins/_demo-checklist/checklist-store'
+import { emitPluginEvent } from '@/plugins/event-bus'
+import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
 import { getDesktopAPI } from './desktop-client'
 
 let deltaQueue: PendingDeltaItem[] = []
@@ -88,12 +91,18 @@ export function bootstrapDesktopRuntime(): () => void {
     }
 
     if (event.type === 'plugin.event') {
+      emitPluginEvent(event.pluginId, event.event, event.payload, event.sessionId)
       if (event.pluginId === 'demo-checklist' && event.event === 'items_updated') {
         const payload = event.payload as {
           items?: Array<{ title: string; done?: boolean; tag?: string }>
         }
         if (Array.isArray(payload?.items)) {
           useChecklistStore.getState().syncFromTool(payload.items)
+        }
+      } else if (event.pluginId === 'pi-im' && event.event === 'status_updated') {
+        const snap = event.payload as PiImStatusSnapshot | undefined
+        if (snap && snap.config) {
+          usePiImStore.getState().syncSnapshot(snap)
         }
       }
       return
@@ -166,6 +175,7 @@ export function bootstrapDesktopRuntime(): () => void {
         sessionSummaries,
         activeSession
       })
+      void usePiImStore.getState().fetchStatus()
     } catch (err) {
       if (disposed) return
       useAppStore

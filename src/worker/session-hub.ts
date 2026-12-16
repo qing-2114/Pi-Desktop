@@ -22,6 +22,7 @@ import type {
   SessionStatus,
   SessionSummary,
   SessionUsage,
+  SystemNoticeMessage,
   ThinkingLevel,
   UIRequest,
   UIRequestPayload,
@@ -94,11 +95,13 @@ export class SessionHub {
   ) {}
 
   emit(payload: AppEventPayload): void {
-    this.emitEvent({
+    const fullEvent: AppEvent = {
       ...payload,
       seq: ++this.seq,
       timestamp: Date.now()
-    })
+    }
+    this.emitEvent(fullEvent)
+    this.pluginHost.dispatchEvent(fullEvent)
   }
 
   // ============================================================================
@@ -214,7 +217,7 @@ export class SessionHub {
     const metas = this.stateStore.listSessionMetas(workspaceId)
     if (workspaceId === undefined) {
       const emptyMetas = metas
-        .filter((m) => this.isUntouchedEmptyMeta(m))
+        .filter((m) => (m.source ?? 'desktop') === 'desktop' && this.isUntouchedEmptyMeta(m))
         .sort((a, b) => b.updatedAt - a.updatedAt)
       if (emptyMetas.length > 1) {
         const staleIds = new Set(emptyMetas.slice(1).map((m) => m.id))
@@ -241,10 +244,14 @@ export class SessionHub {
       return this.createEphemeralSession(req)
     }
 
-    // Only keep the latest untouched empty session across all workspaces & standalone chats
+    // Only keep the latest untouched empty session per source (desktop vs feishu)
+    const targetSource = req.source ?? 'desktop'
     const staleEmptyMetas = this.stateStore
       .listSessionMetas()
-      .filter((m) => this.isUntouchedEmptyMeta(m))
+      .filter(
+        (m) =>
+          (m.source ?? 'desktop') === targetSource && this.isUntouchedEmptyMeta(m)
+      )
     for (const stale of staleEmptyMetas) {
       await this.deleteSession(stale.id)
     }
@@ -304,6 +311,7 @@ export class SessionHub {
       workspaceId: resolvedWsId,
       cwd: resolvedCwd,
       title: '新会话',
+      source: req.source,
       model: selectedModel,
       thinkingLevel,
       createdAt: now,
@@ -311,7 +319,14 @@ export class SessionHub {
     }
     this.stateStore.upsertSessionMeta(meta)
 
-    return this.buildSessionDetail(meta)
+    const detail = this.buildSessionDetail(meta)
+    if (req.source === 'feishu' || req.notifyCreated) {
+      this.emit({
+        type: 'session.created',
+        session: detail
+      })
+    }
+    return detail
   }
 
   async getSession(sessionId: string): Promise<SessionDetail> {
@@ -546,7 +561,9 @@ export class SessionHub {
 
     // If this is an ephemeral side inquiry and the main session received new turns since last sync,
     // prepend incremental updates so the side agent stays 100% aware of the latest main conversation.
-    let promptPayload = req.text
+    let promptPayload = req.contextPreamble?.trim()
+      ? `<feishu_context_preamble>\n${req.contextPreamble.trim()}\n</feishu_context_preamble>\n\n${req.text}`
+      : req.text
     if (ephemeral?.parentSessionId) {
       const parentSnap = this.getParentSessionSnapshot(ephemeral.parentSessionId)
       if (parentSnap && parentSnap.messages.length > ephemeral.syncedParentMsgCount) {
@@ -1075,7 +1092,72 @@ export class SessionHub {
   // Lifecycle / Disposal
   // ============================================================================
 
+  emitSystemNotice(
+    sessionId: string,
+    notice: Omit<SystemNoticeMessage, 'id' | 'role' | 'createdAt'>
+  ): void {
+    const msg: SystemNoticeMessage = {
+      id: `msg-sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'system',
+      createdAt: Date.now(),
+      ...notice
+    }
+    this.emit({
+      type: 'message.system',
+      sessionId,
+      message: msg
+    })
+  }
+
+  async completeText(params: {
+    providerId?: string
+    modelId?: string
+    thinkingLevel?: ThinkingLevel
+    systemPrompt?: string
+    prompt: string
+    maxTokens?: number
+    timeoutMs?: number
+  }): Promise<string> {
+    let providerId = params.providerId
+      ? this.providerService.resolveProviderId(params.providerId)
+      : undefined
+    let modelId = params.modelId
+
+    if (!providerId || !modelId) {
+      const availableModels = this.providerService.listModels()
+      const configuredDefault = this.stateStore.getSettings().defaultModel
+      const matchedDefault = configuredDefault
+        ? availableModels.find(
+            (m) =>
+              m.id === configuredDefault.id &&
+              (m.providerId === configuredDefault.provider ||
+                m.provider === configuredDefault.provider)
+          )
+        : undefined
+      const fallback =
+        matchedDefault ??
+        availableModels.find((m) => m.isDefault) ??
+        availableModels[0]
+      if (!fallback) {
+        throw new Error('未找到可用模型以执行摘要调用')
+      }
+      providerId = fallback.providerId ?? this.providerService.resolveProviderId(fallback.provider)
+      modelId = fallback.id
+    }
+
+    return this.modelRuntime.completeText({
+      providerId,
+      modelId,
+      thinkingLevel: params.thinkingLevel,
+      systemPrompt: params.systemPrompt,
+      prompt: params.prompt,
+      maxTokens: params.maxTokens,
+      timeoutMs: params.timeoutMs
+    })
+  }
+
   async disposeAll(): Promise<void> {
+    await this.pluginHost.deactivateAll().catch(() => {})
     for (const sessionId of Array.from(this.activeSessions.keys())) {
       await this.disposeSessionRuntime(sessionId)
     }
@@ -1300,7 +1382,10 @@ export class SessionHub {
       }
     }
 
-    const systemPromptAdditions = [...this.pluginHost.getSystemPromptSections(cwd)]
+    const sessionMetaForPlugin = { sessionId, source: meta.source }
+    const systemPromptAdditions = [
+      ...this.pluginHost.getSystemPromptSections(cwd, sessionMetaForPlugin)
+    ]
 
     if (ephemeral) {
       const parentSnap = ephemeral.parentSessionId
@@ -1337,7 +1422,7 @@ export class SessionHub {
       modelRuntime: this.modelRuntime,
       model: targetModel,
       thinkingLevel: meta.thinkingLevel,
-      customTools: this.pluginHost.getActiveTools(),
+      customTools: this.pluginHost.getActiveTools(sessionMetaForPlugin),
       systemPromptAdditions,
       getGlobalAgentsFile: () => {
         const latest = this.getGlobalInstructions()
@@ -1543,6 +1628,7 @@ export class SessionHub {
       workspaceId: meta.workspaceId,
       cwd: meta.cwd,
       title: meta.title,
+      source: meta.source,
       status: active?.status ?? 'idle',
       model: meta.model
         ? {
@@ -1593,6 +1679,7 @@ export class SessionHub {
       workspaceId: meta.workspaceId,
       cwd: meta.cwd,
       title: meta.title,
+      source: meta.source,
       status: active?.status ?? 'idle',
       model: meta.model
         ? {

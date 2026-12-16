@@ -15,6 +15,10 @@ export interface RendererPluginContext {
   activeSessionId: string | null
   activeWorkspacePath: string | null
   invoke?: <TResult = unknown>(action: string, payload?: unknown) => Promise<TResult>
+  onEvent?: (
+    event: string,
+    handler: (payload: unknown, sessionId?: string) => void
+  ) => () => void
   notify(message: string, level?: 'info' | 'success' | 'warning' | 'error', title?: string): void
   openPanel(panelId: string): void
   insertPrompt(text: string, autoSubmit?: boolean): void
@@ -54,5 +58,6 @@ export interface RendererPlugin {
   toolRenderers?: Record<string, ComponentType<ToolCardProps>>
   panels?: PluginPanelDefinition[]
   slashCommands?: SlashCommandDefinition[]
+  sidebarTopSlot?: ComponentType<{ ctx: RendererPluginContext }>
   settingsTab?: ComponentType<{ ctx: RendererPluginContext }>
 }

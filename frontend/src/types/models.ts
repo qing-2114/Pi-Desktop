@@ -88,11 +88,14 @@ export interface SessionUsage {
   contextWindow: number
 }
 
+export type SessionSource = 'desktop' | 'feishu'
+
 export interface SessionSummary {
   id: string
   workspaceId: string
   cwd: string
   title: string
+  source?: SessionSource
   status: SessionStatus
   model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
   thinkingLevel: ThinkingLevel

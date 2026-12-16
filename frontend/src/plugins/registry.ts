@@ -2,10 +2,12 @@ import type { ComponentType } from 'react'
 import type {
   PluginPanelDefinition,
   RendererPlugin,
+  RendererPluginContext,
   SlashCommandDefinition,
   ToolCardProps
 } from '@/types/plugin'
 import { demoChecklistPlugin } from './_demo-checklist'
+import { piImPlugin } from './pi-im'
 
 const gitDiffLensPlugin: RendererPlugin = {
   manifest: {
@@ -47,15 +49,55 @@ const promptSnippetsPlugin: RendererPlugin = {
 }
 
 export const ALL_PLUGINS: RendererPlugin[] = [
+  piImPlugin,
   demoChecklistPlugin,
   gitDiffLensPlugin,
   promptSnippetsPlugin
 ]
 
+export function isPluginEnabled(
+  pluginId: string,
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
+): boolean {
+  if (deletedPlugins?.includes(pluginId)) return false
+  const plugin = ALL_PLUGINS.find((p) => p.manifest.id === pluginId)
+  if (!plugin) return false
+  return enabledMap[pluginId] ?? plugin.manifest.defaultEnabled ?? false
+}
+
 export function getEnabledPlugins(
-  enabledMap: Record<string, boolean>
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
 ): RendererPlugin[] {
-  return ALL_PLUGINS.filter((p) => enabledMap[p.manifest.id] ?? p.manifest.defaultEnabled ?? false)
+  const deleted = new Set(deletedPlugins ?? [])
+  return ALL_PLUGINS.filter(
+    (p) =>
+      !deleted.has(p.manifest.id) &&
+      (enabledMap[p.manifest.id] ?? p.manifest.defaultEnabled ?? false)
+  )
+}
+
+export function getSidebarTopSlots(
+  enabledMap: Record<string, boolean>,
+  deletedPlugins?: string[]
+): Array<{
+  pluginId: string
+  component: ComponentType<{ ctx: RendererPluginContext }>
+}> {
+  const slots: Array<{
+    pluginId: string
+    component: ComponentType<{ ctx: RendererPluginContext }>
+  }> = []
+  for (const plugin of getEnabledPlugins(enabledMap, deletedPlugins)) {
+    if (plugin.sidebarTopSlot) {
+      slots.push({
+        pluginId: plugin.manifest.id,
+        component: plugin.sidebarTopSlot
+      })
+    }
+  }
+  return slots
 }
 
 export function getToolRenderer(

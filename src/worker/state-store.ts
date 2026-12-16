@@ -1,12 +1,18 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { AppSettings, ThinkingLevel, Workspace } from '../shared/models'
+import type {
+  AppSettings,
+  SessionSource,
+  ThinkingLevel,
+  Workspace
+} from '../shared/models'
 
 export interface PersistedSessionMeta {
   id: string
   workspaceId: string
   cwd: string
   title: string
+  source?: SessionSource
   sessionFile?: string
   model?: { provider: string; providerId?: string; id: string; name: string }
   thinkingLevel: ThinkingLevel
@@ -29,6 +35,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoCollapseThinking: true,
   autoExpandRunningTool: true,
   enabledPlugins: {
+    'pi-im': true,
     'demo-checklist': true,
     'git-diff-lens': true,
     'prompt-snippets': false

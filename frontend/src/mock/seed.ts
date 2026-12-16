@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoCollapseThinking: true,
   autoExpandRunningTool: true,
   enabledPlugins: {
+    'pi-im': true,
     'demo-checklist': true,
     'git-diff-lens': true,
     'prompt-snippets': false

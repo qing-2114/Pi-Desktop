@@ -8,9 +8,11 @@ import type {
   ProviderModelConfig,
   RuntimeInfo,
   SessionDetail,
+  SessionSource,
   SessionStatus,
   SessionSummary,
   SessionUsage,
+  SystemNoticeMessage,
   ThinkingLevel,
   ToolCallStatus,
   UIRequest,
@@ -33,6 +35,7 @@ export type SessionEventPayload =
   | { type: 'session.status'; sessionId: string; status: SessionStatus; statusText?: string; error?: string }
   | { type: 'session.title'; sessionId: string; title: string }
   | { type: 'message.user'; sessionId: string; message: UserMessage }
+  | { type: 'message.system'; sessionId: string; message: SystemNoticeMessage }
   | {
       type: 'turn.start'
       sessionId: string
@@ -112,6 +115,7 @@ export type SessionEventPayload =
   | { type: 'session.error'; sessionId: string; message: string; code?: string }
 
 export type GlobalEventPayload =
+  | { type: 'session.created'; session: SessionDetail }
   | { type: 'plugin.event'; pluginId: string; event: string; payload: unknown; sessionId?: string }
   | {
       type: 'worker.lifecycle'
@@ -131,6 +135,8 @@ export type AppEvent = EventEnvelope & AppEventPayload
 export interface CreateSessionRequest {
   workspaceId: string
   cwd?: string
+  source?: SessionSource
+  notifyCreated?: boolean
   model?: { provider: string; id: string }
   thinkingLevel?: ThinkingLevel
   ephemeral?: boolean
@@ -141,6 +147,8 @@ export interface SendPromptRequest {
   sessionId: string
   text: string
   attachments?: Attachment[]
+  /** Optional internal context prepended for the LLM without polluting the visible user bubble */
+  contextPreamble?: string
 }
 
 export interface FetchModelsRequest {
@@ -489,9 +497,11 @@ export type {
   ProviderModelConfig,
   RuntimeInfo,
   SessionDetail,
+  SessionSource,
   SessionStatus,
   SessionSummary,
   SessionUsage,
+  SystemNoticeMessage,
   ThinkingLevel,
   ToolCallStatus,
   UIRequest,

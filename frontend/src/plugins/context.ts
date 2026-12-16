@@ -1,6 +1,7 @@
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
 import { getDesktopAPI } from '@/services/desktop-client'
+import { subscribePluginEvent } from './event-bus'
 
 export function createPluginContext(pluginId: string): RendererPluginContext {
   const state = useAppStore.getState()
@@ -16,6 +17,7 @@ export function createPluginContext(pluginId: string): RendererPluginContext {
       }
       return api.plugin.invoke<TResult>(pluginId, action, payload)
     },
+    onEvent: (event, handler) => subscribePluginEvent(pluginId, event, handler),
     notify: (message, level = 'info', title) => {
       useAppStore.getState().pushToast(message, level, title)
     },

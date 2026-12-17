@@ -20,7 +20,7 @@ export const MOCK_RUNTIME_INFO: RuntimeInfo = {
   appVersion: '0.1.0-mvp',
   platform: 'web',
   piSdkVersion: '1.10.0 (Mock Preview)',
-  piConfigDir: './models · ./plugins · ./sessions (Isolated)',
+  piConfigDir: './models · ./plugins · ./sessions · ./skills (Isolated)',
   workerState: 'ready'
 }
 

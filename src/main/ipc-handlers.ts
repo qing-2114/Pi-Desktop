@@ -62,7 +62,7 @@ export function registerIpcHandlers(
       appVersion: app.getVersion() || '0.1.0',
       platform,
       piSdkVersion: workerHost.sdkVersion,
-      piConfigDir: `${workerHost.dataDir} (models · plugins · sessions)`,
+      piConfigDir: `${workerHost.dataDir} (models · plugins · sessions · skills)`,
       workerState: workerHost.workerState
     }
   })

@@ -14,6 +14,15 @@ sessions/
 research/
 /plugins/*
 !/plugins/.gitkeep
+/skills/.seeded-defaults.json
+/skills/code-agent/*
+!/skills/code-agent/.gitkeep
+/skills/bots/*
+!/skills/bots/.gitkeep
+/skills/general/*
+!/skills/general/.gitkeep
+!/skills/general/writing-for-agents/
+!/skills/general/writing-for-agents/**
 
 # OS / Editor
 .DS_Store

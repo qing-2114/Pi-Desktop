@@ -355,7 +355,7 @@ const initialRuntimeInfo: RuntimeInfo = isLive
       appVersion: '0.1.0',
       platform: 'win32',
       piSdkVersion: '1.10.0',
-      piConfigDir: './models · ./plugins · ./sessions',
+      piConfigDir: './models · ./plugins · ./sessions · ./skills',
       workerState: 'restarting'
     }
   : MOCK_RUNTIME_INFO

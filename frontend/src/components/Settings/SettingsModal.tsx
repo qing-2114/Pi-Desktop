@@ -768,7 +768,7 @@ export function SettingsModal() {
                     <div className="flex items-center justify-between gap-4 px-4 py-3">
                       <span className="shrink-0 text-[var(--text-secondary)]">本地隔离目录</span>
                       <span className="truncate font-mono text-[var(--text-primary)]">
-                        {runtimeInfo.piConfigDir ?? './models · ./plugins · ./sessions'}
+                        {runtimeInfo.piConfigDir ?? './models · ./plugins · ./sessions · ./skills'}
                       </span>
                     </div>
                   </div>

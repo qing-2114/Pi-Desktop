@@ -251,8 +251,12 @@ pnpm dist:win
 
 为防止敏感凭证意外泄漏，所有运行时密钥、插件存储与聊天记录均已配置在 `.gitignore` 中，并与程序安装目录分离：
 
-- **开发模式**：存放于仓库根目录下的 `models/`、`plugins/`、`sessions/`。
-- **打包安装版（Windows）**：存放于 `%USERPROFILE%\.pi_desktop\`（即 `~/.pi_desktop`，包含 `models/`、`plugins/`、`sessions/` 与全局 `AGENTS.md`；首次升级会自动从旧版 `%APPDATA%\pi-desktop\` 迁移，也支持通过环境变量 `PI_APP_DATA_DIR` 覆盖）。
+- **开发模式**：存放于仓库根目录下的 `models/`、`plugins/`、`sessions/`、`skills/`。
+- **打包安装版（Windows）**：存放于 `%USERPROFILE%\.pi_desktop\`（即 `~/.pi_desktop`，包含 `models/`、`plugins/`、`sessions/`、`skills/` 与全局 `AGENTS.md`；首次升级会自动从旧版 `%APPDATA%\pi-desktop\` 迁移，也支持通过环境变量 `PI_APP_DATA_DIR` 覆盖）。
+- **Skills 分域目录（`skills/`）**：
+  - `skills/code-agent/`：仅工作区会话（含工作区子代理与侧边询问）加载；同时兼容项目级 `<project>/.agents/skills` 与全局 `~/.agents/skills`（优先级：项目 `.agents/skills` > `skills/code-agent/` > `skills/general/` > 全局 `~/.agents/skills`）；
+  - `skills/bots/`：仅 Bots 智能体团队会话加载；
+  - `skills/general/`：通用 Skills，工作区与 Bots 都会接入加载（同名时以专属目录优先；默认内置 `writing-for-agents`）。
 
 ---
 

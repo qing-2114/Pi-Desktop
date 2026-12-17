@@ -8,7 +8,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 const PACKAGED_DATA_DIR_NAME = '.pi_desktop'
 
@@ -22,6 +22,10 @@ export interface IsolatedAppPaths {
   modelsMetaPath: string
   pluginsDir: string
   sessionsDir: string
+  skillsDir: string
+  skillsCodeAgentDir: string
+  skillsBotsDir: string
+  skillsGeneralDir: string
   agentDir: string
   appStatePath: string
   settingsPath: string
@@ -108,6 +112,9 @@ function migrateLegacyDataIfNeeded(legacyRoot: string, dataRoot: string): void {
     isDirNonEmpty(join(resolvedTarget, 'models')) ||
     isDirNonEmpty(join(resolvedTarget, 'plugins')) ||
     isDirNonEmpty(join(resolvedTarget, 'sessions')) ||
+    isDirNonEmpty(join(resolvedTarget, 'skills', 'code-agent')) ||
+    isDirNonEmpty(join(resolvedTarget, 'skills', 'bots')) ||
+    isDirNonEmpty(join(resolvedTarget, 'skills', 'general')) ||
     existsSync(join(resolvedTarget, 'AGENTS.md'))
   if (targetHasData) {
     return
@@ -117,6 +124,7 @@ function migrateLegacyDataIfNeeded(legacyRoot: string, dataRoot: string): void {
     isDirNonEmpty(join(resolvedLegacy, 'models')) ||
     isDirNonEmpty(join(resolvedLegacy, 'plugins')) ||
     isDirNonEmpty(join(resolvedLegacy, 'sessions')) ||
+    isDirNonEmpty(join(resolvedLegacy, 'skills')) ||
     existsSync(join(resolvedLegacy, 'AGENTS.md'))
   if (!legacyHasData) {
     return
@@ -124,7 +132,7 @@ function migrateLegacyDataIfNeeded(legacyRoot: string, dataRoot: string): void {
 
   mkdirSync(resolvedTarget, { recursive: true })
 
-  for (const dirName of ['models', 'plugins', 'sessions'] as const) {
+  for (const dirName of ['models', 'plugins', 'sessions', 'skills'] as const) {
     const srcDir = join(resolvedLegacy, dirName)
     const dstDir = join(resolvedTarget, dirName)
     if (!isDirNonEmpty(srcDir)) continue
@@ -156,6 +164,77 @@ function migrateLegacyDataIfNeeded(legacyRoot: string, dataRoot: string): void {
   )
 }
 
+function seedDefaultSkillsIfNeeded(skillsDir: string): void {
+  const resourcesRoot = process.resourcesPath
+    ? join(process.resourcesPath, 'default-skills')
+    : ''
+  if (!resourcesRoot || !existsSync(resourcesRoot)) {
+    return
+  }
+
+  const markerPath = join(skillsDir, '.seeded-defaults.json')
+  const seeded = new Set<string>()
+  if (existsSync(markerPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(markerPath, 'utf-8')) as unknown
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (typeof item === 'string') seeded.add(item)
+        }
+      }
+    } catch {
+      // ignore corrupted marker file and rebuild cleanly
+    }
+  }
+
+  let markerChanged = false
+  for (const scope of ['code-agent', 'bots', 'general'] as const) {
+    const srcScopeDir = join(resourcesRoot, scope)
+    if (!existsSync(srcScopeDir)) continue
+
+    let entries: string[] = []
+    try {
+      entries = readdirSync(srcScopeDir)
+    } catch {
+      continue
+    }
+
+    for (const entry of entries) {
+      if (entry.startsWith('.')) continue
+      const key = `${scope}/${entry}`
+      if (seeded.has(key)) continue
+
+      const srcPath = join(srcScopeDir, entry)
+      const dstPath = join(skillsDir, scope, entry)
+      try {
+        if (!existsSync(dstPath)) {
+          cpSync(srcPath, dstPath, {
+            recursive: true,
+            force: false,
+            errorOnExist: false
+          })
+        }
+        seeded.add(key)
+        markerChanged = true
+      } catch (err) {
+        console.warn(`[pi-paths] Failed to seed default skill ${key}:`, err)
+      }
+    }
+  }
+
+  if (markerChanged) {
+    try {
+      writeFileSync(
+        markerPath,
+        `${JSON.stringify([...seeded].sort(), null, 2)}\n`,
+        'utf-8'
+      )
+    } catch {
+      // non-fatal
+    }
+  }
+}
+
 export function resolveAppPaths(): IsolatedAppPaths {
   const dataRoot = resolve(
     process.env.PI_APP_DATA_DIR?.trim() ||
@@ -172,11 +251,27 @@ export function resolveAppPaths(): IsolatedAppPaths {
   const modelsDir = join(dataRoot, 'models')
   const pluginsDir = join(dataRoot, 'plugins')
   const sessionsDir = join(dataRoot, 'sessions')
+  const skillsDir = join(dataRoot, 'skills')
+  const skillsCodeAgentDir = join(skillsDir, 'code-agent')
+  const skillsBotsDir = join(skillsDir, 'bots')
+  const skillsGeneralDir = join(skillsDir, 'general')
   const agentDir = join(pluginsDir, '_pi-agent')
 
-  for (const dir of [modelsDir, pluginsDir, sessionsDir, agentDir]) {
+  for (const dir of [
+    modelsDir,
+    pluginsDir,
+    sessionsDir,
+    skillsDir,
+    skillsCodeAgentDir,
+    skillsBotsDir,
+    skillsGeneralDir,
+    agentDir
+  ]) {
     mkdirSync(dir, { recursive: true })
   }
+
+  // Seed bundled default skills (e.g. general/writing-for-agents) once per skill
+  seedDefaultSkillsIfNeeded(skillsDir)
 
   // Ensure AGENTS.md exists in the isolated data root (seeding from packaged resource if available)
   if (!existsSync(agentsMdPath)) {
@@ -204,8 +299,105 @@ export function resolveAppPaths(): IsolatedAppPaths {
     modelsMetaPath: join(modelsDir, 'meta.json'),
     pluginsDir,
     sessionsDir,
+    skillsDir,
+    skillsCodeAgentDir,
+    skillsBotsDir,
+    skillsGeneralDir,
     agentDir,
     appStatePath: join(sessionsDir, 'app-state.json'),
     settingsPath: join(pluginsDir, 'app-settings.json')
   }
+}
+
+function findGitRepoRoot(startDir: string): string | null {
+  let dir = resolve(startDir)
+  while (true) {
+    if (existsSync(join(dir, '.git'))) {
+      return dir
+    }
+    const parent = dirname(dir)
+    if (parent === dir) {
+      return null
+    }
+    dir = parent
+  }
+}
+
+function collectProjectAgentsSkillDirs(
+  cwd: string,
+  globalAgentsSkillsDir: string
+): string[] {
+  const result: string[] = []
+  const resolvedCwd = resolve(cwd)
+  const gitRepoRoot = findGitRepoRoot(resolvedCwd)
+  let dir = resolvedCwd
+
+  while (true) {
+    const candidate = join(dir, '.agents', 'skills')
+    if (!isSamePath(candidate, globalAgentsSkillsDir) && existsSync(candidate)) {
+      result.push(candidate)
+    }
+    if (gitRepoRoot && isSamePath(dir, gitRepoRoot)) {
+      break
+    }
+    const parent = dirname(dir)
+    if (parent === dir) {
+      break
+    }
+    dir = parent
+  }
+
+  return result
+}
+
+export function resolveSessionSkillPaths(
+  paths: IsolatedAppPaths,
+  options: { isBotSession: boolean; cwd?: string }
+): string[] {
+  const result: string[] = []
+  const seen = new Set<string>()
+  const addDir = (dirPath: string, ensureExists: boolean): void => {
+    const resolved = resolve(dirPath)
+    const key =
+      process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    if (seen.has(key)) return
+    if (ensureExists) {
+      try {
+        mkdirSync(resolved, { recursive: true })
+      } catch {
+        if (!existsSync(resolved)) return
+      }
+    } else if (!existsSync(resolved)) {
+      return
+    }
+    seen.add(key)
+    result.push(resolved)
+  }
+
+  if (options.isBotSession) {
+    addDir(paths.skillsBotsDir, true)
+    addDir(paths.skillsGeneralDir, true)
+    return result
+  }
+
+  const globalAgentsSkillsDir = join(homedir(), '.agents', 'skills')
+
+  // 1. Project-local .agents/skills (closest to cwd up to git root)
+  if (options.cwd?.trim()) {
+    for (const projectDir of collectProjectAgentsSkillDirs(
+      options.cwd,
+      globalAgentsSkillsDir
+    )) {
+      addDir(projectDir, false)
+    }
+  }
+
+  // 2. Pi Desktop code-agent & general skills
+  addDir(paths.skillsCodeAgentDir, true)
+  addDir(paths.skillsGeneralDir, true)
+
+  // 3. Global ~/.agents/skills compatibility
+  addDir(globalAgentsSkillsDir, false)
+
+  return result
 }

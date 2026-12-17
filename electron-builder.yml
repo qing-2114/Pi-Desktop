@@ -13,6 +13,7 @@ files:
   - '!models/**'
   - '!plugins/**'
   - '!sessions/**'
+  - '!skills/**'
   - '!releases/**'
   - '!**/*.map'
 asar: true
@@ -30,6 +31,8 @@ extraResources:
     to: icon.png
   - from: AGENTS.md
     to: AGENTS.md
+  - from: skills/general/writing-for-agents
+    to: default-skills/general/writing-for-agents
 win:
   icon: build/icon.ico
   signAndEditExecutable: true

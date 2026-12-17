@@ -55,7 +55,7 @@ import {
   PiSessionHandle,
   readPiChangelog
 } from './adapters/pi-adapter'
-import type { IsolatedAppPaths } from './paths'
+import { resolveSessionSkillPaths, type IsolatedAppPaths } from './paths'
 import type {
   CreateSubagentSessionRequest,
   RunSessionPromptResult
@@ -1887,6 +1887,18 @@ export class SessionHub {
         ? ephemeral.subagentExcludeTools
         : persistentToolFilter?.excludeTools
 
+    const parentMeta = ephemeral?.parentSessionId
+      ? this.getSessionMetaAny(ephemeral.parentSessionId)
+      : undefined
+    const isBotSession =
+      meta.source === 'pi-bot' ||
+      ephemeral?.ephemeralKind === 'bot' ||
+      parentMeta?.source === 'pi-bot'
+    const skillPaths = resolveSessionSkillPaths(this.paths, {
+      isBotSession,
+      cwd
+    })
+
     const handle = await PiSessionHandle.create({
       sessionId,
       cwd,
@@ -1900,17 +1912,17 @@ export class SessionHub {
       tools: resolvedTools,
       excludeTools: resolvedExcludeTools,
       customTools: this.pluginHost.getActiveTools(sessionMetaForPlugin),
+      skillPaths,
       systemPromptAdditions,
-      getGlobalAgentsFile:
-        meta.source === 'pi-bot'
-          ? undefined
-          : () => {
-              const latest = this.getGlobalInstructions()
-              return {
-                path: latest.path,
-                content: latest.content
-              }
-            },
+      getGlobalAgentsFile: isBotSession
+        ? undefined
+        : () => {
+            const latest = this.getGlobalInstructions()
+            return {
+              path: latest.path,
+              content: latest.content
+            }
+          },
       callbacks: {
         onEvent: (ev) => {
           if (ev.type === 'session.status') {

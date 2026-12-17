@@ -221,6 +221,7 @@ export interface CreatePiSessionParams {
   tools?: string[]
   excludeTools?: string[]
   customTools?: AppToolDefinition[]
+  skillPaths?: string[]
   systemPromptAdditions?: string[]
   getGlobalAgentsFile?: () => { path: string; content: string }
   callbacks: PiSessionCallbacks
@@ -715,11 +716,18 @@ export class PiSessionHandle {
     const normalizePathKey = (p: string) =>
       p.replace(/\\/g, '/').toLowerCase()
 
+    const validSkillPaths = (params.skillPaths ?? [])
+      .map((p) => p.trim())
+      .filter((p) => Boolean(p) && existsSync(p))
+
     const resourceLoader = new DefaultResourceLoader({
       cwd: params.cwd,
       agentDir: params.agentDir,
       settingsManager,
       noThemes: true,
+      noSkills: true,
+      additionalSkillPaths:
+        validSkillPaths.length > 0 ? validSkillPaths : undefined,
       appendSystemPrompt: params.systemPromptAdditions?.length
         ? params.systemPromptAdditions
         : undefined,

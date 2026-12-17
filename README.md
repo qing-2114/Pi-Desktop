@@ -73,7 +73,7 @@
 
 ### 4. GitHub Releases 自动更新
 - 集成 `electron-updater`，可在「设置 → 关于版本」中一键检查 GitHub Releases 新版本、查看更新日志与下载进度，并支持重启自动覆盖安装。
-- 打包版数据完全独立存放于系统 `userData` 目录（Windows 为 `%APPDATA%\pi-desktop`），覆盖升级与重装均不会丢失已有模型、插件与会话数据。
+- 打包版数据完全独立存放于用户主目录下的 `~/.pi_desktop`（Windows 为 `%USERPROFILE%\.pi_desktop`），覆盖升级与重装均不会丢失已有模型、插件与会话数据（首次升级会自动从旧版 `%APPDATA%\pi-desktop` 迁移）。
 
 ---
 
@@ -252,7 +252,7 @@ pnpm dist:win
 为防止敏感凭证意外泄漏，所有运行时密钥、插件存储与聊天记录均已配置在 `.gitignore` 中，并与程序安装目录分离：
 
 - **开发模式**：存放于仓库根目录下的 `models/`、`plugins/`、`sessions/`。
-- **打包安装版（Windows）**：存放于 `%APPDATA%\pi-desktop\`（包含 `models/`、`plugins/`、`sessions/` 与全局 `AGENTS.md`）。
+- **打包安装版（Windows）**：存放于 `%USERPROFILE%\.pi_desktop\`（即 `~/.pi_desktop`，包含 `models/`、`plugins/`、`sessions/` 与全局 `AGENTS.md`；首次升级会自动从旧版 `%APPDATA%\pi-desktop\` 迁移，也支持通过环境变量 `PI_APP_DATA_DIR` 覆盖）。
 
 ---
 

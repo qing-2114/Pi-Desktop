@@ -1,7 +1,10 @@
 import { execFile } from 'node:child_process'
+import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { app, BrowserWindow, Notification, utilityProcess, type UtilityProcess } from 'electron'
+
+const PACKAGED_DATA_DIR_NAME = '.pi_desktop'
 import type {
   AppEvent,
   DesktopNotificationPayload,
@@ -39,7 +42,17 @@ export class WorkerHost {
   }
 
   private resolveDataDir(): string {
-    return app.isPackaged ? app.getPath('userData') : process.cwd()
+    const override = process.env.PI_APP_DATA_DIR?.trim()
+    if (override) {
+      return resolve(override)
+    }
+    return app.isPackaged
+      ? join(homedir(), PACKAGED_DATA_DIR_NAME)
+      : process.cwd()
+  }
+
+  private resolveLegacyDataDir(): string {
+    return app.isPackaged ? app.getPath('userData') : ''
   }
 
   private resolveWorkerEntry(): string {
@@ -54,6 +67,7 @@ export class WorkerHost {
     this.state = 'restarting'
     const workerEntry = this.resolveWorkerEntry()
     const dataDir = this.resolveDataDir()
+    const legacyDataDir = this.resolveLegacyDataDir()
     this.configDir = dataDir
 
     this.readyPromise = new Promise<void>((resolveReady, rejectReady) => {
@@ -72,6 +86,7 @@ export class WorkerHost {
         env: {
           ...process.env,
           PI_APP_DATA_DIR: dataDir,
+          ...(legacyDataDir ? { PI_APP_LEGACY_DATA_DIR: legacyDataDir } : {}),
           PI_APP_DEFAULT_WORKSPACE: process.cwd()
         }
       })

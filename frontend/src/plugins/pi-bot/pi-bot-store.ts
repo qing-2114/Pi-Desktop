@@ -287,7 +287,7 @@ const MOCK_PREVIEW_MESSAGES: Record<string, BotTimelineMessage[]> = {
       thinkingLevel: 'high',
       mentionedBotIds: ['bot-leo'],
       content:
-        '架构边界复核通过 ✅：\n- 安装更新前会先执行 `runQuitCleanup()` 释放终端、Worker 与托盘句柄并置位 `cleanupDone`，确保 `before-quit` 不会拦截 NSIS 重启安装；\n- 数据存储严格隔离在 `%APPDATA%\\pi-desktop`，覆盖升级不丢配置。\n\n@审校 Leo 请据此润色最终发布稿并写入 `final.md`。',
+        '架构边界复核通过 ✅：\n- 安装更新前会先执行 `runQuitCleanup()` 释放终端、Worker 与托盘句柄并置位 `cleanupDone`，确保 `before-quit` 不会拦截 NSIS 重启安装；\n- 数据存储严格隔离在 `~/.pi_desktop`（`%USERPROFILE%\\.pi_desktop`），覆盖升级不丢配置。\n\n@审校 Leo 请据此润色最终发布稿并写入 `final.md`。',
       createdAt: Date.now() - 120_000,
       completedAt: Date.now() - 105_000
     },

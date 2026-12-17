@@ -1,8 +1,11 @@
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { app, BrowserWindow, shell, webContents, type WebContents } from 'electron'
-import type { BrowserLaunchResult } from '../shared/pi-browser-control-types'
+import { app, BrowserWindow, clipboard, shell, webContents, type WebContents } from 'electron'
+import type {
+  BrowserExtensionInstallResult,
+  BrowserLaunchResult
+} from '../shared/pi-browser-control-types'
 import type { WorkerHost } from './worker-host'
 
 export interface BuiltinConsoleEntry {
@@ -544,6 +547,90 @@ class BuiltinBrowserService {
       }
     }
   }
+
+  openExtensionInstall(params: {
+    browser: 'chrome' | 'edge'
+    extensionDir: string
+  }): BrowserExtensionInstallResult {
+    const browser = params.browser === 'edge' ? 'edge' : 'chrome'
+    const label = browser === 'edge' ? 'Microsoft Edge' : 'Google Chrome'
+    const extensionsUrl =
+      browser === 'edge' ? 'edge://extensions' : 'chrome://extensions'
+    const extensionDir = params.extensionDir
+
+    if (!extensionDir || !existsSync(extensionDir)) {
+      return {
+        ok: false,
+        browser,
+        extensionsUrl,
+        extensionDir,
+        copiedPath: false,
+        openedBrowser: false,
+        openedFolder: false,
+        message: `未找到内置扩展目录：${extensionDir || '(空)'}`
+      }
+    }
+
+    let copiedPath = false
+    try {
+      clipboard.writeText(extensionDir)
+      copiedPath = true
+    } catch {
+      // ignore clipboard errors
+    }
+
+    let openedFolder = false
+    try {
+      shell.showItemInFolder(extensionDir)
+      openedFolder = true
+    } catch {
+      try {
+        void shell.openPath(extensionDir)
+        openedFolder = true
+      } catch {
+        // ignore
+      }
+    }
+
+    const exe = findBrowserExecutable(browser)
+    let openedBrowser = false
+    if (exe) {
+      try {
+        const child = spawn(exe, [extensionsUrl], {
+          detached: true,
+          stdio: 'ignore'
+        })
+        child.unref()
+        openedBrowser = true
+      } catch {
+        openedBrowser = false
+      }
+    }
+
+    if (openedBrowser) {
+      return {
+        ok: true,
+        browser,
+        extensionsUrl,
+        extensionDir,
+        copiedPath,
+        openedBrowser,
+        openedFolder,
+        message: `已打开 ${label} 扩展管理页（${extensionsUrl}）并选中扩展文件夹（路径已复制）：打开「开发者模式」后直接将文件夹拖入浏览器，或点击加载并粘贴路径即可。`
+      }
+    }
+
+    return {
+      ok: true,
+      browser,
+      extensionsUrl,
+      extensionDir,
+      copiedPath,
+      openedBrowser: false,
+      openedFolder,
+      message: `未在默认路径检测到 ${label}，已打开扩展目录并复制路径。请手动在 ${label} 地址栏打开 ${extensionsUrl} 加载该扩展。`
+    }
+  }
 }
 
 export const builtinBrowserService = new BuiltinBrowserService()
@@ -630,6 +717,17 @@ export function registerBrowserControlMainHandlers(workerHost: WorkerHost): void
       browser: p.browser === 'edge' ? 'edge' : 'chrome',
       port: p.port,
       url: p.url
+    })
+  })
+
+  workerHost.registerMainRpcHandler('browserControl.installExtension', (params) => {
+    const p = (params ?? {}) as {
+      browser?: 'chrome' | 'edge'
+      extensionDir?: string
+    }
+    return builtinBrowserService.openExtensionInstall({
+      browser: p.browser === 'edge' ? 'edge' : 'chrome',
+      extensionDir: String(p.extensionDir ?? '')
     })
   })
 }

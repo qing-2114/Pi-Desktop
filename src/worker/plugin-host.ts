@@ -73,7 +73,7 @@ function createDemoChecklistWorkerPlugin(
       name: '任务清单 (Checklist)',
       version: '0.1.0',
       description:
-        '官方示范双端插件：展示自定义工具卡片渲染、/checklist 斜杠命令与独立设置页签。',
+        '官方示范双端插件：展示自定义工具卡片渲染与 /checklist 斜杠命令。',
       author: 'Pi-App Demo',
       defaultEnabled: true
     },

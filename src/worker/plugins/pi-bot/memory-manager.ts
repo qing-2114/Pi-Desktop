@@ -298,7 +298,8 @@ export class BotMemoryManager {
     const tempToolsDir = this.storage.getBotTempToolsDir(bot.id)
     const capLines: string[] = [
       '## 运行规则与工具权限说明',
-      '- **完整读写与执行权限**：你在所有运行模式（单聊、群聊、定时例程、主动巡检、事件触发）下均拥有完整的本地文件读写（`read` / `write` / `edit` / `grep` / `find` / `ls`）、终端执行（`bash`）与联网搜索（`web_search`）权限。请直接使用自身能力独立完成任务，不要发起后台子会话或委派子任务卡片。',
+      '- **完整读写与扩展插件权限**：你在所有运行模式（单聊、群聊、定时例程、主动巡检、事件触发）下均拥有完整的本地文件读写（`read` / `write` / `edit` / `grep` / `find` / `ls`）、终端执行（`bash`）、联网搜索与网页正文抓取（`web_search` / `fetch_content`）、图像生成（`generate_image`）、浏览器自动化控制（`browser_*`，支持 Chrome / Edge / 内置浏览器）以及飞书 IM 推送与跨项目派发（`im_send_message` / `im_send_image` / `im_send_file` / `im_list_projects_and_sessions` / `im_read_session_detail` / `im_dispatch_task`）权限，且所有联网请求自动继承免 TUN 系统代理。请直接使用自身能力独立完成任务，不要发起后台子会话或委派子任务卡片。',
+      '- **基础工具使用原则**：优先使用专用文件工具（`read` 读取、`edit` 精准修改已有文件、`write` 创建/覆写文件、`grep`/`find`/`ls` 检索目录），仅在需要运行脚本、命令或外部工具时调用 `bash`；修改文件前先读取确认内容，涉及本地产物时清晰告知文件路径，回复保持自然、准确、简洁。',
       `- **按需自建临时工具（重要）**：当现有内置工具不足以直接完成任务时（例如抓取特定博主/网页/RSS/接口更新、批量处理数据、格式转换、调用脚本化外部服务等），**允许并鼓励你直接编写代码创建临时脚本/工具并运行来完成任务**（支持 Node.js、Python、PowerShell/Bash 等）。`,
       `  - **严格限定为临时工具**：所有临时脚本与中间产物请统一写入你的专属临时目录 \`${tempToolsDir}\`，严禁污染用户的项目源码仓库或将其注册为永久插件；`,
       '  - **用后清理**：一次性临时脚本执行完毕拿到结果后，应主动删除临时文件（或仅在 `bot_note_write` 中记录轻量状态游标如最新帖子 ID/时间戳），保持环境整洁，绝不将临时工具当作持久代码留存在项目目录中。',

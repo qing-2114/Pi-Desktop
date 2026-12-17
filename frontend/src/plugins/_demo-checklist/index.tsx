@@ -1,7 +1,6 @@
 import { CheckCircle2, Circle, ListChecks } from 'lucide-react'
 import type {
   RendererPlugin,
-  RendererPluginContext,
   ToolCardProps
 } from '@/types/plugin'
 import { useChecklistStore } from './checklist-store'
@@ -64,37 +63,13 @@ function ChecklistToolCard({ block }: ToolCardProps) {
   )
 }
 
-function ChecklistSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
-  const { showCompleted, setShowCompleted } = useChecklistStore()
-
-  return (
-    <div className="space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
-      <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-        Checklist 插件专属配置（settingsTab 插槽）
-      </div>
-      <label className="flex items-center justify-between gap-3 text-xs text-[var(--text-primary)]">
-        <span>在任务卡片中显示已完成的任务</span>
-        <input
-          type="checkbox"
-          checked={showCompleted}
-          onChange={(e) => {
-            setShowCompleted(e.target.checked)
-            ctx.notify('已更新 Checklist 显示偏好', 'info')
-          }}
-          className="h-4 w-4 accent-[var(--accent)]"
-        />
-      </label>
-    </div>
-  )
-}
-
 export const demoChecklistPlugin: RendererPlugin = {
   manifest: {
     id: 'demo-checklist',
     name: '任务清单 (Checklist)',
     version: '0.1.0',
     description:
-      '官方示范双端插件：展示自定义工具卡片渲染、/checklist 斜杠命令与独立设置页签。',
+      '官方示范双端插件：展示自定义工具卡片渲染与 /checklist 斜杠命令。',
     author: 'Pi-App Demo',
     defaultEnabled: true
   },
@@ -118,8 +93,5 @@ export const demoChecklistPlugin: RendererPlugin = {
         }
       }
     }
-  ],
-  settingsTab: ChecklistSettingsTab,
-  settingsTabLabel: '任务清单',
-  settingsTabIcon: ListChecks
+  ]
 }

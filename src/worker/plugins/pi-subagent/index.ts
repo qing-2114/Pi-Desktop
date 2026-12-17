@@ -538,7 +538,7 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
   const subagentTool: AppToolDefinition = {
     name: 'subagent',
     label: 'Subagent 多代理调度',
-    scope: 'main_only',
+    scope: 'main_only_non_bot',
     description:
       'Delegate focused tasks to specialized subagents with isolated context windows. You can use preset roles (e.g. scout, planner, worker, reviewer, researcher) OR dynamically create ANY task-specific subagent on the fly by choosing a descriptive agent name and optionally supplying systemPrompt / tools / model / thinkingLevel. Supports three mutually exclusive modes: single ({ agent, task, ... }), parallel ({ tasks: [...] }), or sequential chain ({ chain: [...] } with optional {previous} placeholder).',
     parameters: {
@@ -890,7 +890,9 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
     tools: [subagentTool],
 
     systemPromptSection(cwd, meta) {
-      if (meta?.isSubagent) return undefined
+      if (meta?.isSubagent || meta?.source === 'pi-bot' || meta?.isEphemeral) {
+        return undefined
+      }
       const agents = getDiscoveredAgents(cwd)
       const catalog = agents
         .map((a) => {

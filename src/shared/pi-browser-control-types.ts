@@ -11,6 +11,7 @@ export interface PiBrowserControlConfig {
   chromeCdpUrl: string
   edgeCdpUrl: string
   autoDiscoverDevToolsActivePort: boolean
+  autoLaunchDebugFallback: boolean
   autoOpenBuiltinPanel: boolean
   attachScreenshotToModel: boolean
   actionTimeoutMs: number
@@ -25,6 +26,7 @@ export const DEFAULT_PI_BROWSER_CONTROL_CONFIG: PiBrowserControlConfig = {
   chromeCdpUrl: 'http://127.0.0.1:9222',
   edgeCdpUrl: 'http://127.0.0.1:9223',
   autoDiscoverDevToolsActivePort: true,
+  autoLaunchDebugFallback: true,
   autoOpenBuiltinPanel: true,
   attachScreenshotToModel: true,
   actionTimeoutMs: 15000
@@ -84,6 +86,17 @@ export interface BrowserLaunchResult {
   port: number
   executablePath?: string
   userDataDir?: string
+  message: string
+}
+
+export interface BrowserExtensionInstallResult {
+  ok: boolean
+  browser: 'chrome' | 'edge'
+  extensionsUrl: string
+  extensionDir: string
+  copiedPath: boolean
+  openedBrowser: boolean
+  openedFolder: boolean
   message: string
 }
 

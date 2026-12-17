@@ -780,6 +780,7 @@ export function createPiImageGenWorkerPlugin(): WorkerPlugin {
     {
       name: 'generate_image',
       label: '图像生成',
+      scope: 'all',
       description:
         '使用用户配置的图像生成模型根据提示词生成图片并保存到本地磁盘。返回保存的本地绝对路径与模型生成说明。',
       parameters: {

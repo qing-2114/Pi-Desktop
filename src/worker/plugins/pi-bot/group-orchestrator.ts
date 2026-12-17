@@ -457,14 +457,12 @@ export class GroupOrchestrator {
       botId: speaker.id,
       botName: speaker.name,
       content: '',
-      thinking: '',
       modelLabel: this.runtime.resolveModelLabel(ctx, speaker.defaultModel),
       thinkingLevel: speaker.defaultThinkingLevel,
-      toolCalls: [],
       isStreaming: true,
       createdAt: Date.now()
     }
-    ctx.emit('chat_message', { chatId, message: botMsg })
+    ctx.emit('chat_message', { chatId, message: { ...botMsg } })
 
     const groupWsCwd = group.defaultWorkspaceId
       ? ctx.host.listWorkspaces().find((w) => w.id === group.defaultWorkspaceId)?.path
@@ -473,6 +471,14 @@ export class GroupOrchestrator {
     const taskPrompt = opts.nudged
       ? `以下是群聊「${group.name}」近期消息记录（按时间顺序）：\n\n${windowText || '（暂无历史消息）'}\n\n用户刚刚点名请你（${speaker.name}）基于当前群聊进展发言接话，请直接输出你要发到群里的内容：`
       : `以下是群聊「${group.name}」近期消息记录（按时间顺序）：\n\n${windowText}\n\n现在轮到你（${speaker.name}）在群里发言，请直接输出你要发到群里的内容：`
+
+    const fillMentionedBotIds = (msg: Extract<BotTimelineMessage, { kind: 'bot' }>) => {
+      const mentioned = this.extractMentionedBots(msg.content, members).filter(
+        (b) => b.id !== speaker.id
+      )
+      msg.mentionedBotIds =
+        mentioned.length > 0 ? mentioned.map((b) => b.id) : undefined
+    }
 
     const res = await this.runtime.runSideSession(ctx, {
       bot: speaker,
@@ -487,46 +493,68 @@ export class GroupOrchestrator {
       extraSystemContext: extraContext,
       subtaskDepth: 1,
       externalSignal: signal,
-      streamTargetMessage: botMsg
+      streamTargetMessage: botMsg,
+      onFinalizeStreamSegment: fillMentionedBotIds
     })
 
-    const rawFinal = (res.finalText || botMsg.content || '').trim()
+    const finalMsg = res.streamResult?.currentMessage ?? botMsg
+    const completedMessages = res.streamResult?.completedMessages ?? []
+    const curTrimmed = finalMsg.content.trim()
+    const rawFinal =
+      completedMessages.length > 0
+        ? curTrimmed
+        : (curTrimmed || res.finalText || '').trim()
+
     // Voluntary silence ([PASS] / [SILENT]) — remove placeholder cleanly without polluting chat history
     if (
+      completedMessages.length === 0 &&
       res.status === 'completed' &&
       opts.allowPass &&
       /^\[(pass|silent)\]$/i.test(rawFinal)
     ) {
-      ctx.emit('chat_message_remove', { chatId, messageId: msgId })
+      ctx.emit('chat_message_remove', { chatId, messageId: finalMsg.id })
       return ''
     }
 
-    botMsg.isStreaming = false
-    botMsg.completedAt = Date.now()
-    botMsg.modelLabel = res.helper.modelLabel ?? botMsg.modelLabel
-    botMsg.toolCalls = res.helper.toolCalls
-    if (res.status === 'aborted') {
-      botMsg.content = rawFinal || '（已中止发言）'
-    } else if (res.status === 'failed') {
-      botMsg.error = res.errorMessage
-      botMsg.content = rawFinal || `发言失败：${res.errorMessage || '未知错误'}`
+    const producedMessages: Array<Extract<BotTimelineMessage, { kind: 'bot' }>> = [
+      ...completedMessages
+    ]
+
+    if (
+      completedMessages.length > 0 &&
+      !rawFinal &&
+      (res.status === 'completed' || res.status === 'aborted')
+    ) {
+      ctx.emit('chat_message_remove', { chatId, messageId: finalMsg.id })
     } else {
-      botMsg.content = rawFinal || '（无回复内容）'
+      finalMsg.isStreaming = false
+      finalMsg.completedAt = Date.now()
+      finalMsg.modelLabel = res.helper.modelLabel ?? finalMsg.modelLabel
+      if (res.status === 'aborted') {
+        finalMsg.content = rawFinal || '（已中止发言）'
+      } else if (res.status === 'failed') {
+        finalMsg.error = res.errorMessage
+        finalMsg.content = rawFinal || `发言失败：${res.errorMessage || '未知错误'}`
+      } else {
+        finalMsg.content = rawFinal || '（无回复内容）'
+      }
+
+      fillMentionedBotIds(finalMsg)
+      this.storage.appendChatMessage(chatId, finalMsg)
+      ctx.emit('chat_message_update', { chatId, message: finalMsg })
+      producedMessages.push(finalMsg)
     }
 
-    const mentionedBots = this.extractMentionedBots(botMsg.content, members).filter(
-      (b) => b.id !== speaker.id
-    )
-    botMsg.mentionedBotIds =
-      mentionedBots.length > 0 ? mentionedBots.map((b) => b.id) : undefined
-
-    this.storage.appendChatMessage(chatId, botMsg)
-    ctx.emit('chat_message_update', { chatId, message: botMsg })
+    const lastMsg = producedMessages[producedMessages.length - 1] ?? finalMsg
+    const combinedContent = producedMessages
+      .map((m) => m.content.trim())
+      .filter(Boolean)
+      .join('\n\n')
 
     // Emit group notification when completed
-    if (res.status === 'completed') {
+    if (res.status === 'completed' && lastMsg) {
       this.callbacks.onNotification({
-        notificationId: `grp-${msgId}`,
+        notificationId: `grp-${lastMsg.id}`,
         botId: speaker.id,
         botName: speaker.name,
         chatId,
@@ -535,13 +563,13 @@ export class GroupOrchestrator {
         kind: 'group_update',
         urgency: 'low',
         title: `${speaker.name} 在「${group.name}」发言`,
-        summary: botMsg.content.slice(0, 400),
+        summary: lastMsg.content.slice(0, 400),
         forwardToFeishu: group.forwardToFeishu,
         timestamp: Date.now()
       })
     }
 
-    return botMsg.content
+    return combinedContent
   }
 
   private formatGroupWindow(messages: BotTimelineMessage[]): string {

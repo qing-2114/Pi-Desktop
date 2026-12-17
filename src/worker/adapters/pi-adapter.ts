@@ -222,7 +222,9 @@ export interface CreatePiSessionParams {
   excludeTools?: string[]
   customTools?: AppToolDefinition[]
   skillPaths?: string[]
+  systemPrompt?: string
   systemPromptAdditions?: string[]
+  noContextFiles?: boolean
   getGlobalAgentsFile?: () => { path: string; content: string }
   callbacks: PiSessionCallbacks
 }
@@ -741,8 +743,12 @@ export class PiSessionHandle {
       settingsManager,
       noThemes: true,
       noSkills: true,
+      noContextFiles: params.noContextFiles ?? false,
       additionalSkillPaths:
         validSkillPaths.length > 0 ? validSkillPaths : undefined,
+      systemPromptOverride: params.systemPrompt?.trim()
+        ? () => params.systemPrompt!.trim()
+        : undefined,
       appendSystemPrompt: params.systemPromptAdditions?.length
         ? params.systemPromptAdditions
         : undefined,

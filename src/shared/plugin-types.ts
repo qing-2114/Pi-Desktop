@@ -128,6 +128,7 @@ export interface WorkerPluginHostAPI {
   compactSession(sessionId: string, customInstructions?: string): Promise<void>
   setSessionModel(sessionId: string, provider: string, modelId: string): Promise<void>
   setSessionThinking(sessionId: string, level: ThinkingLevel): Promise<void>
+  setSessionSystemPrompt(sessionId: string, systemPrompt: string): void
   prompt(req: SendPromptRequest): Promise<void>
   runSessionPromptAndWait(
     sessionId: string,

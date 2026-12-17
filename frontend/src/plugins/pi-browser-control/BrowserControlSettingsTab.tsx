@@ -11,8 +11,8 @@ import {
   Monitor,
   Plug,
   PlugZap,
+  Puzzle,
   RefreshCw,
-  Rocket,
   Save,
   SlidersHorizontal,
   Unplug
@@ -20,7 +20,7 @@ import {
 import {
   DEFAULT_PI_BROWSER_CONTROL_CONFIG,
   type BrowserChannelStatus,
-  type BrowserLaunchResult,
+  type BrowserExtensionInstallResult,
   type BrowserPreferredTarget,
   type BrowserTargetKind,
   type PiBrowserControlConfig,
@@ -56,7 +56,7 @@ export function BrowserControlSettingsTab({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
-  const [launching, setLaunching] = useState<'chrome' | 'edge' | null>(null)
+  const [installing, setInstalling] = useState<'chrome' | 'edge' | null>(null)
   const [showToken, setShowToken] = useState(false)
 
   const syncFromStatus = (next: PiBrowserControlStatus) => {
@@ -156,26 +156,22 @@ export function BrowserControlSettingsTab({
     }
   }
 
-  const handleLaunchBrowser = async (browser: 'chrome' | 'edge') => {
-    if (!ctx.invoke || launching) return
-    setLaunching(browser)
+  const handleInstallExtension = async (browser: 'chrome' | 'edge') => {
+    if (!ctx.invoke || installing) return
+    setInstalling(browser)
     try {
-      const res = await ctx.invoke<BrowserLaunchResult>('launchBrowser', { browser })
+      const res = await ctx.invoke<BrowserExtensionInstallResult>(
+        'installExtension',
+        { browser }
+      )
       ctx.notify(res.message, res.ok ? 'success' : 'error')
-      if (res.ok) {
-        setTimeout(() => {
-          void ctx.invoke?.<PiBrowserControlStatus>('refresh').then((s) => {
-            if (s) syncFromStatus(s)
-          })
-        }, 2200)
-      }
     } catch (err) {
       ctx.notify(
-        err instanceof Error ? err.message : '启动调试浏览器失败',
+        err instanceof Error ? err.message : '跳转安装扩展失败',
         'error'
       )
     } finally {
-      setLaunching(null)
+      setInstalling(null)
     }
   }
 
@@ -235,18 +231,24 @@ export function BrowserControlSettingsTab({
   const renderChannelCard = (ch?: BrowserChannelStatus) => {
     if (!ch) return null
     const isExternal = ch.browser === 'chrome' || ch.browser === 'edge'
+    const shortTitle =
+      ch.browser === 'chrome'
+        ? 'Chrome'
+        : ch.browser === 'edge'
+          ? 'Edge'
+          : '内置浏览器'
     const modeBadge =
       ch.mode === 'extension'
         ? {
-            text: '伴侣扩展已连接',
+            text: '扩展已连接',
             cls: 'border-[var(--status-success)]/35 bg-[var(--status-success)]/10 text-[var(--status-success)]'
           }
         : ch.mode === 'cdp'
           ? {
               text:
                 ch.cdpSource === 'devtools-active-port'
-                  ? '原生远程调试'
-                  : 'CDP 端口已连',
+                  ? '远程调试'
+                  : '调试服务已连',
               cls: 'border-sky-500/35 bg-sky-500/10 text-sky-500'
             }
           : ch.mode === 'builtin'
@@ -266,7 +268,7 @@ export function BrowserControlSettingsTab({
       >
         <div className="space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
               {ch.browser === 'builtin' ? (
                 <Monitor className="h-4 w-4 shrink-0 text-violet-500" />
               ) : (
@@ -276,8 +278,11 @@ export function BrowserControlSettingsTab({
                   }`}
                 />
               )}
-              <span className="truncate text-[13px] font-semibold text-[var(--text-primary)]">
-                {ch.label}
+              <span
+                className="truncate text-[13px] font-semibold text-[var(--text-primary)]"
+                title={ch.label}
+              >
+                {shortTitle}
               </span>
             </div>
             <span
@@ -313,17 +318,23 @@ export function BrowserControlSettingsTab({
             <>
               <button
                 type="button"
-                disabled={launching !== null}
-                onClick={() => void handleLaunchBrowser(ch.browser as 'chrome' | 'edge')}
-                className="inline-flex flex-1 items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-hover)] disabled:opacity-50"
-                title={`以独立调试配置启动 ${ch.label}`}
+                disabled={installing !== null}
+                onClick={() =>
+                  void handleInstallExtension(ch.browser as 'chrome' | 'edge')
+                }
+                className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[11.5px] font-medium transition-colors disabled:opacity-50 ${
+                  ch.extensionConnected
+                    ? 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]'
+                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:opacity-90'
+                }`}
+                title={`一键跳转 ${ch.label} 扩展管理页并打开扩展文件夹`}
               >
-                {launching === ch.browser ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                {installing === ch.browser ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
-                  <Rocket className="h-3 w-3" />
+                  <Puzzle className="h-3.5 w-3.5" />
                 )}
-                <span>调试模式启动</span>
+                <span>{ch.extensionConnected ? '管理扩展' : '安装扩展'}</span>
               </button>
               {ch.attachedTabCount > 0 && (
                 <button
@@ -436,11 +447,11 @@ export function BrowserControlSettingsTab({
         </div>
 
         <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
-          无需重启 Chrome/Edge 或添加启动参数，直接保留所有账号登录态与 Cookies。加载扩展后，AI 控制网页时浏览器顶部将弹出原生的
+          点击上方卡片的 <span className="font-medium text-[var(--text-primary)]">「安装扩展」</span> 会一键跳转对应浏览器的扩展页并选中扩展文件夹（同时自动复制路径）。安装一次后无需重启 Chrome/Edge，即可保留全部登录态并弹出原生的
           <span className="mx-1 rounded bg-[var(--bg-canvas)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)]">
             “Pi Browser Control”开始调试此浏览器
           </span>
-          横幅，即可自由操控该浏览器的全部标签页。
+          横幅，直接操控所有已打开的标签页。若未安装扩展，AI 调用 Chrome/Edge 时插件会自动拉起调试模式服务作为兜底。
         </p>
 
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2">
@@ -619,6 +630,30 @@ export function BrowserControlSettingsTab({
 
         {/* Toggles */}
         <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+          <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+            <input
+              type="checkbox"
+              checked={config.autoLaunchDebugFallback}
+              onChange={(e) => {
+                const checked = e.target.checked
+                setConfig((prev) => ({
+                  ...prev,
+                  autoLaunchDebugFallback: checked
+                }))
+                void applyPatch({ autoLaunchDebugFallback: checked })
+              }}
+              className="mt-0.5 rounded border-[var(--border-strong)]"
+            />
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                未安装扩展时自动拉起 Chrome / Edge 调试模式服务（推荐）
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                当 AI 操作 Chrome 或 Edge 且未检测到伴侣扩展时，由插件自动启动带远程调试端口的浏览器实例并接入，无需手动启动。
+              </div>
+            </div>
+          </label>
+
           <label className="flex cursor-pointer items-start gap-2.5 text-xs">
             <input
               type="checkbox"

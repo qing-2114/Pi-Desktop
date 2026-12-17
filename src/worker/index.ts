@@ -117,6 +117,8 @@ async function bootstrap(): Promise<void> {
       setSessionModel: (sessionId, provider, modelId) =>
         hub.setModel(sessionId, provider, modelId),
       setSessionThinking: (sessionId, level) => hub.setThinking(sessionId, level),
+      setSessionSystemPrompt: (sessionId, systemPrompt) =>
+        hub.setSessionSystemPrompt(sessionId, systemPrompt),
       prompt: (req) => hub.prompt(req),
       runSessionPromptAndWait: (sessionId, text, signal) =>
         hub.runSessionPromptAndWait(sessionId, text, signal),

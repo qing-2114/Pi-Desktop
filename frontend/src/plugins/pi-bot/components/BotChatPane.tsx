@@ -19,7 +19,6 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Wrench,
   Zap
 } from 'lucide-react'
 import {
@@ -155,45 +154,6 @@ function HelperThreadCard({
             </div>
           )}
 
-          {helper.toolCalls.length > 0 && (
-            <div>
-              <div className="mb-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-                工具调用记录 ({helper.toolCalls.length})
-              </div>
-              <div className="space-y-1">
-                {helper.toolCalls.map((tc, idx) => (
-                  <div
-                    key={`${tc.toolName}-${idx}`}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/40 px-2.5 py-1.5"
-                  >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="inline-flex items-center gap-1 font-mono font-medium text-[var(--text-primary)]">
-                        <Wrench className="h-3 w-3 text-[var(--text-muted)]" />
-                        {tc.toolName}
-                      </span>
-                      <span
-                        className={`text-[10px] ${
-                          tc.status === 'error'
-                            ? 'text-rose-400'
-                            : tc.status === 'running'
-                              ? 'text-indigo-400'
-                              : 'text-emerald-400'
-                        }`}
-                      >
-                        {tc.status}
-                      </span>
-                    </div>
-                    {tc.resultText && (
-                      <pre className="mt-1 max-h-28 overflow-auto font-mono text-[10.5px] text-[var(--text-muted)] whitespace-pre-wrap">
-                        {tc.resultText.slice(0, 600)}
-                      </pre>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
           {helper.resultSummary && (
             <div>
               <div className="mb-0.5 text-[10.5px] font-medium text-[var(--text-muted)]">
@@ -273,8 +233,6 @@ function BotMessageBubble({
   groupMembers?: BotProfile[]
   mentionNames?: readonly string[]
 }) {
-  const [showThinking, setShowThinking] = useState(false)
-
   const mentionedBots = useMemo(() => {
     const picked: BotProfile[] = []
     if (msg.mentionedBotIds?.length) {
@@ -362,54 +320,6 @@ function BotMessageBubble({
         </div>
 
         <div className="rounded-2xl rounded-tl-md border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 px-3.5 py-2.5">
-          {/* Collapsible Thinking */}
-          {msg.thinking && msg.thinking.trim() && (
-            <div className="mb-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/55 px-2.5 py-1.5">
-              <button
-                type="button"
-                onClick={() => setShowThinking((v) => !v)}
-                className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              >
-                {showThinking ? (
-                  <ChevronDown className="h-3 w-3" />
-                ) : (
-                  <ChevronRight className="h-3 w-3" />
-                )}
-                <span>思考过程</span>
-              </button>
-              {showThinking && (
-                <div className="mt-1.5 max-h-48 overflow-y-auto text-[11.5px] leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap">
-                  {msg.thinking}
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Inline Tool Call Pills */}
-          {msg.toolCalls && msg.toolCalls.length > 0 && (
-            <div className="mb-2 flex flex-wrap gap-1.5">
-              {msg.toolCalls.map((tc, idx) => (
-                <span
-                  key={`${tc.toolName}-${idx}`}
-                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[10.5px] ${
-                    tc.status === 'running'
-                      ? 'border-indigo-400/50 bg-indigo-500/10 text-indigo-300'
-                      : tc.status === 'error'
-                        ? 'border-rose-400/40 bg-rose-500/10 text-rose-300'
-                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]'
-                  }`}
-                >
-                  {tc.status === 'running' ? (
-                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                  ) : (
-                    <Wrench className="h-2.5 w-2.5" />
-                  )}
-                  {tc.toolName}
-                </span>
-              ))}
-            </div>
-          )}
-
           {/* Main Content */}
           {msg.content ? (
             <MarkdownRenderer

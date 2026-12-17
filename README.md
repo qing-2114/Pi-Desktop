@@ -16,7 +16,7 @@
 
 **Pi Desktop** 是一款面向开发者与重度 AI 工作流用户的桌面客户端，底层由 [`@earendil-works/pi-coding-agent`](https://github.com/earendil-works/pi-coding-agent) 驱动，采用 **Electron + UtilityProcess 独立 Worker + React 19 + 双端插件架构**。
 
-它不仅提供流畅的多模型对话与本地代码读写执行能力，还集成了**右侧全功能工作台**（文件预览 / Git Diff / 侧边并行会话 / 内置浏览器 / 集成终端）、**可扩展双端插件体系**（Pi-Bot 团队、工程记忆、多 Agent 协作、飞书 IM 远程助理、图像生成、多源优先级联网搜索），并支持**系统托盘常驻**与 **GitHub Releases 自动更新**。
+它不仅提供流畅的多模型对话与本地代码读写执行能力，还集成了**右侧全功能工作台**（文件预览 / Git Diff / 侧边并行会话 / 内置浏览器 / 集成终端）、**可扩展双端插件体系**（Pi-Bot 团队、浏览器自动化控制、免 TUN 系统代理、工程记忆、多 Agent 协作、飞书 IM 远程助理、图像生成、多源优先级联网搜索与网页/PDF 阅读），并支持**系统托盘常驻**与 **GitHub Releases 静默检查与自动更新**。
 
 ---
 
@@ -55,17 +55,18 @@
 ## 核心特性
 
 ### 1. 多协议模型管理与推理深度控制
-- 支持四大主流 API 协议：**OpenAI Chat Completions**、**OpenAI Responses**、**Anthropic Messages**、**Google Generative AI**。
+- 支持四大主流 API 协议：**OpenAI Responses**（默认）、**OpenAI Chat Completions**、**Anthropic Messages**、**Google Generative AI**。
 - 内置主流模型参数预设（上下文长度、最大输出、图像多模态能力与 Thinking 思考等级映射），并支持一键从接口拉取模型与连通性检测。
-- 对话输入框内置模型切换器、Thinking 思考深度控制、附件/图片粘贴与完整斜杠命令体系（支持会话分支树查看、会话克隆/分叉、HTML/JSONL 导入导出、上下文压缩）。
+- 对话输入框内置模型切换器、Thinking 思考深度控制、附件/图片粘贴与完整斜杠命令体系（支持会话分支树查看、会话克隆/分叉、HTML/JSONL 导入导出、上下文压缩），工具调用结果亦支持多模态图片内容块回传。
 
 ### 2. 一体化右侧工作台与高效交互
+- **工作区项目管理**：侧边栏项目支持右键菜单，一键在系统资源管理器打开、批量归档全部会话或移出工作区。
 - **文件树与多格式预览**：浏览工作区文件并直接预览代码（Shiki 语法高亮）、Markdown、图片与 PDF。
 - **Git 面板**：实时查看分支、工作区变更、暂存/未暂存 Unified Diff 及分支切换。
 - **上下文侧边会话（Side Inquiry）**：在不打断主对话上下文的前提下，临时开启侧边子会话快速查错或追问，同样支持拖拽与剪贴板附件。
 - **右键菜单、划词引用与拖拽附件**：主会话与侧边会话统一支持自定义右键菜单（复制 / 剪切 / 粘贴）、选中任意回复或代码片段一键划词引用至主/侧边输入框，以及文件/图片拖拽与剪贴板粘贴。
-- **内置浏览器 & 集成终端**：在应用内直接预览本地前端页面并运行多标签集成终端。
-- **全局个性化指令（`AGENTS.md`）**：可视化编辑 `AGENTS.md`，保存后自动注入工作区会话的系统提示词。
+- **内置浏览器 & 集成终端**：在应用内直接预览本地前端页面（被 AI 自动化调试时顶部展示状态横幅并支持一键断开）并运行多标签集成终端。
+- **全局个性化指令（`AGENTS.md`）**：可视化编辑 `AGENTS.md`，保存后自动注入工作区（Code Agent）会话的系统提示词（与 Bots 团队彻底隔离）。
 
 ### 3. 系统托盘常驻与单实例运行
 - 点击窗口关闭按钮或 `Alt+F4` 默认隐藏到 Windows 系统托盘，后台 Agent Worker、定时任务、飞书长连接与终端会话持续运行。
@@ -73,7 +74,7 @@
 - 仅通过托盘右键菜单「退出 Pi Desktop」执行优雅清理并完全结束进程。
 
 ### 4. GitHub Releases 自动更新与数据隔离
-- 集成 `electron-updater`，可在「设置 → 关于版本」中一键检查 GitHub Releases 新版本、查看更新日志与下载进度，并支持重启自动覆盖安装。
+- 集成 `electron-updater`，支持启动延迟检查与每 6 小时后台静默轮询 GitHub Releases；发现新版本时在侧边栏设置入口与「关于版本」页签显示红点提醒，支持一键查看更新日志、下载进度并重启自动覆盖安装。
 - 打包版数据完全独立存放于用户主目录下的 `~/.pi_desktop`（Windows 为 `%USERPROFILE%\.pi_desktop`），覆盖升级与重装均不会丢失已有模型、插件、Skills 与会话数据；从旧版 `%APPDATA%\pi-desktop` 升级时会在首次启动自动无损迁移并保留旧目录备份。
 
 ### 5. 分域 Skills 体系与 `.agents/skills` 兼容
@@ -93,10 +94,12 @@
 - **内置「主管 Bot（Chief）」全权团队编排**
   - 默认自带「日常主管 Bot」，除常规对话外，内置完整的 Bot / 群聊 CRUD、定时例程、事件触发器管理以及跨会话消息投递工具。
   - 可以直接用自然语言让主管帮你创建/调整专业成员（如架构师、调研员、产品经理、文案审校）、自动建群编排，并接收各成员完成后的主动汇报与跨群同步。
-- **全工具能力、个性化角色与跨模型协同**
+- **独立系统提示词与全工具能力**
+  - **彻底脱离 Coding Agent 底层提示词**：Bot 会话直接使用专属的 Bot 系统提示词（人设、用户画像、长期记忆、笔记索引、近期日志、交接摘要与工具规则）作为顶层提示词，关闭工作区 `AGENTS.md` / `CLAUDE.md` 自动加载，并与工程记忆（`pi-memory`）、多代理调度（`pi-subagent`）完全硬隔离；应用重启或空闲唤醒后自动重载最新人设与记忆。
+  - **自然分段流式气泡交互**：Bot 聊天窗隐藏内部思考与工具调用折叠噪音，支持在单轮多段回复中自动按文本块拆分为多条自然气泡实时流式呈现。
   - 支持 **9 种几何外形 × 11 种眼神 × 7 种配饰**的动态 SVG 头像（也支持自定义图片头像），并支持置顶与未读角标提醒。
-  - 所有 Bot 会话（含定时例程、主动发现与事件触发）均开放本地文件读写、终端命令与 `web_search` 联网检索能力，并自动接入 `skills/bots/` 与 `skills/general/` 技能库。
-  - 每个 Bot 独立绑定人设（`persona.md`）、默认模型、Thinking 深度、默认关联工作区，并支持按需开启**跨模型子任务委派**（例如主对话用轻量模型，遇到复杂推理自动调用指定强模型）。
+  - 所有 Bot 会话（含单聊、群聊、定时例程、主动发现与事件触发）均开放本地文件读写、终端命令、`web_search` / `fetch_content` 联网阅读、`generate_image` 图像生成、`browser_*` 浏览器自动化及飞书消息/媒体推送（`im_send_message` / `im_send_image` / `im_send_file`）能力，自动继承免 TUN 系统代理，并支持在专属临时目录按需编写临时脚本并自动清理，同时接入 `skills/bots/` 与 `skills/general/` 技能库。
+  - 每个 Bot 独立绑定人设（`persona.md`）、默认模型、Thinking 深度与默认关联工作区。
 - **三种群聊协作模式 + 共享产物区（Group Artifacts）**
   - **接力模式（`relay`）**：成员按角色分工自动接力推进，支持 `@成员` 高亮与精准点名。
   - **圆桌模式（`roundtable`）**：围绕同一议题由群内所有成员依次发表独立意见，适合方案评审与头脑风暴。
@@ -134,7 +137,7 @@ flowchart LR
 
 ### 安全绑定与飞书总控指令
 - **一键扫码绑定 + 6 位安全配对码**：在「设置 → 飞书IM助理」支持飞书（中国大陆）与 Lark（国际版）一键扫码绑定（也支持手动填写自建应用 `App ID / App Secret`）；首次绑定生成 6 位一次性配对码，在飞书私聊机器人发送即可锁定个人 `open_id` 权限，防止他人误控本机。
-- **统一飞书总控会话**：所有工作区的完成通知汇总在同一飞书会话中，你可以直接回复追问某个项目的执行细节，或直接下达指令跨项目远程派发任务到本机 Pi 执行。
+- **统一飞书总控会话与多媒体收发**：所有工作区的完成通知汇总在同一飞书会话中，支持接收并解析飞书入站图片、文件及富文本附件，也支持 AI 通过 `im_send_message`、`im_send_image`、`im_send_file` 主动推送文本卡片、截图、生成图与本地文件，或直接下达指令跨项目远程派发任务到本机 Pi 执行。
 - **常用飞书快捷指令**：
   - `/mode work`（或 `/工作`）：手机端远程切回「工作」模式
   - `/mode slack`（或 `/摸鱼`）：手机端远程开启「摸鱼」推送模式
@@ -147,12 +150,14 @@ flowchart LR
 
 | 插件 ID | 名称 | 说明 | 暴露给 Pi 的工具 / 能力 |
 | :--- | :--- | :--- | :--- |
-| `pi-bot` | **Pi-Bot 智能体团队** | 飞书风格多 Bot 工作区，支持自定义角色与动态头像、四层隔离记忆、群聊协作、产物区、定时例程与飞书联动 | 独立 Bots 主视图与专属 Bot 工具集 |
-| `pi-memory` | **工程记忆 (PI-Memory)** | 零外部依赖跨会话工程记忆引擎（基于 `node:sqlite` FTS5 全文检索 + 异步结构化提炼 + 3 层渐进披露 + 会话启动受控注入） | `memory_search`、`memory_timeline`、`memory_get_observations`、`memory_save` |
-| `pi-subagent` | **多 Agent 协作** | 根据复杂任务自动派发单任务、并行或链式子 Agent；右上角徽章实时显示运行中子 Agent，可一键切入子会话插话 | `subagent` 调度工具与自定义角色管理 |
-| `pi-im` | **飞书 IM 助手** | 扫码绑定飞书机器人，建立飞书远程总控会话，支持跨项目派发任务与侧边栏「工作｜摸鱼」状态摘要推送 | 飞书长连接网关与跨会话通知联动 |
+| `pi-bot` | **Pi-Bot 智能体团队** | 飞书风格多 Bot 工作区，独立 Bot 系统提示词与环境隔离，支持动态头像、分段流式气泡、四层隔离记忆、群聊协作、产物区、定时例程、事件触发与飞书联动 | 独立 Bots 主视图与专属 Bot 工具集 |
+| `pi-browser-control` | **浏览器控制** | 多端浏览器自动化控制插件，支持 Chrome / Edge 伴侣扩展（一键引导加载）、CDP 远程调试与右侧内置浏览器；支持无障碍快照、表单交互、脚本执行、日志/网络抓包与视觉截图多模态回传 | `browser_status`、`browser_tabs`、`browser_navigate`、`browser_snapshot`、`browser_interact`、`browser_screenshot`、`browser_inspect`、`browser_evaluate` |
+| `pi-without-tun` | **免 TUN 系统代理** | 自动检测系统代理（支持 PAC 与本地常见代理端口扫描）或手动配置 HTTP/HTTPS/SOCKS 代理及绕过列表，无需开启系统 TUN 模式即可让模型、联网搜索、生图、飞书与 Bot 流量无缝走代理 | 全局 Worker 网络代理调度与连通性测试 |
+| `pi-memory` | **工程记忆 (PI-Memory)** | 零外部依赖跨会话工程记忆引擎（基于 `node:sqlite` FTS5 全文检索 + 异步结构化提炼 + 3 层渐进披露 + 会话启动受控注入；与 `pi-bot` 硬隔离） | `memory_search`、`memory_timeline`、`memory_get_observations`、`memory_save` |
+| `pi-subagent` | **多 Agent 协作** | 面向工作区主会话，根据复杂任务自动派发单任务、并行或链式子 Agent；右上角徽章实时显示运行中子 Agent，可一键切入子会话插话（与 `pi-bot` 隔离） | `subagent` 调度工具与自定义角色管理 |
+| `pi-im` | **飞书 IM 助手** | 扫码绑定飞书机器人，建立飞书远程总控会话，支持入站图片/文件解析、主动推送文本/图片/文件、跨项目派发任务与侧边栏「工作｜摸鱼」状态摘要推送 | `im_send_message`、`im_send_image`、`im_send_file`、飞书长连接网关与跨会话通知联动 |
 | `pi-image-gen` | **图像生成** | 自由配置 API URL、API Key 与模型（支持一键拉取远端模型列表），兼容 OpenAI Images、OpenAI Chat 与 Google Gemini / Imagen 原生协议 | `generate_image`（自动落盘并在对话卡片内嵌缩略图预览） |
-| `pi-web-search` | **联网搜索** | 支持添加多个搜索 API 并通过**拖拽排序**管理优先级与故障自动降级；原生内置 DeepSeek 官方搜索、知乎开放平台、Keenable、TinyFish、Tavily、博查、Exa、Serper、Brave、SearXNG 及自定义 HTTP 接口 | `web_search`（带调用链路与降级记录展示） |
+| `pi-web-search` | **联网搜索与网页阅读** | 支持添加多个搜索 API 并通过**拖拽排序**管理优先级与故障自动降级；原生内置 Exa MCP、豆包、DeepSeek、知乎开放平台、Keenable、TinyFish、Tavily、博查、Exa、Serper、Brave、SearXNG、通用远程 MCP 及支持 cURL 导入的自定义 HTTP 引擎；内置 Readability + PDF 正文抓取与 Jina/Exa 回退 | `web_search`（带调用链路与降级记录）、`fetch_content`（网页/GitHub/PDF 全文分页抓取） |
 
 ---
 
@@ -194,11 +199,12 @@ flowchart LR
 Pi-App/
 ├── build/                    # 应用图标资源 (icon.ico / icon.png) 与 NSIS 安装脚本 (installer.nsh)
 ├── docs/assets/              # README 界面展示截图（全部来自纯前端 Mock 数据）
+├── extensions/               # 配套 Chrome / Edge 浏览器控制伴侣扩展（pi-browser-control-extension）
 ├── frontend/                 # React 19 渲染进程前端
 │   └── src/
 │       ├── components/       # 聊天流、划词引用、右键菜单、输入框、右侧工作台、设置弹窗
 │       ├── mock/             # 纯前端 Mock 预览数据（用于无 Electron 调试与界面演示）
-│       ├── plugins/          # 前端双端插件（pi-bot / pi-memory / pi-subagent / pi-im / pi-image-gen / pi-web-search）
+│       ├── plugins/          # 前端双端插件（pi-bot / pi-browser-control / pi-without-tun / pi-memory / pi-subagent / pi-im / pi-image-gen / pi-web-search）
 │       ├── services/         # Desktop IPC 客户端、斜杠命令、会话运行时
 │       └── stores/           # Zustand 状态管理
 ├── skills/                   # 分域 Skills 目录（code-agent / bots / general，内置 writing-for-agents）

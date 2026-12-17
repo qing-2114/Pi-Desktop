@@ -33,11 +33,28 @@ export interface BotSessionBinding {
   parentChatId?: string
 }
 
+type BotBubbleMessage = Extract<BotTimelineMessage, { kind: 'bot' }>
+
+export interface BotMessageStreamState {
+  botId: string
+  botName: string
+  chatId: string
+  idPrefix: 'b' | 'gb'
+  modelLabel?: string
+  thinkingLevel?: ThinkingLevel
+  badge?: BotBubbleMessage['badge']
+  currentMessage: BotBubbleMessage
+  activeTextBlockId: string | null
+  textBlockEnded: boolean
+  completedMessages: BotBubbleMessage[]
+  onFinalizeSegment?: (msg: BotBubbleMessage) => void
+}
+
 interface ActiveDmStream {
   botId: string
   chatId: string
   sessionId: string
-  message: Extract<BotTimelineMessage, { kind: 'bot' }>
+  stream: BotMessageStreamState
   resolveTurn?: () => void
 }
 
@@ -72,7 +89,7 @@ export class BotThreadRuntime {
       chatId: string
       controller: AbortController
       attachCardToChat: boolean
-      streamTargetMessage?: Extract<BotTimelineMessage, { kind: 'bot' }>
+      stream?: BotMessageStreamState
     }
   >()
   private pendingRotations = new Set<string>()
@@ -151,6 +168,199 @@ export class BotThreadRuntime {
     return out
   }
 
+  getActiveStreamingMessages(chatId: string): BotTimelineMessage[] {
+    const out: BotTimelineMessage[] = []
+    for (const s of this.activeStreams.values()) {
+      if (s.chatId === chatId) {
+        out.push({ ...s.stream.currentMessage })
+      }
+    }
+    for (const h of this.activeHelpers.values()) {
+      if (h.stream && h.chatId === chatId) {
+        out.push({ ...h.stream.currentMessage })
+      }
+    }
+    return out
+  }
+
+  private createStreamState(
+    message: BotBubbleMessage,
+    idPrefix: 'b' | 'gb',
+    onFinalizeSegment?: (msg: BotBubbleMessage) => void
+  ): BotMessageStreamState {
+    return {
+      botId: message.botId,
+      botName: message.botName,
+      chatId: message.chatId,
+      idPrefix,
+      modelLabel: message.modelLabel,
+      thinkingLevel: message.thinkingLevel,
+      badge: message.badge,
+      currentMessage: message,
+      activeTextBlockId: null,
+      textBlockEnded: false,
+      completedMessages: [],
+      onFinalizeSegment
+    }
+  }
+
+  private rotateStreamMessage(
+    ctx: WorkerPluginContext,
+    state: BotMessageStreamState,
+    timestamp?: number,
+    binding?: BotSessionBinding
+  ): void {
+    const trimmed = state.currentMessage.content.trim()
+    if (trimmed.length > 0) {
+      const finished: BotBubbleMessage = {
+        ...state.currentMessage,
+        content: trimmed,
+        isStreaming: false,
+        completedAt: timestamp ?? Date.now()
+      }
+      state.onFinalizeSegment?.(finished)
+      this.storage.appendChatMessage(state.chatId, finished)
+      ctx.emit('chat_message_update', { chatId: state.chatId, message: finished })
+      state.completedMessages.push(finished)
+
+      const nextMsg: BotBubbleMessage = {
+        id: `${state.idPrefix}-${Date.now()}-${randomUUID().slice(0, 6)}`,
+        chatId: state.chatId,
+        kind: 'bot',
+        botId: state.botId,
+        botName: state.botName,
+        content: '',
+        modelLabel: state.modelLabel,
+        thinkingLevel: state.thinkingLevel,
+        badge: state.badge,
+        isStreaming: true,
+        createdAt: Date.now()
+      }
+      state.currentMessage = nextMsg
+      state.activeTextBlockId = null
+      state.textBlockEnded = false
+      if (binding) {
+        binding.activeMessageId = nextMsg.id
+      }
+      ctx.emit('chat_message', { chatId: state.chatId, message: { ...nextMsg } })
+      this.callbacks.onStateChanged()
+      return
+    }
+
+    if (state.currentMessage.content.length > 0) {
+      state.currentMessage.content = ''
+      state.activeTextBlockId = null
+      state.textBlockEnded = false
+      ctx.emit('chat_message_update', {
+        chatId: state.chatId,
+        message: { ...state.currentMessage }
+      })
+    }
+  }
+
+  private handleStreamEvent(
+    event: AppEvent,
+    ctx: WorkerPluginContext,
+    state: BotMessageStreamState,
+    binding?: BotSessionBinding
+  ): boolean {
+    switch (event.type) {
+      case 'assistant.block.start': {
+        if (event.blockType === 'thinking') {
+          this.setBotState(ctx, state.botId, 'thinking')
+          if (state.currentMessage.content.trim().length > 0) {
+            this.rotateStreamMessage(ctx, state, event.timestamp, binding)
+          }
+        } else {
+          if (
+            state.currentMessage.content.trim().length > 0 &&
+            (state.textBlockEnded ||
+              (state.activeTextBlockId && state.activeTextBlockId !== event.blockId))
+          ) {
+            this.rotateStreamMessage(ctx, state, event.timestamp, binding)
+          }
+          state.activeTextBlockId = event.blockId
+          state.textBlockEnded = false
+        }
+        return true
+      }
+
+      case 'assistant.delta': {
+        if (event.blockType === 'thinking') {
+          this.setBotState(ctx, state.botId, 'thinking')
+          if (state.currentMessage.content.trim().length > 0) {
+            this.rotateStreamMessage(ctx, state, event.timestamp, binding)
+          }
+          return true
+        }
+
+        if (
+          state.currentMessage.content.trim().length > 0 &&
+          (state.textBlockEnded ||
+            (state.activeTextBlockId && state.activeTextBlockId !== event.blockId))
+        ) {
+          this.rotateStreamMessage(ctx, state, event.timestamp, binding)
+        }
+        state.activeTextBlockId = event.blockId
+        state.textBlockEnded = false
+
+        let delta = event.delta
+        if (state.currentMessage.content.length === 0) {
+          if (!delta.trim()) {
+            this.setBotState(ctx, state.botId, 'working')
+            return true
+          }
+          delta = delta.replace(/^(?:[ \t]*\r?\n)+/, '')
+          if (!delta) {
+            this.setBotState(ctx, state.botId, 'working')
+            return true
+          }
+        }
+
+        state.currentMessage.content = `${state.currentMessage.content}${delta}`
+        this.setBotState(ctx, state.botId, 'working')
+        ctx.emit('chat_stream_delta', {
+          chatId: state.chatId,
+          messageId: state.currentMessage.id,
+          blockType: 'text',
+          delta
+        })
+        return true
+      }
+
+      case 'assistant.block.end': {
+        if (state.activeTextBlockId === event.blockId) {
+          state.textBlockEnded = true
+        }
+        return true
+      }
+
+      case 'tool.start': {
+        this.setBotState(ctx, state.botId, 'working')
+        if (state.currentMessage.content.length > 0) {
+          this.rotateStreamMessage(ctx, state, event.timestamp, binding)
+        }
+        return true
+      }
+
+      case 'tool.end': {
+        return true
+      }
+
+      case 'session.error': {
+        state.currentMessage.error = event.message
+        ctx.emit('chat_message_update', {
+          chatId: state.chatId,
+          message: { ...state.currentMessage }
+        })
+        return true
+      }
+
+      default:
+        return false
+    }
+  }
+
   setBotState(ctx: WorkerPluginContext | null, botId: string, state: BotRuntimeState): void {
     const prev = this.runtimeStates.get(botId) ?? 'idle'
     if (prev === state) return
@@ -206,6 +416,11 @@ export class BotThreadRuntime {
     if (bot.activeSessionId) {
       try {
         await ctx.host.getSession(bot.activeSessionId)
+        const latestSystemPrompt = this.memory.buildSystemPrompt(bot, {
+          handoffSummary: bot.handoffSummary,
+          subtaskDepth: 0
+        })
+        ctx.host.setSessionSystemPrompt(bot.activeSessionId, latestSystemPrompt)
         if (!this.sessionBindings.has(bot.activeSessionId)) {
           this.sessionBindings.set(bot.activeSessionId, {
             sessionId: bot.activeSessionId,
@@ -354,18 +569,15 @@ export class BotThreadRuntime {
 
     // 4. Create streaming placeholder bot message in UI
     const botMsgId = `b-${Date.now()}-${randomUUID().slice(0, 6)}`
-    const botMsg: Extract<BotTimelineMessage, { kind: 'bot' }> = {
+    const botMsg: BotBubbleMessage = {
       id: botMsgId,
       chatId,
       kind: 'bot',
       botId: bot.id,
       botName: bot.name,
       content: '',
-      thinking: '',
       modelLabel: this.resolveModelLabel(ctx, bot.defaultModel),
       thinkingLevel: bot.defaultThinkingLevel,
-      toolCalls: [],
-      helperThreads: [],
       isStreaming: true,
       createdAt: Date.now()
     }
@@ -380,16 +592,17 @@ export class BotThreadRuntime {
         })
       : undefined
 
+    const streamState = this.createStreamState(botMsg, 'b')
     this.activeStreams.set(sessionId, {
       botId: bot.id,
       chatId,
       sessionId,
-      message: botMsg,
+      stream: streamState,
       resolveTurn
     })
 
     this.setBotState(ctx, bot.id, 'thinking')
-    ctx.emit('chat_message', { chatId, message: botMsg })
+    ctx.emit('chat_message', { chatId, message: { ...botMsg } })
 
     const promptText = opts?.senderBot
       ? opts.waitForCompletion === false
@@ -412,14 +625,18 @@ export class BotThreadRuntime {
         this.syncWaitingBotIds.delete(bot.id)
       }
       const errMsg = err instanceof Error ? err.message : String(err)
-      botMsg.isStreaming = false
-      botMsg.error = errMsg
-      botMsg.completedAt = Date.now()
+      const curMsg = streamState.currentMessage
+      curMsg.isStreaming = false
+      curMsg.error = errMsg
+      curMsg.completedAt = Date.now()
+      if (!curMsg.content.trim()) {
+        curMsg.content = `执行出错：${errMsg}`
+      }
       const failedStream = this.activeStreams.get(sessionId)
       this.activeStreams.delete(sessionId)
       failedStream?.resolveTurn?.()
-      this.storage.appendChatMessage(chatId, botMsg)
-      ctx.emit('chat_message_update', { chatId, message: botMsg })
+      this.storage.appendChatMessage(chatId, curMsg)
+      ctx.emit('chat_message_update', { chatId, message: curMsg })
       this.setBotState(ctx, bot.id, 'error')
       setTimeout(() => {
         if (this.runtimeStates.get(bot.id) === 'error') {
@@ -430,9 +647,9 @@ export class BotThreadRuntime {
       return {
         chatId,
         userMessage: userMsg,
-        botMessage: botMsg,
+        botMessage: curMsg,
         completed: true,
-        replyText: botMsg.content,
+        replyText: curMsg.content,
         error: errMsg
       }
     }
@@ -475,14 +692,27 @@ export class BotThreadRuntime {
         }
       }
 
+      const allMsgs = [...streamState.completedMessages]
+      if (
+        streamState.currentMessage.content.trim() &&
+        !allMsgs.some((m) => m.id === streamState.currentMessage.id)
+      ) {
+        allMsgs.push(streamState.currentMessage)
+      }
+      const latestMsg = allMsgs[allMsgs.length - 1] ?? streamState.currentMessage
+      const combinedReply = allMsgs
+        .map((m) => m.content.trim())
+        .filter(Boolean)
+        .join('\n\n')
+
       return {
         chatId,
         userMessage: userMsg,
-        botMessage: botMsg,
+        botMessage: latestMsg,
         completed: !timedOut && !abortedWait,
         timedOut,
-        replyText: botMsg.content,
-        error: botMsg.error
+        replyText: combinedReply,
+        error: streamState.currentMessage.error
       }
     }
 
@@ -509,17 +739,20 @@ export class BotThreadRuntime {
 
     if (bot.activeSessionId) {
       await ctx.host.abort(bot.activeSessionId).catch(() => {})
-      const stream = this.activeStreams.get(bot.activeSessionId)
-      if (stream) {
-        stream.message.isStreaming = false
-        stream.message.completedAt = Date.now()
-        if (!stream.message.content.trim()) {
-          stream.message.content = '（已中止回复）'
-        }
+      const active = this.activeStreams.get(bot.activeSessionId)
+      if (active) {
+        const curMsg = active.stream.currentMessage
         this.activeStreams.delete(bot.activeSessionId)
-        stream.resolveTurn?.()
-        this.storage.appendChatMessage(chatId, stream.message)
-        ctx.emit('chat_message_update', { chatId, message: stream.message })
+        active.resolveTurn?.()
+        if (!curMsg.content.trim() && active.stream.completedMessages.length > 0) {
+          ctx.emit('chat_message_remove', { chatId, messageId: curMsg.id })
+        } else {
+          curMsg.isStreaming = false
+          curMsg.completedAt = Date.now()
+          curMsg.content = curMsg.content.trim() || '（已中止回复）'
+          this.storage.appendChatMessage(chatId, curMsg)
+          ctx.emit('chat_message_update', { chatId, message: curMsg })
+        }
       }
     }
     this.setBotState(ctx, botId, 'idle')
@@ -707,18 +940,15 @@ export class BotThreadRuntime {
       .catch(() => {})
 
     const botMsgId = `b-${Date.now()}-${randomUUID().slice(0, 6)}`
-    const botMsg: Extract<BotTimelineMessage, { kind: 'bot' }> = {
+    const botMsg: BotBubbleMessage = {
       id: botMsgId,
       chatId: chiefChatId,
       kind: 'bot',
       botId: chief.id,
       botName: chief.name,
       content: '',
-      thinking: '',
       modelLabel: this.resolveModelLabel(ctx, chief.defaultModel),
       thinkingLevel: chief.defaultThinkingLevel,
-      toolCalls: [],
-      helperThreads: [],
       badge: 'report',
       isStreaming: true,
       createdAt: Date.now()
@@ -727,15 +957,16 @@ export class BotThreadRuntime {
       binding.activeMessageId = botMsgId
     }
 
+    const streamState = this.createStreamState(botMsg, 'b')
     this.activeStreams.set(sessionId, {
       botId: chief.id,
       chatId: chiefChatId,
       sessionId,
-      message: botMsg
+      stream: streamState
     })
 
     this.setBotState(ctx, chief.id, 'thinking')
-    ctx.emit('chat_message', { chatId: chiefChatId, message: botMsg })
+    ctx.emit('chat_message', { chatId: chiefChatId, message: { ...botMsg } })
 
     const reportBlocks = reports
       .map((r, idx) => {
@@ -759,12 +990,16 @@ export class BotThreadRuntime {
       })
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err)
-      botMsg.isStreaming = false
-      botMsg.error = errMsg
-      botMsg.completedAt = Date.now()
+      const curMsg = streamState.currentMessage
+      curMsg.isStreaming = false
+      curMsg.error = errMsg
+      curMsg.completedAt = Date.now()
+      if (!curMsg.content.trim()) {
+        curMsg.content = `执行出错：${errMsg}`
+      }
       this.activeStreams.delete(sessionId)
-      this.storage.appendChatMessage(chiefChatId, botMsg)
-      ctx.emit('chat_message_update', { chatId: chiefChatId, message: botMsg })
+      this.storage.appendChatMessage(chiefChatId, curMsg)
+      ctx.emit('chat_message_update', { chatId: chiefChatId, message: curMsg })
       this.setBotState(ctx, chief.id, 'error')
       setTimeout(() => {
         if (this.runtimeStates.get(chief.id) === 'error') {
@@ -963,13 +1198,18 @@ export class BotThreadRuntime {
       extraSystemContext?: string
       subtaskDepth?: number
       externalSignal?: AbortSignal
-      streamTargetMessage?: Extract<BotTimelineMessage, { kind: 'bot' }>
+      streamTargetMessage?: BotBubbleMessage
+      onFinalizeStreamSegment?: (msg: BotBubbleMessage) => void
     }
   ): Promise<{
     helper: BotHelperThreadData
     status: 'completed' | 'failed' | 'aborted'
     finalText: string
     errorMessage?: string
+    streamResult?: {
+      currentMessage: BotBubbleMessage
+      completedMessages: BotBubbleMessage[]
+    }
   }> {
     const helperId = `hlp-${Date.now()}-${randomUUID().slice(0, 6)}`
     const startedAt = Date.now()
@@ -1003,12 +1243,20 @@ export class BotThreadRuntime {
       }
     }
 
+    const helperStream = params.streamTargetMessage
+      ? this.createStreamState(
+          params.streamTargetMessage,
+          'gb',
+          params.onFinalizeStreamSegment
+        )
+      : undefined
+
     this.activeHelpers.set(helperId, {
       helper,
       chatId,
       controller,
       attachCardToChat: Boolean(params.attachCardToChat),
-      streamTargetMessage: params.streamTargetMessage
+      stream: helperStream
     })
 
     const emitHelperUpdate = () => {
@@ -1111,7 +1359,13 @@ export class BotThreadRuntime {
         helper,
         status: result.status,
         finalText: result.finalText,
-        errorMessage: result.errorMessage
+        errorMessage: result.errorMessage,
+        streamResult: helperStream
+          ? {
+              currentMessage: helperStream.currentMessage,
+              completedMessages: [...helperStream.completedMessages]
+            }
+          : undefined
       }
     } finally {
       this.activeHelpers.delete(helperId)
@@ -1152,24 +1406,8 @@ export class BotThreadRuntime {
     if (binding.helperId) {
       const activeHelper = this.activeHelpers.get(binding.helperId)
       if (activeHelper) {
-        const targetMsg = activeHelper.streamTargetMessage
-        if (targetMsg) {
-          if (event.type === 'assistant.delta') {
-            if (event.blockType === 'thinking') {
-              targetMsg.thinking = `${targetMsg.thinking ?? ''}${event.delta}`
-              this.setBotState(ctx, binding.botId, 'thinking')
-            } else {
-              targetMsg.content = `${targetMsg.content}${event.delta}`
-              this.setBotState(ctx, binding.botId, 'working')
-            }
-            ctx.emit('chat_stream_delta', {
-              chatId: activeHelper.chatId,
-              messageId: targetMsg.id,
-              blockType: event.blockType,
-              delta: event.delta
-            })
-          } else if (event.type === 'tool.start') {
-            this.setBotState(ctx, binding.botId, 'working')
+        if (activeHelper.stream) {
+          if (event.type === 'tool.start') {
             const tc: BotHelperToolCall = {
               toolName: event.toolName,
               args: event.args,
@@ -1177,11 +1415,6 @@ export class BotThreadRuntime {
               startedAt: event.timestamp
             }
             activeHelper.helper.toolCalls.push(tc)
-            targetMsg.toolCalls = [...(targetMsg.toolCalls ?? []), { ...tc }]
-            ctx.emit('chat_message_update', {
-              chatId: activeHelper.chatId,
-              message: { ...targetMsg }
-            })
           } else if (event.type === 'tool.end') {
             const hTc = [...activeHelper.helper.toolCalls]
               .reverse()
@@ -1191,25 +1424,8 @@ export class BotThreadRuntime {
               hTc.resultText = event.resultText
               hTc.endedAt = event.timestamp
             }
-            const mList = [...(targetMsg.toolCalls ?? [])]
-            const mTc = [...mList].reverse().find((t) => t.status === 'running')
-            if (mTc) {
-              mTc.status = event.status
-              mTc.resultText = event.resultText
-              mTc.endedAt = event.timestamp
-              targetMsg.toolCalls = mList
-              ctx.emit('chat_message_update', {
-                chatId: activeHelper.chatId,
-                message: { ...targetMsg }
-              })
-            }
-          } else if (event.type === 'session.error') {
-            targetMsg.error = event.message
-            ctx.emit('chat_message_update', {
-              chatId: activeHelper.chatId,
-              message: { ...targetMsg }
-            })
           }
+          this.handleStreamEvent(event, ctx, activeHelper.stream, binding)
           return
         }
 
@@ -1253,114 +1469,103 @@ export class BotThreadRuntime {
     }
 
     // Main DM stream updates
-    const stream = this.activeStreams.get(sessionId)
-    if (!stream) {
+    const active = this.activeStreams.get(sessionId)
+    if (!active) {
       if (event.type === 'session.usage') {
         this.recordUsageAndCheckRotation(ctx, binding.botId, event.usage)
       }
       return
     }
 
+    if (this.handleStreamEvent(event, ctx, active.stream, binding)) {
+      return
+    }
+
     switch (event.type) {
-      case 'assistant.delta': {
-        if (event.blockType === 'thinking') {
-          stream.message.thinking = `${stream.message.thinking ?? ''}${event.delta}`
-          this.setBotState(ctx, stream.botId, 'thinking')
-        } else {
-          stream.message.content = `${stream.message.content}${event.delta}`
-          this.setBotState(ctx, stream.botId, 'working')
-        }
-        ctx.emit('chat_stream_delta', {
-          chatId: stream.chatId,
-          messageId: stream.message.id,
-          blockType: event.blockType,
-          delta: event.delta
-        })
-        break
-      }
-
-      case 'tool.start': {
-        this.setBotState(ctx, stream.botId, 'working')
-        const tc: BotHelperToolCall = {
-          toolName: event.toolName,
-          args: event.args,
-          status: 'running',
-          startedAt: event.timestamp
-        }
-        stream.message.toolCalls = [...(stream.message.toolCalls ?? []), tc]
-        ctx.emit('chat_message_update', {
-          chatId: stream.chatId,
-          message: { ...stream.message }
-        })
-        break
-      }
-
-      case 'tool.end': {
-        const list = [...(stream.message.toolCalls ?? [])]
-        const target = [...list].reverse().find((t) => t.status === 'running')
-        if (target) {
-          target.status = event.status
-          target.resultText = event.resultText
-          target.endedAt = event.timestamp
-          stream.message.toolCalls = list
-          ctx.emit('chat_message_update', {
-            chatId: stream.chatId,
-            message: { ...stream.message }
-          })
-        }
-        break
-      }
-
       case 'session.usage': {
-        this.recordUsageAndCheckRotation(ctx, stream.botId, event.usage)
-        break
-      }
-
-      case 'session.error': {
-        stream.message.error = event.message
-        ctx.emit('chat_message_update', {
-          chatId: stream.chatId,
-          message: { ...stream.message }
-        })
+        this.recordUsageAndCheckRotation(ctx, active.botId, event.usage)
         break
       }
 
       case 'turn.end': {
-        stream.message.isStreaming = false
-        stream.message.completedAt = event.timestamp
-        if (!stream.message.content.trim() && stream.message.error) {
-          stream.message.content = `执行出错：${stream.message.error}`
-        } else if (!stream.message.content.trim() && event.reason === 'aborted') {
-          stream.message.content = '（已中止回复）'
-        }
+        const state = active.stream
+        const curMsg = state.currentMessage
+        const trimmedCur = curMsg.content.trim()
+        let finalNotifyMsg: BotBubbleMessage | undefined
+
         this.activeStreams.delete(sessionId)
-        stream.resolveTurn?.()
-        this.storage.appendChatMessage(stream.chatId, stream.message)
-        ctx.emit('chat_message_update', {
-          chatId: stream.chatId,
-          message: { ...stream.message }
-        })
-        this.setBotState(ctx, stream.botId, 'idle')
+
+        if (trimmedCur.length > 0) {
+          curMsg.content = trimmedCur
+          curMsg.isStreaming = false
+          curMsg.completedAt = event.timestamp
+          this.storage.appendChatMessage(active.chatId, curMsg)
+          ctx.emit('chat_message_update', { chatId: active.chatId, message: curMsg })
+          state.completedMessages.push(curMsg)
+          finalNotifyMsg = curMsg
+        } else if (curMsg.error || event.reason === 'error') {
+          curMsg.isStreaming = false
+          curMsg.completedAt = event.timestamp
+          curMsg.content = `执行出错：${curMsg.error || '未知错误'}`
+          this.storage.appendChatMessage(active.chatId, curMsg)
+          ctx.emit('chat_message_update', { chatId: active.chatId, message: curMsg })
+          state.completedMessages.push(curMsg)
+          finalNotifyMsg = curMsg
+        } else if (event.reason === 'aborted') {
+          if (state.completedMessages.length > 0) {
+            ctx.emit('chat_message_remove', {
+              chatId: active.chatId,
+              messageId: curMsg.id
+            })
+            finalNotifyMsg = state.completedMessages[state.completedMessages.length - 1]
+          } else {
+            curMsg.isStreaming = false
+            curMsg.completedAt = event.timestamp
+            curMsg.content = '（已中止回复）'
+            this.storage.appendChatMessage(active.chatId, curMsg)
+            ctx.emit('chat_message_update', { chatId: active.chatId, message: curMsg })
+            state.completedMessages.push(curMsg)
+            finalNotifyMsg = curMsg
+          }
+        } else if (state.completedMessages.length > 0) {
+          // Earlier streamed message(s) already finalized; drop empty trailing spinner bubble
+          ctx.emit('chat_message_remove', {
+            chatId: active.chatId,
+            messageId: curMsg.id
+          })
+          finalNotifyMsg = state.completedMessages[state.completedMessages.length - 1]
+        } else {
+          curMsg.isStreaming = false
+          curMsg.completedAt = event.timestamp
+          curMsg.content = '（无回复内容）'
+          this.storage.appendChatMessage(active.chatId, curMsg)
+          ctx.emit('chat_message_update', { chatId: active.chatId, message: curMsg })
+          state.completedMessages.push(curMsg)
+          finalNotifyMsg = curMsg
+        }
+
+        active.resolveTurn?.()
+        this.setBotState(ctx, active.botId, 'idle')
         this.callbacks.onStateChanged()
 
         // Emit notification for unread badge + Feishu slacking forwarding
         if (event.reason !== 'aborted') {
-          const bot = this.callbacks.getBot(stream.botId)
+          const bot = this.callbacks.getBot(active.botId)
           if (bot) {
-            const isErr = event.reason === 'error' || Boolean(stream.message.error)
+            const isErr = event.reason === 'error' || Boolean(curMsg.error)
             const summaryText = (
-              stream.message.content ||
-              stream.message.error ||
+              finalNotifyMsg?.content ||
+              curMsg.error ||
               '已完成回复'
             )
               .replace(/\s+/g, ' ')
               .trim()
               .slice(0, 550)
             this.callbacks.onNotification({
-              notificationId: `dm-${stream.message.id}`,
+              notificationId: `dm-${finalNotifyMsg?.id ?? curMsg.id}`,
               botId: bot.id,
               botName: bot.name,
-              chatId: stream.chatId,
+              chatId: active.chatId,
               chatType: 'dm',
               chatTitle: bot.name,
               kind: isErr ? 'error' : 'reply',
@@ -1374,7 +1579,7 @@ export class BotThreadRuntime {
         }
 
         // Check automatic Fold / Session Rotation after turn finishes
-        const usage = this.contextUsageByBot.get(stream.botId)
+        const usage = this.contextUsageByBot.get(active.botId)
         const cfg = this.callbacks.getConfig()
         if (
           event.reason === 'done' &&
@@ -1382,11 +1587,11 @@ export class BotThreadRuntime {
           usage.contextWindow > 0 &&
           usage.contextUsed / usage.contextWindow >= cfg.foldThresholdRatio
         ) {
-          void this.rotateBotContext(ctx, stream.botId, 'auto_threshold')
+          void this.rotateBotContext(ctx, active.botId, 'auto_threshold')
         }
 
         // Drain queued subordinate reports if Chief Bot just became idle
-        const finishedBot = this.callbacks.getBot(stream.botId)
+        const finishedBot = this.callbacks.getBot(active.botId)
         if (finishedBot?.isChief && this.pendingChiefReports.length > 0) {
           const queued = this.pendingChiefReports.splice(0, this.pendingChiefReports.length)
           const nowTs = Date.now()

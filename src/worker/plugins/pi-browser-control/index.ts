@@ -4,6 +4,7 @@ import {
   DEFAULT_PI_BROWSER_CONTROL_CONFIG,
   type BrowserChannelStatus,
   type BrowserConnectionMode,
+  type BrowserExtensionInstallResult,
   type BrowserLaunchResult,
   type BrowserPreferredTarget,
   type BrowserTabInfo,
@@ -83,6 +84,10 @@ function normalizeConfig(
       typeof raw?.autoDiscoverDevToolsActivePort === 'boolean'
         ? raw.autoDiscoverDevToolsActivePort
         : DEFAULT_PI_BROWSER_CONTROL_CONFIG.autoDiscoverDevToolsActivePort,
+    autoLaunchDebugFallback:
+      typeof raw?.autoLaunchDebugFallback === 'boolean'
+        ? raw.autoLaunchDebugFallback
+        : DEFAULT_PI_BROWSER_CONTROL_CONFIG.autoLaunchDebugFallback,
     autoOpenBuiltinPanel:
       typeof raw?.autoOpenBuiltinPanel === 'boolean'
         ? raw.autoOpenBuiltinPanel
@@ -157,6 +162,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
 
   const lastTabByBrowser = new Map<BrowserTargetKind, string>()
   const refMapsByKey = new Map<string, ElementRefMap>()
+  const launchingByBrowser = new Map<ExternalBrowserKind, Promise<boolean>>()
   let detectedExecutables: { chrome?: string; edge?: string } = {}
   let statusEmitTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -174,6 +180,64 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
 
   const getCdpUrlFor = (browser: ExternalBrowserKind): string =>
     browser === 'edge' ? config.edgeCdpUrl : config.chromeCdpUrl
+
+  const getCdpPortFor = (browser: ExternalBrowserKind): number => {
+    const fallback = browser === 'edge' ? 9223 : 9222
+    try {
+      const parsed = new URL(getCdpUrlFor(browser))
+      if (parsed.port) {
+        const n = Number(parsed.port)
+        if (Number.isFinite(n) && n > 0) return n
+      }
+    } catch {
+      // ignore
+    }
+    return fallback
+  }
+
+  const autoLaunchDebugService = async (
+    browser: ExternalBrowserKind
+  ): Promise<boolean> => {
+    if (!ctxRef) return false
+    const inFlight = launchingByBrowser.get(browser)
+    if (inFlight) return inFlight
+
+    const task = (async (): Promise<boolean> => {
+      const port = getCdpPortFor(browser)
+      const launchRes = await ctxRef!.host
+        .callMain<BrowserLaunchResult>('browserControl.launchBrowser', {
+          browser,
+          port
+        })
+        .catch(() => null)
+
+      if (!launchRes?.ok) {
+        return false
+      }
+
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 350))
+        const found = await cdpDirect
+          .discover(browser, getCdpUrlFor(browser), config.autoDiscoverDevToolsActivePort)
+          .catch(() => null)
+        if (found) {
+          scheduleEmitStatus()
+          return true
+        }
+      }
+      return false
+    })()
+
+    launchingByBrowser.set(browser, task)
+    try {
+      return await task
+    } finally {
+      if (launchingByBrowser.get(browser) === task) {
+        launchingByBrowser.delete(browser)
+      }
+    }
+  }
 
   const detectExecutablesSafe = async (): Promise<{ chrome?: string; edge?: string }> => {
     if (!ctxRef) return detectedExecutables
@@ -414,14 +478,16 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
       if (discovered || cdpDirect.isConnected(b)) {
         return { browser: b, mode: 'cdp' }
       }
+      if (strict && config.autoLaunchDebugFallback) {
+        const launched = await autoLaunchDebugService(b)
+        if (launched) {
+          return { browser: b, mode: 'cdp' }
+        }
+      }
       if (strict) {
         const name = browserLabel(b)
-        const inspectUrl =
-          b === 'edge'
-            ? 'edge://inspect/#remote-debugging'
-            : 'chrome://inspect/#remote-debugging'
         throw new Error(
-          `未能连接到 ${name}。\n请选择以下任意一种方式连接：\n1. 推荐：在 ${name} 加载 Pi Browser Control 伴侣扩展（设置 → 浏览器控制 → 打开扩展目录，拖入或加载已解压的扩展），连接后即可触发“Pi Browser Control 开始调试此浏览器”并操控全部标签页。\n2. 原生远程调试：在浏览器打开 ${inspectUrl} 开启远程调试，或在「设置 → 浏览器控制」点击一键以调试模式启动 ${name}。\n3. 如需改用内置浏览器，请指定 browser: "builtin"。`
+          `未能连接到 ${name}（未检测到已安装的伴侣扩展，且自动拉起调试模式失败）。\n建议在「设置 → 浏览器控制」点击 ${name} 卡片上的「安装扩展」以接管日常已登录的浏览器，或改用内置浏览器（browser: "builtin"）。`
         )
       }
       return null
@@ -606,6 +672,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_status',
       label: '浏览器连接状态',
+      scope: 'all',
       description:
         '查看 Chrome、Edge 与软件内置浏览器的连接状态、连接方式（伴侣扩展 / CDP 远程调试 / 内置 Webview）以及全部已打开标签页列表。',
       parameters: {
@@ -680,6 +747,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_tabs',
       label: '浏览器标签页管理',
+      scope: 'all',
       description:
         '管理浏览器标签页：list（列出全部标签页）、new（新建标签页并打开 URL）、switch（切换并激活指定标签页）、close（关闭标签页）。',
       parameters: {
@@ -889,6 +957,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_navigate',
       label: '浏览器页面导航',
+      scope: 'all',
       description:
         '在指定浏览器标签页中打开网页 URL，或执行后退（back）、前进（forward）、刷新（reload）操作。',
       parameters: {
@@ -1060,6 +1129,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_snapshot',
       label: '获取页面无障碍快照',
+      scope: 'all',
       description:
         '捕获当前页面的结构化无障碍树快照（Accessibility Snapshot），为所有可交互元素分配简短编号 [ref=e1]、[ref=e2]…。随后可将 ref 传入 browser_interact 进行精准点击、输入与表单填写。',
       parameters: {
@@ -1113,6 +1183,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_interact',
       label: '浏览器页面交互',
+      scope: 'all',
       description:
         '对网页执行真实交互动作：click（点击）、double_click（双击）、right_click（右键）、hover（悬停）、fill（清空并输入文本）、type（追加输入文本）、press_key（按下按键或组合键如 Enter / Control+a）、select（选择下拉框）、scroll（滚动）、wait（等待元素/文本/时间）、dialog（确认或取消 alert/confirm/prompt 弹窗）。优先使用 browser_snapshot 返回的 ref（如 e12），也可使用 CSS selector 或坐标 (x, y)。',
       parameters: {
@@ -1317,6 +1388,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_screenshot',
       label: '浏览器页面截图',
+      scope: 'all',
       description:
         '截取当前浏览器页面（可视区域或整页）的截图。默认会将截图直接回传给模型查看，也可指定 savePath 保存到本地磁盘。',
       parameters: {
@@ -1390,6 +1462,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_evaluate',
       label: '执行页面 JavaScript',
+      scope: 'all',
       description:
         '在目标浏览器页面上下文中执行任意 JavaScript 代码或表达式（支持 async/await），并返回序列化后的执行结果。',
       parameters: {
@@ -1436,6 +1509,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
     {
       name: 'browser_inspect',
       label: '页面内容与调试信息检查',
+      scope: 'all',
       description:
         '提取页面纯文本与链接（mode=text），或查看控制台日志（mode=console）与网络请求记录（mode=network）。',
       parameters: {
@@ -1606,7 +1680,7 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
         '1. 先调用 `browser_status` 或 `browser_tabs(action="list")` 了解可用浏览器和标签页，或用 `browser_navigate` 打开网址。',
         '2. 交互前先调用 `browser_snapshot` 获取带 `[ref=eN]` 编号的无障碍页面快照，再用 `browser_interact`（传入 `ref`）进行精准点击、填充、按键或滚动。',
         '3. 需要视觉确认布局/图片或排查样式时，调用 `browser_screenshot`；需要调试报错/接口时调用 `browser_inspect(mode="console"|"network")` 或 `browser_evaluate`。',
-        '4. 若用户明确指定控制 Chrome、Edge 或内置浏览器，请相应传入 `browser: "chrome" | "edge" | "builtin"`。'
+        '4. 若用户明确指定控制 Chrome、Edge 或内置浏览器，请相应传入 `browser: "chrome" | "edge" | "builtin"`（若 Chrome/Edge 未安装扩展，插件会自动拉起调试模式服务兜底）。'
       ].join('\n')
     },
 
@@ -1683,19 +1757,26 @@ export function createPiBrowserControlWorkerPlugin(): WorkerPlugin {
         return { ok: true, path: extDir }
       },
 
+      async installExtension(
+        payload,
+        ctx
+      ): Promise<BrowserExtensionInstallResult> {
+        ctxRef = ctx
+        const p = (payload ?? {}) as { browser?: 'chrome' | 'edge' }
+        const browser = p.browser === 'edge' ? 'edge' : 'chrome'
+        const extDir = resolveExtensionDirectory()
+        return ctx.host.callMain<BrowserExtensionInstallResult>(
+          'browserControl.installExtension',
+          { browser, extensionDir: extDir }
+        )
+      },
+
       async launchBrowser(payload, ctx): Promise<BrowserLaunchResult> {
         ctxRef = ctx
         await loadConfig(ctx)
         const p = (payload ?? {}) as { browser?: 'chrome' | 'edge'; url?: string }
         const browser = p.browser === 'edge' ? 'edge' : 'chrome'
-        const configuredUrl = getCdpUrlFor(browser)
-        let port = browser === 'edge' ? 9223 : 9222
-        try {
-          const parsed = new URL(configuredUrl)
-          if (parsed.port) port = Number(parsed.port)
-        } catch {
-          // keep default
-        }
+        const port = getCdpPortFor(browser)
         return ctx.host.callMain<BrowserLaunchResult>('browserControl.launchBrowser', {
           browser,
           port,

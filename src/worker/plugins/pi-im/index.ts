@@ -2112,7 +2112,10 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       label: '查看本地项目与会话状态',
       description:
         '列出 Pi Desktop 中所有已添加的本地项目（workspace）及各项目最近的会话列表与运行状态，便于跟踪进度和定位要查询或派发的目标。',
-      scope: 'feishu',
+      scope: 'all',
+      matchSession(meta) {
+        return meta.source === 'feishu' || meta.source === 'pi-bot'
+      },
       parameters: {
         type: 'object',
         properties: {
@@ -2169,7 +2172,10 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       label: '查阅项目会话详情',
       description:
         '按需读取指定历史会话的近期对话记录、工具执行结果和错误信息。当用户追问某个已完成任务的具体细节（修改了什么文件、详细报错等）时调用。',
-      scope: 'feishu',
+      scope: 'all',
+      matchSession(meta) {
+        return meta.source === 'feishu' || meta.source === 'pi-bot'
+      },
       parameters: {
         type: 'object',
         properties: {
@@ -2243,7 +2249,10 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       label: '向项目会话派发任务',
       description:
         '将任务派发给指定项目的真实会话在后台执行。传 sessionId 时会在原会话中继续执行（保留原上下文）；不传 sessionId 而传 workspaceId 或 workspaceName 时，会在目标项目下新建一个独立会话执行。派发后立即返回，任务完成后会自动向飞书推送 ≤50 字摘要并同步到本总控会话。',
-      scope: 'feishu',
+      scope: 'all',
+      matchSession(meta) {
+        return meta.source === 'feishu' || meta.source === 'pi-bot'
+      },
       parameters: {
         type: 'object',
         properties: {
@@ -2710,13 +2719,101 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       }
     },
     {
+      name: 'im_send_message',
+      label: '发送消息到手机飞书',
+      description:
+        '直接向用户绑定的手机飞书对话发送一条文本或标题卡片消息（适合汇报结果、主动推送汇总或发送长文本）。',
+      scope: 'all',
+      matchSession(meta) {
+        if (meta.source === 'feishu' || meta.source === 'pi-bot') return true
+        return Boolean(
+          config.appId &&
+            config.appSecret &&
+            (config.boundChatId || config.boundOpenId)
+        )
+      },
+      parameters: {
+        type: 'object',
+        properties: {
+          text: {
+            type: 'string',
+            description: '要发送到飞书的正文内容（支持纯文本或 Markdown）'
+          },
+          title: {
+            type: 'string',
+            description: '可选：卡片标题；填写后将以飞书交互卡片形式发送，留空则发送普通文本消息'
+          }
+        },
+        required: ['text']
+      },
+      async execute(args, toolCtx) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const text = String(args.text ?? '').trim()
+        if (!text) {
+          return { content: '缺少 text 参数（消息正文不能为空）', isError: true }
+        }
+        const pending = pendingFeishuTurns.get(toolCtx.sessionId)
+        const target = {
+          chatId: pending?.chatId ?? config.boundChatId,
+          openId: config.boundOpenId
+        }
+        if (!larkClient || (!target.chatId && !target.openId)) {
+          return {
+            content:
+              '当前尚未绑定或连接飞书机器人，无法发送消息到飞书。请先在 Pi Desktop「设置 → 飞书IM助理」完成绑定。',
+            isError: true
+          }
+        }
+        const title =
+          typeof args.title === 'string' && args.title.trim()
+            ? args.title.trim()
+            : undefined
+        try {
+          let messageId: string | undefined
+          if (title) {
+            const card = {
+              config: { wide_screen_mode: true },
+              header: {
+                title: { tag: 'plain_text', content: title },
+                template: 'blue'
+              },
+              elements: [
+                {
+                  tag: 'markdown',
+                  content: text
+                }
+              ]
+            }
+            messageId = await sendFeishuCard(target, card, `${title}\n${text}`)
+          } else {
+            messageId = await sendFeishuText(target, text)
+          }
+          return {
+            content: JSON.stringify(
+              { ok: true, msgType: title ? 'interactive' : 'text', messageId },
+              null,
+              2
+            ),
+            details: { msgType: title ? 'interactive' : 'text', title, messageId }
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
+        }
+      }
+    },
+    {
       name: 'im_send_image',
       label: '发送图片到手机飞书',
       description:
         '将本地磁盘上的图片（JPG/PNG/WEBP/GIF/BMP 等）直接上传并推送到用户绑定的手机飞书对话中，供用户即时预览保存。若图片超过 10 MB 或为 SVG 等非原生图片格式，会自动降级为飞书文件消息发送（上限 30 MB）。',
       scope: 'all',
       matchSession(meta) {
-        if (meta.source === 'feishu') return true
+        if (meta.source === 'feishu' || meta.source === 'pi-bot') return true
         return Boolean(
           config.appId &&
             config.appSecret &&
@@ -2795,7 +2892,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         '将本地磁盘上的任意文件（PDF、Word/Excel/PPT、Markdown、代码、压缩包、音视频等，单文件最大 30 MB）上传并推送到用户绑定的手机飞书对话中，方便用户在手机端查看或下载。不支持直接发文件夹（需先打包成 zip）。',
       scope: 'all',
       matchSession(meta) {
-        if (meta.source === 'feishu') return true
+        if (meta.source === 'feishu' || meta.source === 'pi-bot') return true
         return Boolean(
           config.appId &&
             config.appSecret &&
@@ -2894,6 +2991,22 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     tools: feishuTools,
 
     systemPromptSection(_cwd, meta) {
+      if (meta?.source === 'pi-bot') {
+        const bound = Boolean(
+          config.appId &&
+            config.appSecret &&
+            (config.boundChatId || config.boundOpenId)
+        )
+        return [
+          '## 飞书 IM 助手能力 (pi-im)',
+          bound
+            ? '当前已绑定用户手机飞书，你可以直接调用以下工具向用户手机推送消息/图片/文件，或查看与派发本地代码项目任务：'
+            : '飞书 IM 插件已启用（如用户尚未扫码绑定，工具会返回提示）：',
+          '- `im_send_message`：向用户手机飞书发送文本或标题卡片消息。',
+          '- `im_send_image` / `im_send_file`：将本地图片、截图、生成图或文档文件直接推送到用户手机飞书。',
+          '- `im_list_projects_and_sessions` / `im_read_session_detail` / `im_dispatch_task`：查看本地代码项目会话进度或向项目会话派发后台任务。'
+        ].join('\n')
+      }
       if (meta?.source !== 'feishu') return undefined
       const workspaces = pluginCtx?.host.listWorkspaces() ?? []
       const wsLines =

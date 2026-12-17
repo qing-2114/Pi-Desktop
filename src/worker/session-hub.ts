@@ -379,6 +379,15 @@ export class SessionHub {
     return detail
   }
 
+  setSessionSystemPrompt(sessionId: string, systemPrompt: string): void {
+    const trimmed = systemPrompt.trim()
+    if (trimmed) {
+      this.customSystemPrompts.set(sessionId, trimmed)
+    } else {
+      this.customSystemPrompts.delete(sessionId)
+    }
+  }
+
   async getSession(sessionId: string): Promise<SessionDetail> {
     const meta = this.getSessionMetaAny(sessionId)
     if (!meta) {
@@ -1823,6 +1832,13 @@ export class SessionHub {
 
     const isSubagent = ephemeral?.ephemeralKind === 'subagent'
     const isEphemeral = Boolean(ephemeral)
+    const parentMeta = ephemeral?.parentSessionId
+      ? this.getSessionMetaAny(ephemeral.parentSessionId)
+      : undefined
+    const isBotSession =
+      meta.source === 'pi-bot' ||
+      ephemeral?.ephemeralKind === 'bot' ||
+      parentMeta?.source === 'pi-bot'
     const sessionMetaForPlugin = {
       sessionId,
       workspaceId: meta.workspaceId,
@@ -1833,6 +1849,7 @@ export class SessionHub {
     const systemPromptAdditions = [
       ...this.pluginHost.getSystemPromptSections(cwd, sessionMetaForPlugin)
     ]
+    let baseSystemPrompt: string | undefined
 
     if (ephemeral?.ephemeralKind === 'side') {
       const parentSnap = ephemeral.parentSessionId
@@ -1870,10 +1887,15 @@ export class SessionHub {
           .filter(Boolean)
           .join('\n')
       )
-    } else if (ephemeral?.ephemeralKind === 'bot') {
-      if (ephemeral.customSystemPrompt?.trim()) {
-        systemPromptAdditions.push(ephemeral.customSystemPrompt.trim())
-      }
+    } else if (isBotSession) {
+      const botPrompt = (
+        ephemeral?.ephemeralKind === 'bot'
+          ? ephemeral.customSystemPrompt
+          : this.customSystemPrompts.get(sessionId)
+      )?.trim()
+      baseSystemPrompt =
+        botPrompt ||
+        '你是一个运行在 Pi-Bot 工作区中的智能助手，请以自然、专业、简洁的方式完成用户交付的任务。'
     } else {
       const customPrompt = this.customSystemPrompts.get(sessionId)
       if (customPrompt) {
@@ -1893,13 +1915,6 @@ export class SessionHub {
         ? ephemeral.subagentExcludeTools
         : persistentToolFilter?.excludeTools
 
-    const parentMeta = ephemeral?.parentSessionId
-      ? this.getSessionMetaAny(ephemeral.parentSessionId)
-      : undefined
-    const isBotSession =
-      meta.source === 'pi-bot' ||
-      ephemeral?.ephemeralKind === 'bot' ||
-      parentMeta?.source === 'pi-bot'
     const skillPaths = resolveSessionSkillPaths(this.paths, {
       isBotSession,
       cwd
@@ -1919,7 +1934,9 @@ export class SessionHub {
       excludeTools: resolvedExcludeTools,
       customTools: this.pluginHost.getActiveTools(sessionMetaForPlugin),
       skillPaths,
+      systemPrompt: baseSystemPrompt,
       systemPromptAdditions,
+      noContextFiles: isBotSession,
       getGlobalAgentsFile: isBotSession
         ? undefined
         : () => {

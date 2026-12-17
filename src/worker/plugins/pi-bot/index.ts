@@ -770,7 +770,11 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
         ensureInitialized(ctx)
         const p = (payload ?? {}) as { chatId?: string; limit?: number }
         if (!p.chatId) return []
-        return storage!.readChatMessages(p.chatId, p.limit ?? 200)
+        const persisted = storage!.readChatMessages(p.chatId, p.limit ?? 200)
+        const active = runtime?.getActiveStreamingMessages(p.chatId) ?? []
+        if (active.length === 0) return persisted
+        const seen = new Set(persisted.map((m) => m.id))
+        return [...persisted, ...active.filter((m) => !seen.has(m.id))]
       },
 
       async markChatRead(payload, ctx) {

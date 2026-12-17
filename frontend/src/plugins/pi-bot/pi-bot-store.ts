@@ -641,6 +641,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   applyStreamDelta: ({ chatId, messageId, blockType, delta }) => {
+    if (blockType !== 'text') return
     set((s) => {
       const prev = s.messagesByChat[chatId]
       if (!prev) return s
@@ -648,10 +649,10 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
       if (idx === -1) return s
       const target = prev[idx]
       if (target.kind !== 'bot') return s
-      const updated: BotTimelineMessage =
-        blockType === 'thinking'
-          ? { ...target, thinking: `${target.thinking ?? ''}${delta}` }
-          : { ...target, content: `${target.content}${delta}` }
+      const updated: BotTimelineMessage = {
+        ...target,
+        content: `${target.content}${delta}`
+      }
       const nextList = [...prev]
       nextList[idx] = updated
       return {
@@ -1427,7 +1428,7 @@ const piBotEventUnsubs: Array<() => void> = [
           delta?: string
         }
       | undefined
-    if (p?.chatId && p?.messageId && p?.blockType && typeof p.delta === 'string') {
+    if (p?.chatId && p?.messageId && p?.blockType === 'text' && typeof p.delta === 'string') {
       usePiBotStore.getState().applyStreamDelta({
         chatId: p.chatId,
         messageId: p.messageId,

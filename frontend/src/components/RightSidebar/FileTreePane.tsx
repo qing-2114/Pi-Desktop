@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import type { GitChangeStatus, WorkspaceFileEntry } from '@shared/protocol'
 import { getDesktopAPI } from '@/services/desktop-client'
+import { PI_INTERNAL_FILE_MIME } from '@/utils/clipboard'
 
 const MOCK_TREE: WorkspaceFileEntry[] = [
   {
@@ -293,6 +294,15 @@ export function FileTreePane({
         <button
           key={entry.path}
           type="button"
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.effectAllowed = 'copy'
+            e.dataTransfer.setData(
+              PI_INTERNAL_FILE_MIME,
+              JSON.stringify({ path: entry.path, name: entry.name })
+            )
+            e.dataTransfer.setData('text/plain', entry.path)
+          }}
           onClick={() => onSelectFile(entry)}
           title={entry.relativePath}
           style={{ paddingLeft: `${10 + depth * 12}px` }}

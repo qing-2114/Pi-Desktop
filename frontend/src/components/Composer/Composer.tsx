@@ -5,7 +5,9 @@ import {
   Image as ImageIcon,
   Layers,
   Paperclip,
+  Quote,
   Square,
+  Upload,
   X,
   Zap
 } from 'lucide-react'
@@ -30,6 +32,14 @@ import {
   THINKING_LEVEL_OPTIONS
 } from '@/services/slash-commands'
 import { formatTokens } from '@/utils/format'
+import {
+  extractDroppedAttachments,
+  filesToAttachments,
+  formatQuotedPrompt,
+  hasDraggableFiles,
+  readSystemClipboard,
+  registerComposerPasteTarget
+} from '@/utils/clipboard'
 import {
   InlineOptionPicker,
   type InlinePickerOption
@@ -95,12 +105,16 @@ export function Composer({
     settings,
     composerDraft: storeComposerDraft,
     composerAutoSubmitNonce,
+    composerQuotesBySession,
+    composerFocusNonce,
     inlinePickerMode,
     inlinePickerQuery,
     openInlinePicker,
     piDynamicCommands,
     setPiDynamicCommands,
     setComposerDraft: setStoreComposerDraft,
+    removeComposerQuote,
+    clearComposerQuotes,
     setSessionModel,
     setSessionThinking,
     pushToast
@@ -126,6 +140,7 @@ export function Composer({
     [isOverride, effectiveSessionId, setStoreComposerDraft]
   )
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [isDragOver, setIsDragOver] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [pickerIndex, setPickerIndex] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
@@ -136,10 +151,41 @@ export function Composer({
   )
 
   const composerWrapRef = useRef<HTMLDivElement>(null)
+  const composerCardRef = useRef<HTMLDivElement>(null)
+  const dragDepthRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const contextPopoverRef = useRef<HTMLDivElement>(null)
   const slashListRef = useRef<HTMLDivElement>(null)
+
+  const quoteSessionKey = effectiveSessionId || '__default__'
+  const quotedItems = composerQuotesBySession[quoteSessionKey] ?? []
+
+  const appendAttachments = useCallback((items: Attachment[]) => {
+    if (!items.length) return
+    setAttachments((prev) => [...prev, ...items])
+  }, [])
+
+  // Register this composer card for global right-click Paste (text / image / files)
+  useEffect(() => {
+    return registerComposerPasteTarget(composerCardRef.current, {
+      getTextarea: () => textareaRef.current,
+      onAttachments: appendAttachments
+    })
+  }, [appendAttachments])
+
+  // Focus textarea when a new quote is added for this session
+  const lastFocusNonceRef = useRef(composerFocusNonce)
+  useEffect(() => {
+    if (composerFocusNonce !== lastFocusNonceRef.current) {
+      lastFocusNonceRef.current = composerFocusNonce
+      if (quotedItems.length > 0) {
+        window.requestAnimationFrame(() => {
+          textareaRef.current?.focus()
+        })
+      }
+    }
+  }, [composerFocusNonce, quotedItems.length])
 
   const activeModelInfo = useMemo(() => {
     if (!session?.model) return undefined
@@ -571,10 +617,10 @@ export function Composer({
     streamMode: 'steer' | 'follow_up' = 'steer'
   ) => {
     const raw = (overrideText ?? composerDraft).trim()
-    if (!raw && attachments.length === 0) return
+    if (!raw && attachments.length === 0 && quotedItems.length === 0) return
     if (!session) return
 
-    // Check if it's a slash command
+    // Check if it's a slash command (only when no quotes are attached or explicitly invoking)
     if (raw.startsWith('/')) {
       const firstSpace = raw.search(/\s/)
       const cmdToken = firstSpace === -1 ? raw.slice(1) : raw.slice(1, firstSpace)
@@ -594,20 +640,28 @@ export function Composer({
     }
 
     const currentAttachments = [...attachments]
+    const finalText = formatQuotedPrompt(quotedItems, raw)
     setComposerDraft('')
     setAttachments([])
+    if (quotedItems.length > 0) {
+      clearComposerQuotes(quoteSessionKey)
+    }
     setSlashDismissed(false)
 
     if (isStreaming) {
       if (streamMode === 'follow_up') {
-        followUpSession(session.id, raw)
+        followUpSession(session.id, finalText)
       } else {
-        steerSession(session.id, raw)
+        steerSession(session.id, finalText)
       }
       return
     }
 
-    void sendPrompt(session.id, raw || '请查看我发送的附件', currentAttachments)
+    void sendPrompt(
+      session.id,
+      finalText || '请查看我发送的附件',
+      currentAttachments
+    )
   }
 
   // Handle plugin autoSubmit request (main session only)
@@ -772,58 +826,97 @@ export function Composer({
     }
   }
 
-  const handleFilePick = (files: FileList | null) => {
+  const handleFilePick = async (files: FileList | File[] | null) => {
     if (!files || files.length === 0) return
-    Array.from(files).forEach((file) => {
-      const isImg = file.type.startsWith('image/')
-      const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
-      if (isImg) {
-        const reader = new FileReader()
-        reader.onload = () => {
-          setAttachments((prev) => [
-            ...prev,
-            {
-              id,
-              kind: 'image',
-              name: file.name,
-              mimeType: file.type,
-              sizeBytes: file.size,
-              dataUrl: typeof reader.result === 'string' ? reader.result : undefined
-            }
-          ])
-        }
-        reader.readAsDataURL(file)
-      } else {
-        setAttachments((prev) => [
-          ...prev,
-          {
-            id,
-            kind: 'file',
-            name: file.name,
-            mimeType: file.type || 'text/plain',
-            sizeBytes: file.size
-          }
-        ])
-      }
-    })
+    const next = await filesToAttachments(files)
+    if (next.length > 0) {
+      appendAttachments(next)
+    }
   }
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const items = e.clipboardData?.items
-    if (!items) return
     const pastedFiles: File[] = []
-    for (const item of Array.from(items)) {
-      if (item.kind === 'file') {
-        const f = item.getAsFile()
-        if (f) pastedFiles.push(f)
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile()
+          if (f) pastedFiles.push(f)
+        }
       }
     }
+
     if (pastedFiles.length > 0) {
-      const dt = new DataTransfer()
-      pastedFiles.forEach((f) => dt.items.add(f))
-      handleFilePick(dt.files)
-      pushToast(`已粘贴 ${pastedFiles.length} 个附件`, 'info')
+      const plainText = e.clipboardData?.getData('text/plain') ?? ''
+      if (!plainText) {
+        e.preventDefault()
+      }
+      void filesToAttachments(pastedFiles).then((next) => {
+        if (next.length > 0) {
+          appendAttachments(next)
+          pushToast(`已粘贴 ${next.length} 个附件`, 'info')
+        }
+      })
+      return
     }
+
+    // Fallback for OS File Explorer copy (e.g. multiple files on Windows) where Chromium clipboardData is empty
+    const plainText = e.clipboardData?.getData('text/plain') ?? ''
+    if (!plainText && getDesktopAPI()?.clipboard?.read) {
+      void readSystemClipboard().then((payload) => {
+        if (
+          (payload.kind === 'files' || payload.kind === 'image') &&
+          payload.attachments &&
+          payload.attachments.length > 0
+        ) {
+          appendAttachments(payload.attachments)
+          const label = payload.kind === 'image' ? '图片' : '文件'
+          pushToast(`已粘贴 ${payload.attachments.length} 个${label}附件`, 'info')
+        }
+      })
+    }
+  }
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current += 1
+    setIsDragOver(true)
+  }
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'copy'
+    if (!isDragOver) setIsDragOver(true)
+  }
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false)
+    }
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current = 0
+    setIsDragOver(false)
+    const dt = e.dataTransfer
+    void extractDroppedAttachments(dt).then((dropped) => {
+      if (dropped.length > 0) {
+        appendAttachments(dropped)
+        pushToast(`已添加 ${dropped.length} 个拖拽附件`, 'info')
+        textareaRef.current?.focus()
+      }
+    })
   }
 
   return (
@@ -965,7 +1058,62 @@ export function Composer({
         )}
 
         {/* Composer Card */}
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)] focus-within:shadow-sm">
+        <div
+          ref={composerCardRef}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`relative rounded-2xl border transition-colors ${
+            isDragOver
+              ? 'border-[var(--accent)] bg-[var(--bg-canvas)] ring-2 ring-[var(--accent-soft)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)] focus-within:shadow-sm'
+          }`}
+        >
+          {/* Drag-and-Drop Overlay */}
+          {isDragOver && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--bg-canvas)]/88 backdrop-blur-[2px]">
+              <div className="inline-flex items-center gap-2 rounded-xl border border-dashed border-[var(--accent-border)] bg-[var(--bg-elevated)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] shadow-sm">
+                <Upload className="h-4 w-4 text-[var(--accent)]" />
+                <span>松开鼠标添加文件或图片附件</span>
+              </div>
+            </div>
+          )}
+
+          {/* Quoted Snippets Strip */}
+          {quotedItems.length > 0 && (
+            <div className="space-y-1.5 border-b border-[var(--border-subtle)] px-3.5 pt-2.5 pb-2">
+              {quotedItems.map((q) => (
+                <div
+                  key={q.id}
+                  title={q.text}
+                  className="group flex items-start gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs"
+                >
+                  <Quote className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                  <div className="min-w-0 flex-1">
+                    {q.source && (
+                      <div className="mb-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                        {q.source}
+                      </div>
+                    )}
+                    <div className="line-clamp-2 whitespace-pre-wrap break-words text-[12px] leading-snug text-[var(--text-secondary)]">
+                      {q.text}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="移除引用"
+                    title="移除引用"
+                    onClick={() => removeComposerQuote(quoteSessionKey, q.id)}
+                    className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {/* Attachments Strip */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] px-3.5 pt-3 pb-2.5">
@@ -1036,7 +1184,7 @@ export function Composer({
                 multiple
                 className="hidden"
                 onChange={(e) => {
-                  handleFilePick(e.target.files)
+                  void handleFilePick(e.target.files)
                   e.target.value = ''
                 }}
               />
@@ -1159,7 +1307,11 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => void executeSubmit()}
-                  disabled={!composerDraft.trim() && attachments.length === 0}
+                  disabled={
+                    !composerDraft.trim() &&
+                    attachments.length === 0 &&
+                    quotedItems.length === 0
+                  }
                   title="发送消息"
                   aria-label="发送消息"
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[var(--accent)] text-[var(--accent-foreground)] transition-colors hover:bg-[var(--accent-hover)] disabled:opacity-35"

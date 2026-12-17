@@ -2,6 +2,7 @@ import { existsSync, openSync, closeSync, readSync, readdirSync, readFileSync, s
 import { basename, extname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
+  Attachment,
   PreviewFileKind,
   WorkspaceFileContent,
   WorkspaceFileEntry
@@ -346,5 +347,93 @@ export function readFileForPreview(
     sizeBytes,
     content: buf.toString('utf-8'),
     truncated
+  }
+}
+
+const FILE_MIME_BY_EXT: Record<string, string> = {
+  ...IMAGE_MIME,
+  pdf: 'application/pdf',
+  json: 'application/json',
+  md: 'text/markdown',
+  mdx: 'text/markdown',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  html: 'text/html',
+  htm: 'text/html',
+  css: 'text/css',
+  js: 'text/javascript',
+  mjs: 'text/javascript',
+  cjs: 'text/javascript',
+  ts: 'text/typescript',
+  tsx: 'text/typescript',
+  xml: 'application/xml',
+  zip: 'application/zip',
+  doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  ppt: 'application/vnd.ms-powerpoint',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+}
+
+export function readFileAsAttachment(
+  targetPath: string,
+  baseDir?: string
+): Attachment | null {
+  const resolved = resolveLocalTargetPath(targetPath, baseDir)
+  if (!resolved || !existsSync(resolved)) {
+    return null
+  }
+  let stat
+  try {
+    stat = statSync(resolved)
+  } catch {
+    return null
+  }
+
+  const name = basename(resolved) || resolved
+  const id = `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+
+  if (stat.isDirectory()) {
+    return {
+      id,
+      kind: 'file',
+      name,
+      path: resolved,
+      mimeType: 'inode/directory',
+      sizeBytes: 0
+    }
+  }
+
+  const ext = extname(resolved).replace(/^\./, '').toLowerCase()
+  const imageMime = IMAGE_MIME[ext]
+  if (imageMime) {
+    let dataUrl: string | undefined
+    if (stat.size <= MAX_IMAGE_BYTES) {
+      try {
+        const raw = readFileSync(resolved)
+        dataUrl = `data:${imageMime};base64,${raw.toString('base64')}`
+      } catch {
+        // leave dataUrl undefined; path is still preserved
+      }
+    }
+    return {
+      id,
+      kind: 'image',
+      name,
+      path: resolved,
+      mimeType: imageMime,
+      sizeBytes: stat.size,
+      dataUrl
+    }
+  }
+
+  return {
+    id,
+    kind: 'file',
+    name,
+    path: resolved,
+    mimeType: FILE_MIME_BY_EXT[ext] ?? 'application/octet-stream',
+    sizeBytes: stat.size
   }
 }

@@ -28,6 +28,7 @@ import { editUserMessage } from '@/services/session-runtime'
 import { PiLogo } from '@/components/common/PiLogo'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from './ProcessGroup'
+import { SelectionQuoteBar } from './SelectionQuoteBar'
 import { formatElapsedDuration, formatMessageTime } from '@/utils/format'
 
 async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -722,6 +723,8 @@ export function ChatView({ sessionOverride }: { sessionOverride?: SessionDetail 
       <div
         ref={scrollRef}
         onScroll={handleScroll}
+        data-quote-area="chat"
+        data-quote-session-id={effectiveSessionId}
         className="flex-1 overflow-y-auto px-4 sm:px-6"
       >
         <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col py-6">
@@ -760,6 +763,12 @@ export function ChatView({ sessionOverride }: { sessionOverride?: SessionDetail 
           )}
         </div>
       </div>
+
+      {/* Floating Selection Toolbar: Quote / Side Chat / Copy */}
+      <SelectionQuoteBar
+        containerRef={scrollRef}
+        sessionId={effectiveSessionId}
+      />
 
       {/* Floating Scroll to Bottom Button */}
       {showScrollBtn && (

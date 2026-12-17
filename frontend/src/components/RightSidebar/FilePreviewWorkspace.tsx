@@ -936,7 +936,13 @@ export function FilePreviewWorkspace({
       {/* Split Main Area: Preview Canvas + Collapsible Right File Tree */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         {/* Main Document Canvas */}
-        <div className="min-w-0 flex-1 overflow-hidden">
+        <div
+          className="min-w-0 flex-1 overflow-hidden"
+          data-quote-area={activeTab ? 'file-preview' : undefined}
+          data-quote-source={
+            activeTab ? activeTab.relativePath || activeTab.title : undefined
+          }
+        >
           {!activeTab ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center select-none">
               <div className="flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]">

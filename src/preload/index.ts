@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import type {
   AppEvent,
   AppUpdateState,
@@ -153,7 +153,22 @@ const api: PiDesktopAPI = {
     listDir: (dirPath, rootDir) =>
       ipcRenderer.invoke('pi-desktop:fs:listDir', dirPath, rootDir),
     readPreview: (targetPath, baseDir) =>
-      ipcRenderer.invoke('pi-desktop:fs:readPreview', targetPath, baseDir)
+      ipcRenderer.invoke('pi-desktop:fs:readPreview', targetPath, baseDir),
+    readAsAttachment: (targetPath, baseDir) =>
+      ipcRenderer.invoke('pi-desktop:fs:readAsAttachment', targetPath, baseDir),
+    getPathForFile: (file) => {
+      try {
+        return webUtils.getPathForFile(file) || ''
+      } catch {
+        return ''
+      }
+    }
+  },
+
+  clipboard: {
+    read: () => ipcRenderer.invoke('pi-desktop:clipboard:read'),
+    writeText: (text) =>
+      ipcRenderer.invoke('pi-desktop:clipboard:writeText', text)
   },
 
   git: {

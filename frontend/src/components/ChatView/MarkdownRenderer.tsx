@@ -358,6 +358,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
                 }}
                 onContextMenu={(e) => {
                   onContextMenu?.(e)
+                  if (window.getSelection()?.toString().trim()) return
                   if (isLocal) {
                     e.preventDefault()
                     e.stopPropagation()
@@ -424,6 +425,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
                   isFilePath
                     ? (e) => {
                         onContextMenu?.(e)
+                        if (window.getSelection()?.toString().trim()) return
                         e.preventDefault()
                         e.stopPropagation()
                         openFileContextMenu({

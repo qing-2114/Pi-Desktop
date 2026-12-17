@@ -15,6 +15,7 @@ import type {
   ModelProvider,
   ProviderApiFormat,
   ProviderModelConfig,
+  QuotedTextItem,
   RuntimeInfo,
   SessionDetail,
   SessionStatus,
@@ -220,6 +221,8 @@ interface AppState {
   toasts: ToastNotice[]
   composerDraft: string
   composerAutoSubmitNonce: number
+  composerQuotesBySession: Record<string, QuotedTextItem[]>
+  composerFocusNonce: number
   streamingDeliveryMode: 'steer' | 'follow_up'
   followUpQueue: Record<string, string[]>
 
@@ -264,6 +267,12 @@ interface AppState {
   refreshModelsFromBackend: () => Promise<ModelInfo[]>
   setComposerDraft: (text: string) => void
   insertComposerPrompt: (text: string, autoSubmit?: boolean) => void
+  addComposerQuote: (
+    text: string,
+    opts?: { sessionId?: string; source?: string }
+  ) => void
+  removeComposerQuote: (sessionId: string, quoteId: string) => void
+  clearComposerQuotes: (sessionId: string) => void
   setStreamingDeliveryMode: (mode: 'steer' | 'follow_up') => void
 
   // Toasts
@@ -381,6 +390,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   toasts: [],
   composerDraft: '',
   composerAutoSubmitNonce: 0,
+  composerQuotesBySession: {},
+  composerFocusNonce: 0,
   streamingDeliveryMode: 'steer',
   followUpQueue: {},
 
@@ -1147,6 +1158,49 @@ export const useAppStore = create<AppState>((set, get) => ({
         ? s.composerAutoSubmitNonce + 1
         : s.composerAutoSubmitNonce
     })),
+  addComposerQuote: (text, opts) => {
+    const clean = text.trim()
+    if (!clean) return
+    set((s) => {
+      const targetSessionId = opts?.sessionId || s.activeSessionId || '__default__'
+      const existing = s.composerQuotesBySession[targetSessionId] ?? []
+      if (existing.some((q) => q.text === clean)) {
+        return { composerFocusNonce: s.composerFocusNonce + 1 }
+      }
+      const nextItem: QuotedTextItem = {
+        id: `quote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: clean,
+        source: opts?.source
+      }
+      return {
+        composerQuotesBySession: {
+          ...s.composerQuotesBySession,
+          [targetSessionId]: [...existing, nextItem]
+        },
+        composerFocusNonce: s.composerFocusNonce + 1
+      }
+    })
+  },
+  removeComposerQuote: (sessionId, quoteId) =>
+    set((s) => {
+      const existing = s.composerQuotesBySession[sessionId]
+      if (!existing) return s
+      const next = existing.filter((q) => q.id !== quoteId)
+      const nextMap = { ...s.composerQuotesBySession }
+      if (next.length === 0) {
+        delete nextMap[sessionId]
+      } else {
+        nextMap[sessionId] = next
+      }
+      return { composerQuotesBySession: nextMap }
+    }),
+  clearComposerQuotes: (sessionId) =>
+    set((s) => {
+      if (!s.composerQuotesBySession[sessionId]) return s
+      const nextMap = { ...s.composerQuotesBySession }
+      delete nextMap[sessionId]
+      return { composerQuotesBySession: nextMap }
+    }),
   setStreamingDeliveryMode: (streamingDeliveryMode) =>
     set({ streamingDeliveryMode }),
 

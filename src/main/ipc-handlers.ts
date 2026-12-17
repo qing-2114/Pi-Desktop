@@ -27,8 +27,13 @@ import {
 import { terminalService } from './terminal-service'
 import { updaterService } from './updater-service'
 import {
+  readClipboardPayload,
+  writeClipboardText
+} from './clipboard-service'
+import {
   listDirectoryEntries,
   listWorkspaceTree,
+  readFileAsAttachment,
   readFileForPreview,
   resolveLocalTargetPath
 } from './workspace-fs'
@@ -481,6 +486,21 @@ export function registerIpcHandlers(
     'pi-desktop:fs:readPreview',
     (_e, targetPath: string, baseDir?: string) =>
       readFileForPreview(targetPath, baseDir)
+  )
+
+  ipcMain.handle(
+    'pi-desktop:fs:readAsAttachment',
+    (_e, targetPath: string, baseDir?: string) =>
+      readFileAsAttachment(targetPath, baseDir)
+  )
+
+  // ============================================================================
+  // clipboard.* (System Clipboard Text / Image / Explorer Files)
+  // ============================================================================
+  ipcMain.handle('pi-desktop:clipboard:read', () => readClipboardPayload())
+
+  ipcMain.handle('pi-desktop:clipboard:writeText', (_e, text: string) =>
+    writeClipboardText(text ?? '')
   )
 
   // ============================================================================

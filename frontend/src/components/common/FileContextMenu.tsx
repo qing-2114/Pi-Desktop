@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, FolderOpen, PanelRight } from 'lucide-react'
+import { closeWorkspaceContextMenu } from '@/components/common/WorkspaceContextMenu'
 import { getDesktopAPI } from '@/services/desktop-client'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
@@ -17,6 +18,7 @@ type MenuListener = (req: FileContextMenuRequest | null) => void
 const listeners = new Set<MenuListener>()
 
 export function openFileContextMenu(req: FileContextMenuRequest): void {
+  closeWorkspaceContextMenu()
   for (const listener of listeners) {
     listener(req)
   }

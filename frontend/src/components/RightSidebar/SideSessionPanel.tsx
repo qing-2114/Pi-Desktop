@@ -1,15 +1,21 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowUp,
+  FileCode,
+  Image as ImageIcon,
   Layers,
   Link2,
   MessageSquare,
+  Paperclip,
+  Quote,
   RotateCcw,
   Sparkles,
-  Square
+  Square,
+  Upload,
+  X
 } from 'lucide-react'
-import type { AssistantMessage, ChatMessage } from '@/types/models'
+import type { AssistantMessage, Attachment, ChatMessage } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getDesktopAPI } from '@/services/desktop-client'
@@ -21,7 +27,16 @@ import {
 } from '@/services/session-runtime'
 import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from '@/components/ChatView/ProcessGroup'
+import { SelectionQuoteBar } from '@/components/ChatView/SelectionQuoteBar'
 import { ModelThinkingControl } from '@/components/Composer/ModelThinkingControl'
+import {
+  extractDroppedAttachments,
+  filesToAttachments,
+  formatQuotedPrompt,
+  hasDraggableFiles,
+  readSystemClipboard,
+  registerComposerPasteTarget
+} from '@/utils/clipboard'
 
 type Segment =
   | { kind: 'process'; id: string; blocks: ProcessStepBlock[] }
@@ -64,8 +79,46 @@ function CompactMessage({
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end">
-        <div className="max-w-[88%] rounded-2xl rounded-tr-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)] whitespace-pre-wrap break-words">
-          {msg.content}
+        <div className="max-w-[88%] rounded-2xl rounded-tr-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)]">
+          <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {msg.attachments.map((att) => (
+                <button
+                  key={att.id}
+                  type="button"
+                  onClick={() => {
+                    if (att.kind === 'image' && att.dataUrl) {
+                      useRightPanelStore.getState().openImagePreview({
+                        title: att.name,
+                        src: att.dataUrl,
+                        filePath: att.path
+                      })
+                    } else if (att.path) {
+                      void useRightPanelStore
+                        .getState()
+                        .openFilePreview(att.path, { baseDir: cwd })
+                    }
+                  }}
+                  title="点击预览附件"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                >
+                  {att.kind === 'image' && att.dataUrl ? (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="h-4 w-4 rounded object-cover"
+                    />
+                  ) : att.kind === 'image' ? (
+                    <ImageIcon className="h-3 w-3 text-[var(--accent)]" />
+                  ) : (
+                    <FileCode className="h-3 w-3 text-[var(--accent)]" />
+                  )}
+                  <span className="max-w-[130px] truncate">{att.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     )
@@ -145,27 +198,73 @@ const QUICK_PROMPTS = [
 ]
 
 export function SideSessionPanel() {
-  const { sessions, activeSessionId, models } = useAppStore()
+  const { sessions, activeSessionId, models, pushToast } = useAppStore()
   const {
     sideSessionsByParent,
+    sideQuotesByParent,
+    sideFocusNonce,
     ensureSideSession,
     resetSideSession,
     setSideSessionModel,
     setSideSessionThinking,
-    sendMockSidePrompt
+    sendMockSidePrompt,
+    removeSideQuote,
+    clearSideQuotes
   } = useRightPanelStore()
 
   const mainSession = activeSessionId ? sessions[activeSessionId] : undefined
   const sideSession = activeSessionId
     ? sideSessionsByParent[activeSessionId]
     : undefined
+  const parentQuoteKey = activeSessionId || '__default__'
+  const quotedItems = sideQuotesByParent[parentQuoteKey] ?? []
 
   const [modelOpen, setModelOpen] = useState(false)
   const [draft, setDraft] = useState('')
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [isDragOver, setIsDragOver] = useState(false)
   const [submitting, setSubmitting] = useState(false)
 
+  const messagesScrollRef = useRef<HTMLDivElement>(null)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const composerCardRef = useRef<HTMLDivElement>(null)
+  const dragDepthRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
+
+  const appendAttachments = useCallback((items: Attachment[]) => {
+    if (!items.length) return
+    setAttachments((prev) => [...prev, ...items])
+  }, [])
+
+  // Register side-chat composer card for right-click Paste (text / image / files)
+  useEffect(() => {
+    return registerComposerPasteTarget(composerCardRef.current, {
+      getTextarea: () => textareaRef.current,
+      onAttachments: appendAttachments
+    })
+  }, [appendAttachments])
+
+  // Focus textarea whenever text is quoted into SideSessionPanel
+  const lastSideFocusNonceRef = useRef(sideFocusNonce)
+  useEffect(() => {
+    if (sideFocusNonce !== lastSideFocusNonceRef.current) {
+      lastSideFocusNonceRef.current = sideFocusNonce
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus()
+      })
+    }
+  }, [sideFocusNonce])
+
+  // Also focus textarea on mount if quotes are already waiting
+  useEffect(() => {
+    if (quotedItems.length > 0) {
+      window.requestAnimationFrame(() => {
+        textareaRef.current?.focus()
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'auto' })
@@ -187,15 +286,26 @@ export function SideSessionPanel() {
     overrideText?: string,
     streamMode: 'steer' | 'follow_up' = 'steer'
   ) => {
-    const clean = (overrideText ?? draft).trim()
-    if (!clean || !mainSession || submitting) return
+    const raw = (overrideText ?? draft).trim()
+    const useQuotes = overrideText === undefined ? quotedItems : []
+    const currentAttachments = overrideText === undefined ? [...attachments] : []
+    if (!raw && currentAttachments.length === 0 && useQuotes.length === 0) return
+    if (!mainSession || submitting) return
 
+    const finalText = formatQuotedPrompt(useQuotes, raw)
     setDraft('')
+    if (overrideText === undefined) {
+      setAttachments([])
+      if (useQuotes.length > 0) {
+        clearSideQuotes(parentQuoteKey)
+      }
+    }
     setSubmitting(true)
     try {
+      const promptText = finalText || '请查看我发送的附件'
       const api = getDesktopAPI()
       if (!api) {
-        await sendMockSidePrompt(mainSession, clean)
+        await sendMockSidePrompt(mainSession, promptText, currentAttachments)
         return
       }
 
@@ -204,16 +314,98 @@ export function SideSessionPanel() {
 
       if (isStreaming && target.id === sideSession?.id) {
         if (streamMode === 'follow_up') {
-          await followUpSession(target.id, clean)
+          await followUpSession(target.id, promptText)
         } else {
-          await steerSession(target.id, clean)
+          await steerSession(target.id, promptText)
         }
         return
       }
-      await sendPrompt(target.id, clean)
+      await sendPrompt(target.id, promptText, currentAttachments)
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = e.clipboardData?.items
+    const pastedFiles: File[] = []
+    if (items) {
+      for (const item of Array.from(items)) {
+        if (item.kind === 'file') {
+          const f = item.getAsFile()
+          if (f) pastedFiles.push(f)
+        }
+      }
+    }
+
+    if (pastedFiles.length > 0) {
+      const plainText = e.clipboardData?.getData('text/plain') ?? ''
+      if (!plainText) e.preventDefault()
+      void filesToAttachments(pastedFiles).then((next) => {
+        if (next.length > 0) {
+          appendAttachments(next)
+          pushToast(`已粘贴 ${next.length} 个附件`, 'info')
+        }
+      })
+      return
+    }
+
+    const plainText = e.clipboardData?.getData('text/plain') ?? ''
+    if (!plainText && getDesktopAPI()?.clipboard?.read) {
+      void readSystemClipboard().then((payload) => {
+        if (
+          (payload.kind === 'files' || payload.kind === 'image') &&
+          payload.attachments &&
+          payload.attachments.length > 0
+        ) {
+          appendAttachments(payload.attachments)
+          const label = payload.kind === 'image' ? '图片' : '文件'
+          pushToast(`已粘贴 ${payload.attachments.length} 个${label}附件`, 'info')
+        }
+      })
+    }
+  }
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current += 1
+    setIsDragOver(true)
+  }
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'copy'
+    if (!isDragOver) setIsDragOver(true)
+  }
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false)
+    }
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current = 0
+    setIsDragOver(false)
+    const dt = e.dataTransfer
+    void extractDroppedAttachments(dt).then((dropped) => {
+      if (dropped.length > 0) {
+        appendAttachments(dropped)
+        pushToast(`已添加 ${dropped.length} 个拖拽附件`, 'info')
+        textareaRef.current?.focus()
+      }
+    })
   }
 
   const handleSelectModel = async (m: (typeof models)[number]) => {
@@ -269,7 +461,12 @@ export function SideSessionPanel() {
       </div>
 
       {/* Messages Area */}
-      <div className="flex-1 overflow-y-auto px-3.5 py-4">
+      <div
+        ref={messagesScrollRef}
+        data-quote-area="side-chat"
+        data-quote-session-id={activeSessionId || undefined}
+        className="flex-1 overflow-y-auto px-3.5 py-4"
+      >
         {!sideSession || sideSession.messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-3.5 text-center select-none">
             <div className="flex h-10 w-10 items-center justify-center rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]">
@@ -313,15 +510,111 @@ export function SideSessionPanel() {
         )}
       </div>
 
+      {/* Selection Floating Bar for Side Messages */}
+      <SelectionQuoteBar
+        containerRef={messagesScrollRef}
+        sessionId={activeSessionId || undefined}
+      />
+
       {/* Compact Composer */}
       <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
-        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)]">
+        <div
+          ref={composerCardRef}
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className={`relative rounded-xl border transition-colors ${
+            isDragOver
+              ? 'border-[var(--accent)] bg-[var(--bg-canvas)] ring-2 ring-[var(--accent-soft)]'
+              : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)]'
+          }`}
+        >
+          {isDragOver && (
+            <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-xl bg-[var(--bg-canvas)]/88 backdrop-blur-[2px]">
+              <div className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-[var(--accent-border)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--text-primary)] shadow-sm">
+                <Upload className="h-3.5 w-3.5 text-[var(--accent)]" />
+                <span>松开添加附件</span>
+              </div>
+            </div>
+          )}
+
+          {/* Quoted Snippets Strip */}
+          {quotedItems.length > 0 && (
+            <div className="space-y-1.5 border-b border-[var(--border-subtle)] px-2.5 pt-2 pb-1.5">
+              {quotedItems.map((q) => (
+                <div
+                  key={q.id}
+                  title={q.text}
+                  className="flex items-start gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1.5 text-[11.5px]"
+                >
+                  <Quote className="mt-0.5 h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                  <div className="min-w-0 flex-1">
+                    {q.source && (
+                      <div className="mb-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
+                        {q.source}
+                      </div>
+                    )}
+                    <div className="line-clamp-2 whitespace-pre-wrap break-words leading-snug text-[var(--text-secondary)]">
+                      {q.text}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="移除引用"
+                    title="移除引用"
+                    onClick={() => removeSideQuote(parentQuoteKey, q.id)}
+                    className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Attachments Strip */}
+          {attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 border-b border-[var(--border-subtle)] px-2.5 pt-2 pb-1.5">
+              {attachments.map((att) => (
+                <div
+                  key={att.id}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
+                >
+                  {att.kind === 'image' && att.dataUrl ? (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="h-4 w-4 rounded object-cover"
+                    />
+                  ) : att.kind === 'image' ? (
+                    <ImageIcon className="h-3 w-3 text-[var(--accent)]" />
+                  ) : (
+                    <FileCode className="h-3 w-3 text-[var(--accent)]" />
+                  )}
+                  <span className="max-w-[120px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除附件 ${att.name}`}
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                    }
+                    className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={2}
             value={draft}
             disabled={!mainSession}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={(e) => {
               if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                 const isMod = e.ctrlKey || e.metaKey
@@ -344,13 +637,36 @@ export function SideSessionPanel() {
             placeholder={
               isStreaming
                 ? '运行中：Enter 插话，Ctrl+Enter 排队追问...'
-                : '基于主会话上下文临时提问... (Enter 发送，不存入项目列表)'
+                : '基于主会话上下文临时提问... (支持粘贴图片/文件或拖拽附件)'
             }
             className="block max-h-36 w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
           <div className="flex items-center justify-between gap-2 px-2 pb-2 pt-0.5">
-            <div className="text-[10.5px] text-[var(--text-muted)]">
-              临时询问 · 同步主会话上下文
+            <div className="flex items-center gap-1.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  const files = e.target.files
+                  if (files && files.length > 0) {
+                    void filesToAttachments(files).then(appendAttachments)
+                  }
+                  e.target.value = ''
+                }}
+              />
+              <button
+                type="button"
+                disabled={!mainSession}
+                onClick={() => fileInputRef.current?.click()}
+                title="添加文件或图片附件"
+                aria-label="添加文件或图片附件"
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-35"
+              >
+                <Paperclip className="h-3 w-3" />
+                <span>附件</span>
+              </button>
             </div>
             <div className="flex items-center gap-1.5">
               {mainSession && (
@@ -377,7 +693,13 @@ export function SideSessionPanel() {
               ) : (
                 <button
                   type="button"
-                  disabled={!draft.trim() || !mainSession || submitting}
+                  disabled={
+                    (!draft.trim() &&
+                      attachments.length === 0 &&
+                      quotedItems.length === 0) ||
+                    !mainSession ||
+                    submitting
+                  }
                   onClick={() => void handleSubmit()}
                   title="发送侧边询问"
                   aria-label="发送侧边询问"

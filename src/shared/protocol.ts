@@ -387,6 +387,12 @@ export interface AppUpdateState {
   message?: string
 }
 
+export interface ClipboardReadResult {
+  kind: 'files' | 'image' | 'text' | 'empty'
+  text?: string
+  attachments?: Attachment[]
+}
+
 // ============================================================================
 // 3. Preload 暴露给 Renderer 的总契约（window.piDesktop）
 // ============================================================================
@@ -491,6 +497,13 @@ export interface PiDesktopAPI {
     ): Promise<WorkspaceFileEntry[]>
     listDir(dirPath: string, rootDir?: string): Promise<WorkspaceFileEntry[]>
     readPreview(targetPath: string, baseDir?: string): Promise<WorkspaceFileContent>
+    readAsAttachment(targetPath: string, baseDir?: string): Promise<Attachment | null>
+    getPathForFile(file: File): string
+  }
+
+  clipboard: {
+    read(): Promise<ClipboardReadResult>
+    writeText(text: string): Promise<void>
   }
 
   git: {

@@ -116,6 +116,12 @@ export interface Attachment {
   sizeBytes?: number
 }
 
+export interface QuotedTextItem {
+  id: string
+  text: string
+  source?: string
+}
+
 export type ToolCallStatus = 'running' | 'success' | 'error' | 'aborted'
 
 export interface ToolCallBlock {

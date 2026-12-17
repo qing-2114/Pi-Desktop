@@ -8,8 +8,10 @@ import type {
 import type {
   AssistantBlock,
   AssistantMessage,
+  Attachment,
   ChatMessage,
   ModelInfo,
+  QuotedTextItem,
   SessionDetail,
   SystemNoticeMessage,
   ThinkingLevel
@@ -132,6 +134,8 @@ export interface RightPanelState {
 
   // Ephemeral Side Inquiry Sessions (keyed by parent main sessionId, never stored in workspace/sidebar)
   sideSessionsByParent: Record<string, SessionDetail>
+  sideQuotesByParent: Record<string, QuotedTextItem[]>
+  sideFocusNonce: number
 
   // Browser
   browserUrl: string
@@ -178,7 +182,17 @@ export interface RightPanelState {
   setSideSessionThinking: (parentSessionId: string, level: ThinkingLevel) => void
   applySideDeltaBatch: (deltas: PendingDeltaItem[]) => void
   applySideBackendEvent: (event: AppEvent) => void
-  sendMockSidePrompt: (parentSession: SessionDetail, text: string) => Promise<void>
+  sendMockSidePrompt: (
+    parentSession: SessionDetail,
+    text: string,
+    attachments?: Attachment[]
+  ) => Promise<void>
+  quoteToSideChat: (
+    text: string,
+    opts?: { parentSessionId?: string; source?: string }
+  ) => void
+  removeSideQuote: (parentSessionId: string, quoteId: string) => void
+  clearSideQuotes: (parentSessionId: string) => void
 
   // Browser Actions
   navigateBrowser: (url: string, openPanel?: boolean) => void
@@ -200,6 +214,8 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
   gitShowStaged: false,
 
   sideSessionsByParent: {},
+  sideQuotesByParent: {},
+  sideFocusNonce: 0,
 
   browserUrl: 'http://localhost:5173',
   browserNavNonce: 0,
@@ -968,7 +984,7 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
     }
   },
 
-  sendMockSidePrompt: async (parentSession, text) => {
+  sendMockSidePrompt: async (parentSession, text, attachments) => {
     const side = await get().ensureSideSession(parentSession)
     if (!side) return
     const nowTs = Date.now()
@@ -976,6 +992,7 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
       id: `side-u-${nowTs}`,
       role: 'user',
       content: text,
+      attachments: attachments?.length ? attachments : undefined,
       createdAt: nowTs
     }
     const asstMsg: AssistantMessage = {
@@ -1008,6 +1025,60 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
       }
     })
   },
+
+  quoteToSideChat: (text, opts) => {
+    const clean = text.trim()
+    if (!clean) return
+    const parentId =
+      opts?.parentSessionId || useAppStore.getState().activeSessionId || '__default__'
+    saveOpen(true)
+    set((s) => {
+      const existing = s.sideQuotesByParent[parentId] ?? []
+      if (existing.some((q) => q.text === clean)) {
+        return {
+          open: true,
+          activeMode: 'side-chat',
+          sideFocusNonce: s.sideFocusNonce + 1
+        }
+      }
+      const nextItem: QuotedTextItem = {
+        id: `squote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: clean,
+        source: opts?.source
+      }
+      return {
+        open: true,
+        activeMode: 'side-chat',
+        sideQuotesByParent: {
+          ...s.sideQuotesByParent,
+          [parentId]: [...existing, nextItem]
+        },
+        sideFocusNonce: s.sideFocusNonce + 1
+      }
+    })
+  },
+
+  removeSideQuote: (parentSessionId, quoteId) =>
+    set((s) => {
+      const existing = s.sideQuotesByParent[parentSessionId]
+      if (!existing) return s
+      const next = existing.filter((q) => q.id !== quoteId)
+      const nextMap = { ...s.sideQuotesByParent }
+      if (next.length === 0) {
+        delete nextMap[parentSessionId]
+      } else {
+        nextMap[parentSessionId] = next
+      }
+      return { sideQuotesByParent: nextMap }
+    }),
+
+  clearSideQuotes: (parentSessionId) =>
+    set((s) => {
+      if (!s.sideQuotesByParent[parentSessionId]) return s
+      const nextMap = { ...s.sideQuotesByParent }
+      delete nextMap[parentSessionId]
+      return { sideQuotesByParent: nextMap }
+    }),
 
   navigateBrowser: (url, openPanel = true) => {
     const trimmed = url.trim()

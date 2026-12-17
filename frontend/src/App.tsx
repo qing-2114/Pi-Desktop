@@ -13,6 +13,8 @@ import { SessionTreeModal } from '@/components/SessionTree/SessionTreeModal'
 import { ToastStack } from '@/components/ExtensionUI/ToastStack'
 import { SettingsModal } from '@/components/Settings/SettingsModal'
 import { FileContextMenuHost } from '@/components/common/FileContextMenu'
+import { WorkspaceContextMenuHost } from '@/components/common/WorkspaceContextMenu'
+import { hasDraggableFiles } from '@/utils/clipboard'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getMainViews, isPluginEnabled } from '@/plugins/registry'
 import { createPluginContext } from '@/plugins/context'
@@ -132,6 +134,26 @@ export function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  // Prevent Electron/Chromium from navigating away when dropping OS files outside a drop zone
+  useEffect(() => {
+    const onDragOver = (e: DragEvent) => {
+      if (hasDraggableFiles(e.dataTransfer)) {
+        e.preventDefault()
+      }
+    }
+    const onDrop = (e: DragEvent) => {
+      if (hasDraggableFiles(e.dataTransfer)) {
+        e.preventDefault()
+      }
+    }
+    window.addEventListener('dragover', onDragOver)
+    window.addEventListener('drop', onDrop)
+    return () => {
+      window.removeEventListener('dragover', onDragOver)
+      window.removeEventListener('drop', onDrop)
+    }
+  }, [])
+
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {activeMainView ? (
@@ -211,6 +233,7 @@ export function App() {
       <SettingsModal />
       <AddWorkspaceModal />
       <FileContextMenuHost />
+      <WorkspaceContextMenuHost />
       <ToastStack />
     </div>
   )

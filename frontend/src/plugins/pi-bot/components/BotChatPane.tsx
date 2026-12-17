@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowRight,
   ArrowUp,
@@ -9,16 +9,21 @@ import {
   Clock,
   Cpu,
   Edit3,
+  FileCode,
   FileText,
   Hash,
+  Image as ImageIcon,
   Layers,
   Loader2,
   PanelRight,
+  Paperclip,
   RotateCcw,
   ScrollText,
   Sparkles,
   Square,
   Trash2,
+  Upload,
+  X,
   Zap
 } from 'lucide-react'
 import {
@@ -28,9 +33,17 @@ import {
   type BotProfile,
   type BotTimelineMessage
 } from '@shared/pi-bot-types'
+import type { Attachment } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
-import { isElectronRuntime } from '@/services/desktop-client'
+import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
 import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
+import {
+  extractDroppedAttachments,
+  filesToAttachments,
+  handleComposerPaste,
+  hasDraggableFiles,
+  registerComposerPasteTarget
+} from '@/utils/clipboard'
 import { buildMentionRegex, splitTextByMentions } from '@/utils/mentions'
 import { usePiBotStore } from '../pi-bot-store'
 import { BotAvatar } from './BotAvatar'
@@ -369,14 +382,23 @@ export function BotChatPane({
 
   const sendShortcut = useAppStore((s) => s.settings.sendShortcut)
   const models = useAppStore((s) => s.models)
+  const pushToast = useAppStore((s) => s.pushToast)
   const isElectron = isElectronRuntime()
 
   const [draft, setDraft] = useState('')
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [isDragOver, setIsDragOver] = useState(false)
+  const [previewImage, setPreviewImage] = useState<{ title: string; src: string } | null>(
+    null
+  )
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [rotating, setRotating] = useState(false)
   const endRef = useRef<HTMLDivElement>(null)
+  const composerCardRef = useRef<HTMLDivElement>(null)
+  const dragDepthRef = useRef(0)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   const isGroup = activeChatId.startsWith('group_')
   const activeBotId = !isGroup && activeChatId.startsWith('dm_') ? activeChatId.slice(3) : ''
@@ -470,6 +492,40 @@ export function BotChatPane({
     return '跟随应用默认'
   }, [activeBot, models])
 
+  const appendAttachments = useCallback((items: Attachment[]) => {
+    if (!items.length) return
+    setAttachments((prev) => [...prev, ...items])
+  }, [])
+
+  const hasActiveChat = Boolean(activeBot || activeGroup)
+
+  // Register this composer card for global right-click Paste (text / image / files)
+  useEffect(() => {
+    if (!hasActiveChat) return
+    return registerComposerPasteTarget(composerCardRef.current, {
+      getTextarea: () => textareaRef.current,
+      onAttachments: appendAttachments
+    })
+  }, [appendAttachments, hasActiveChat])
+
+  // Auto-resize textarea height (mirrors main Code Agent Composer)
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 196)}px`
+  }, [draft, activeChatId])
+
+  // Close image preview lightbox on Escape
+  useEffect(() => {
+    if (!previewImage) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImage(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [previewImage])
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [activeChatId, messages.length])
@@ -515,15 +571,93 @@ export function BotChatPane({
     }
   }
 
+  const handleFilePick = async (files: FileList | File[] | null) => {
+    if (!files || files.length === 0) return
+    const next = await filesToAttachments(files)
+    if (next.length > 0) {
+      appendAttachments(next)
+    }
+  }
+
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    handleComposerPaste(e, {
+      onAttachments: appendAttachments,
+      onToast: (msg) => pushToast(msg, 'info')
+    })
+  }
+
+  const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current += 1
+    setIsDragOver(true)
+  }
+
+  const handleDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    e.dataTransfer.dropEffect = 'copy'
+    if (!isDragOver) setIsDragOver(true)
+  }
+
+  const handleDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) {
+      setIsDragOver(false)
+    }
+  }
+
+  const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!hasDraggableFiles(e.dataTransfer)) return
+    e.preventDefault()
+    e.stopPropagation()
+    dragDepthRef.current = 0
+    setIsDragOver(false)
+    const dt = e.dataTransfer
+    void extractDroppedAttachments(dt).then((dropped) => {
+      if (dropped.length > 0) {
+        appendAttachments(dropped)
+        pushToast(`已添加 ${dropped.length} 个拖拽附件`, 'info')
+        textareaRef.current?.focus()
+      }
+    })
+  }
+
+  const handleOpenAttachment = (att: Attachment) => {
+    if (att.kind === 'image' && att.dataUrl) {
+      setPreviewImage({ title: att.name, src: att.dataUrl })
+      return
+    }
+    if (att.path) {
+      void getDesktopAPI()?.workspace?.openWithDefaultApp(att.path)
+    }
+  }
+
   const handleSend = async () => {
     const text = draft.trim()
-    if (!text) return
+    if (!text && attachments.length === 0) return
+    const currentAttachments = [...attachments]
     setDraft('')
+    setAttachments([])
     setMentionMenuOpen(false)
     if (isGroup && activeGroup) {
-      await sendGroupMessage(activeGroup.id, text)
+      await sendGroupMessage(
+        activeGroup.id,
+        text,
+        undefined,
+        currentAttachments.length > 0 ? currentAttachments : undefined
+      )
     } else if (activeBot) {
-      await sendDm(activeBot.id, text)
+      await sendDm(
+        activeBot.id,
+        text,
+        currentAttachments.length > 0 ? currentAttachments : undefined
+      )
     }
   }
 
@@ -803,20 +937,54 @@ export function BotChatPane({
               }
               if (msg.kind === 'user') {
                 const segments = splitTextByMentions(msg.content, mentionRegex)
+                const hasText = msg.content.trim().length > 0
+                const msgAttachments = msg.attachments ?? []
                 return (
                   <div key={msg.id} className="flex flex-col items-end">
                     <div className="mb-1 text-[10.5px] tabular-nums text-[var(--text-muted)]">
                       我 · {formatTimeHHMM(msg.createdAt)}
                     </div>
-                    <div className="max-w-[82%] rounded-2xl rounded-tr-md bg-[var(--accent)] px-3.5 py-2 text-[13.5px] leading-relaxed text-[var(--accent-foreground)] whitespace-pre-wrap">
-                      {segments.map((seg, idx) =>
-                        seg.isMention ? (
-                          <span key={idx} className="pi-mention-on-accent">
-                            {seg.text}
-                          </span>
-                        ) : (
-                          seg.text
-                        )
+                    <div className="max-w-[82%] rounded-2xl rounded-tr-md bg-[var(--accent)] px-3.5 py-2 text-[13.5px] leading-relaxed text-[var(--accent-foreground)]">
+                      {hasText && (
+                        <div className="whitespace-pre-wrap break-words">
+                          {segments.map((seg, idx) =>
+                            seg.isMention ? (
+                              <span key={idx} className="pi-mention-on-accent">
+                                {seg.text}
+                              </span>
+                            ) : (
+                              seg.text
+                            )
+                          )}
+                        </div>
+                      )}
+                      {msgAttachments.length > 0 && (
+                        <div
+                          className={`${hasText ? 'mt-2' : ''} flex flex-wrap gap-1.5`}
+                        >
+                          {msgAttachments.map((att) => (
+                            <button
+                              key={att.id}
+                              type="button"
+                              onClick={() => handleOpenAttachment(att)}
+                              title={att.path || att.name}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-black/15 px-2 py-1 text-xs text-[var(--accent-foreground)] transition-colors hover:bg-black/25"
+                            >
+                              {att.kind === 'image' && att.dataUrl ? (
+                                <img
+                                  src={att.dataUrl}
+                                  alt={att.name}
+                                  className="h-5 w-5 rounded object-cover"
+                                />
+                              ) : att.kind === 'image' ? (
+                                <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-90" />
+                              ) : (
+                                <FileCode className="h-3.5 w-3.5 shrink-0 opacity-90" />
+                              )}
+                              <span className="max-w-[160px] truncate">{att.name}</span>
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
                   </div>
@@ -870,12 +1038,71 @@ export function BotChatPane({
           )}
 
           {/* Unified Floating Composer Card */}
-          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-colors focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)] focus-within:shadow-sm">
+          <div
+            ref={composerCardRef}
+            onDragEnter={handleDragEnter}
+            onDragOver={handleDragOver}
+            onDragLeave={handleDragLeave}
+            onDrop={handleDrop}
+            className={`relative rounded-2xl border transition-colors ${
+              isDragOver
+                ? 'border-[var(--accent)] bg-[var(--bg-canvas)] ring-2 ring-[var(--accent-soft)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] focus-within:border-[var(--accent-border)] focus-within:bg-[var(--bg-canvas)] focus-within:shadow-sm'
+            }`}
+          >
+            {/* Drag-and-Drop Overlay */}
+            {isDragOver && (
+              <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-[var(--bg-canvas)]/88 backdrop-blur-[2px]">
+                <div className="inline-flex items-center gap-2 rounded-xl border border-dashed border-[var(--accent-border)] bg-[var(--bg-elevated)] px-4 py-2 text-xs font-medium text-[var(--text-primary)] shadow-sm">
+                  <Upload className="h-4 w-4 text-[var(--accent)]" />
+                  <span>松开鼠标添加文件或图片附件</span>
+                </div>
+              </div>
+            )}
+
+            {/* Attachments Strip */}
+            {attachments.length > 0 && (
+              <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] px-3.5 pt-3 pb-2.5">
+                {attachments.map((att) => (
+                  <div
+                    key={att.id}
+                    title={att.path || att.name}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                  >
+                    {att.kind === 'image' && att.dataUrl ? (
+                      <img
+                        src={att.dataUrl}
+                        alt={att.name}
+                        onClick={() => handleOpenAttachment(att)}
+                        className="h-5 w-5 cursor-pointer rounded object-cover"
+                      />
+                    ) : att.kind === 'image' ? (
+                      <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    ) : (
+                      <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    )}
+                    <span className="max-w-[150px] truncate">{att.name}</span>
+                    <button
+                      type="button"
+                      aria-label={`移除附件 ${att.name}`}
+                      onClick={() =>
+                        setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+                      }
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
             <textarea
               ref={textareaRef}
               rows={2}
               value={draft}
               onChange={(e) => handleDraftChange(e.target.value)}
+              onPaste={handlePaste}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return
                 if (e.key === 'Escape' && mentionMenuOpen) {
@@ -893,8 +1120,8 @@ export function BotChatPane({
               }}
               placeholder={
                 isGroup
-                  ? `在「${activeGroup?.name}」发言，键入 @ 指定 Bot…`
-                  : `给 ${activeBot?.name ?? 'Bot'} 发消息，键入 /new 开启新上下文…`
+                  ? `在「${activeGroup?.name}」发言，键入 @ 指定 Bot，支持粘贴或拖拽文件附件…`
+                  : `给 ${activeBot?.name ?? 'Bot'} 发消息，键入 /new 开启新上下文，支持粘贴或拖拽文件附件…`
               }
               className="block max-h-48 w-full resize-none bg-transparent px-4 pt-3 pb-2 text-sm leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
             />
@@ -902,6 +1129,25 @@ export function BotChatPane({
             {/* Bottom Action Toolbar inside card */}
             <div className="flex items-center justify-between gap-2 px-3 pb-2.5 pt-1">
               <div className="flex items-center gap-1">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleFilePick(e.target.files)
+                    e.target.value = ''
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  title="添加文件或图片附件"
+                  className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Paperclip className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">附件</span>
+                </button>
                 {isGroup && (
                   <button
                     type="button"
@@ -991,7 +1237,7 @@ export function BotChatPane({
                 ) : (
                   <button
                     type="button"
-                    disabled={!draft.trim()}
+                    disabled={!draft.trim() && attachments.length === 0}
                     onClick={() => void handleSend()}
                     title="发送消息"
                     aria-label="发送消息"
@@ -1005,6 +1251,43 @@ export function BotChatPane({
           </div>
         </div>
       </div>
+
+      {/* Lightweight Image Preview Lightbox */}
+      {previewImage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={previewImage.title}
+          onClick={() => setPreviewImage(null)}
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] max-w-[90vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-2.5">
+              <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+                {previewImage.title}
+              </span>
+              <button
+                type="button"
+                aria-label="关闭预览"
+                onClick={() => setPreviewImage(null)}
+                className="rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex items-center justify-center overflow-auto bg-black/20 p-3">
+              <img
+                src={previewImage.src}
+                alt={previewImage.title}
+                className="max-h-[78vh] max-w-[84vw] rounded-lg object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

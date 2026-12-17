@@ -208,14 +208,70 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
     },
 
     {
-      name: 'bot_memory_write',
-      label: '写入 Bot 长期记忆',
+      name: 'bot_memory_list',
+      label: '查询 Bot 长期记忆',
       description:
-        '将值得长期记住的用户偏好、关键事实或长期约定写入当前 Bot 的隔离记忆库（最多 256 条，单条 ≤ 300 字，自动去重）。',
+        '列出或按关键词检索当前 Bot 的长期记忆库（返回每条记忆的 id、content、tags、pinned、updatedAt），便于在更新或删除旧记忆前确认对应 id。',
       scope: 'pi-bot',
       parameters: {
         type: 'object',
         properties: {
+          query: {
+            type: 'string',
+            description: '可选检索关键词（匹配内容、标签或记忆 ID）；留空则按优先级返回最近记忆'
+          },
+          limit: {
+            type: 'number',
+            description: '返回条数上限（1..100，默认 30）'
+          }
+        }
+      },
+      async execute(args, toolCtx) {
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        if (!binding) return { content: '无法定位当前 Bot', isError: true }
+        const query = typeof args.query === 'string' ? args.query.trim() : undefined
+        const rawLimit = Number(args.limit)
+        const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 30
+        const allCount = deps.memory.listMemories(binding.botId).length
+        const matches = deps.memory.searchMemories(binding.botId, query, limit)
+        return {
+          content: JSON.stringify(
+            {
+              totalCount: allCount,
+              matchedCount: matches.length,
+              query: query || undefined,
+              memories: matches.map((m) => ({
+                id: m.id,
+                content: m.content,
+                tags: m.tags ?? [],
+                pinned: m.pinned,
+                confidence: m.confidence,
+                source: m.source,
+                updatedAt: new Date(m.updatedAt).toISOString()
+              }))
+            },
+            null,
+            2
+          ),
+          details: { totalCount: allCount, matchedCount: matches.length }
+        }
+      }
+    },
+
+    {
+      name: 'bot_memory_write',
+      label: '写入或更新 Bot 长期记忆',
+      description:
+        '将值得长期记住的用户偏好、关键事实或长期约定写入当前 Bot 的隔离记忆库（最多 256 条，单条 ≤ 300 字）。传入已有记忆的 id 可直接原地更新/修正旧记忆，避免新旧事实冲突。',
+      scope: 'pi-bot',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description:
+              '可选：要更新的已有记忆 ID（如 mem-12ab34cd，可从系统提示词或 bot_memory_list 获取）。传入后会原地更新该条目而非新增重复项'
+          },
           content: {
             type: 'string',
             description: '精炼的记忆内容（≤ 300 字）'
@@ -227,7 +283,7 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           },
           pinned: {
             type: 'boolean',
-            description: '是否置顶（置顶记忆会最优先注入上下文）'
+            description: '是否置顶（置顶记忆会最优先注入上下文且受保护不被自动清理）'
           }
         },
         required: ['content']
@@ -235,24 +291,108 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
       async execute(args, toolCtx) {
         const binding = deps.runtime.getBinding(toolCtx.sessionId)
         if (!binding) return { content: '无法定位当前 Bot', isError: true }
+        const id = typeof args.id === 'string' && args.id.trim() ? args.id.trim() : undefined
         const content = String(args.content ?? '').trim()
         if (!content) return { content: '记忆内容不能为空', isError: true }
         const tags = Array.isArray(args.tags)
           ? args.tags.map((t) => String(t).trim()).filter(Boolean)
           : undefined
+        const pinned = typeof args.pinned === 'boolean' ? args.pinned : undefined
+        const existedBefore = id
+          ? deps.memory.listMemories(binding.botId).some((m) => m.id === id)
+          : false
         const item = deps.memory.upsertMemory(binding.botId, {
+          id,
           content,
           tags,
-          pinned: Boolean(args.pinned),
+          pinned,
           source: 'tool'
         })
         deps.getPluginCtx()?.emit('bot_memories_updated', {
           botId: binding.botId,
           memories: deps.memory.listMemories(binding.botId)
         })
+        const actionLabel = existedBefore ? '已更新记忆' : '已保存记忆'
         return {
-          content: `已保存记忆（id: ${item.id}）：${item.content}`,
+          content: `${actionLabel}（id: ${item.id}）：${item.content}`,
           details: item
+        }
+      }
+    },
+
+    {
+      name: 'bot_memory_delete',
+      label: '删除 Bot 旧记忆',
+      description:
+        '按 id 删除当前 Bot 记忆库中已过时、错误、冲突或用户要求忘记的旧记忆（支持单条 id 或批量 ids）。',
+      scope: 'pi-bot',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: '要删除的单条记忆 ID（如 mem-12ab34cd）'
+          },
+          ids: {
+            type: 'array',
+            description: '可选：批量删除的多条记忆 ID 列表',
+            items: { type: 'string' }
+          },
+          reason: {
+            type: 'string',
+            description: '可选：删除原因（如“用户已更改偏好”“信息已过时”）'
+          }
+        }
+      },
+      async execute(args, toolCtx) {
+        const binding = deps.runtime.getBinding(toolCtx.sessionId)
+        if (!binding) return { content: '无法定位当前 Bot', isError: true }
+        const targetIds = new Set<string>()
+        if (typeof args.id === 'string' && args.id.trim()) {
+          targetIds.add(args.id.trim())
+        }
+        if (Array.isArray(args.ids)) {
+          for (const raw of args.ids) {
+            const s = String(raw ?? '').trim()
+            if (s) targetIds.add(s)
+          }
+        }
+        if (targetIds.size === 0) {
+          return { content: '请提供要删除的记忆 id 或 ids', isError: true }
+        }
+
+        const deleted: string[] = []
+        const notFound: string[] = []
+        for (const mid of targetIds) {
+          if (deps.memory.deleteMemory(binding.botId, mid, { allowPinned: true })) {
+            deleted.push(mid)
+          } else {
+            notFound.push(mid)
+          }
+        }
+
+        if (deleted.length > 0) {
+          const reason = typeof args.reason === 'string' && args.reason.trim()
+            ? `（原因：${args.reason.trim()}）`
+            : ''
+          deps.memory.appendJournal(
+            binding.botId,
+            'memory',
+            `自主清理 ${deleted.length} 条旧记忆：${deleted.join(', ')}${reason}`
+          )
+          deps.getPluginCtx()?.emit('bot_memories_updated', {
+            botId: binding.botId,
+            memories: deps.memory.listMemories(binding.botId)
+          })
+        }
+
+        return {
+          content:
+            deleted.length > 0
+              ? `已删除 ${deleted.length} 条记忆（${deleted.join(', ')}）${notFound.length ? `；未找到：${notFound.join(', ')}` : ''}`
+              : `未找到指定的记忆 ID：${notFound.join(', ')}`,
+          isError: deleted.length === 0,
+          details: { deleted, notFound }
         }
       }
     },

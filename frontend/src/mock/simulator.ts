@@ -174,7 +174,8 @@ export async function sendPrompt(
 
   // If already running, treat as steer or follow_up based on mode
   if (activeRuns.has(sessionId)) {
-    if (store.streamingDeliveryMode === 'steer') {
+    const mode = store.settings.defaultMessageSendMode ?? store.streamingDeliveryMode
+    if (mode === 'steer') {
       steerSession(sessionId, text)
     } else {
       followUpSession(sessionId, text)

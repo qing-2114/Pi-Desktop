@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   FileText,
+  Loader2,
   MessageSquarePlus,
   Pin,
   Play,
@@ -73,6 +74,7 @@ export function BotDetailDrawer({
   const upsertMemory = usePiBotStore((s) => s.upsertMemory)
   const deleteMemory = usePiBotStore((s) => s.deleteMemory)
   const clearMemories = usePiBotStore((s) => s.clearMemories)
+  const consolidateMemories = usePiBotStore((s) => s.consolidateMemories)
   const readNote = usePiBotStore((s) => s.readNote)
   const writeNote = usePiBotStore((s) => s.writeNote)
   const deleteNote = usePiBotStore((s) => s.deleteNote)
@@ -109,6 +111,7 @@ export function BotDetailDrawer({
   const [newMemPinned, setNewMemPinned] = useState(false)
   const [editingMemId, setEditingMemId] = useState<string | null>(null)
   const [editingMemText, setEditingMemText] = useState('')
+  const [consolidatingMem, setConsolidatingMem] = useState(false)
 
   // Note viewer/editor
   const [openNoteSlug, setOpenNoteSlug] = useState<string | null>(null)
@@ -846,15 +849,40 @@ export function BotDetailDrawer({
                 <span className="font-semibold text-[var(--text-primary)]">
                   精选记忆 ({memories.length}/{PI_BOT_MEMORY_MAX_ITEMS})
                 </span>
-                {memories.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void clearMemories(activeBot.id)}
-                    className="text-[11px] text-rose-400 hover:underline"
-                  >
-                    清空
-                  </button>
-                )}
+                <div className="flex items-center gap-2">
+                  {memories.length >= 2 && (
+                    <button
+                      type="button"
+                      disabled={consolidatingMem}
+                      onClick={async () => {
+                        setConsolidatingMem(true)
+                        try {
+                          await consolidateMemories(activeBot.id)
+                        } finally {
+                          setConsolidatingMem(false)
+                        }
+                      }}
+                      title="使用模型自动合并语义重复、解决新旧矛盾并清理过时记忆（保留置顶项）"
+                      className="inline-flex items-center gap-1 rounded-md border border-indigo-500/30 bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-400 hover:bg-indigo-500/20 disabled:opacity-50"
+                    >
+                      {consolidatingMem ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Sparkles className="h-3 w-3" />
+                      )}
+                      <span>{consolidatingMem ? '整理中…' : '立即整理'}</span>
+                    </button>
+                  )}
+                  {memories.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void clearMemories(activeBot.id)}
+                      className="text-[11px] text-rose-400 hover:underline"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
               </div>
               <textarea
                 rows={2}
@@ -896,7 +924,7 @@ export function BotDetailDrawer({
             <div className="space-y-1.5">
               {memories.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--text-muted)]">
-                  暂无精选记忆。对话轮转时会自动提炼，或点击上方手动添加。
+                  暂无精选记忆。单聊与群聊结束后会在后台自动提炼并去冲突，空闲时定期整理，也可手动添加。
                 </div>
               ) : (
                 memories.map((mem) => (
@@ -983,13 +1011,27 @@ export function BotDetailDrawer({
                             </button>
                           </div>
                         </div>
+                        {mem.tags && mem.tags.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1">
+                            {mem.tags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]"
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                          </div>
+                        )}
                         <div className="mt-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
                           <span>
                             {mem.source === 'manual'
                               ? '手动'
                               : mem.source === 'tool'
                                 ? 'Bot 记录'
-                                : '自动提炼'}
+                                : mem.source === 'consolidated'
+                                  ? '整理合并'
+                                  : '自动提炼'}
                           </span>
                           <span>{formatCompactTime(mem.updatedAt)}</span>
                         </div>

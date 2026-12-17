@@ -133,7 +133,8 @@ export interface WorkerPluginHostAPI {
   runSessionPromptAndWait(
     sessionId: string,
     text: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    attachments?: Attachment[]
   ): Promise<RunSessionPromptResult>
   followUp(sessionId: string, text: string, attachments?: Attachment[]): Promise<void>
   steer(sessionId: string, text: string): Promise<void>

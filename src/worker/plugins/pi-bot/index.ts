@@ -85,6 +85,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
 
     runtime = new BotThreadRuntime(storage, memory, {
       getConfig: () => config,
+      listBots: () => bots,
       getBot: (id) => bots.find((b) => b.id === id),
       getChiefBot: () => bots.find((b) => b.isChief || b.id === CHIEF_BOT_ID),
       updateBotInternal: (botId, updater) => {
@@ -98,7 +99,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       onStateChanged: () => emitSnapshot()
     })
 
-    groupOrchestrator = new GroupOrchestrator(storage, runtime, {
+    groupOrchestrator = new GroupOrchestrator(storage, memory, runtime, {
       getConfig: () => config,
       getGroup: (id) => groups.find((g) => g.id === id),
       getBot: (id) => bots.find((b) => b.id === id),
@@ -934,6 +935,14 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
         await runtime!.invalidateBotSessionHandle(ctx, p.botId, false)
         ctx.emit('bot_memories_updated', { botId: p.botId, memories: [] })
         return { memories: [] }
+      },
+
+      async consolidateMemories(payload, ctx) {
+        ensureInitialized(ctx)
+        const p = (payload ?? {}) as { botId?: string }
+        const botId = String(p.botId ?? '').trim()
+        if (!botId) throw new Error('缺少 botId')
+        return runtime!.consolidateBotMemories(ctx, botId, 'manual')
       },
 
       async readNote(payload, ctx) {

@@ -238,6 +238,93 @@ export async function readSystemClipboard(): Promise<ClipboardReadResult> {
   return { kind: 'empty' }
 }
 
+export function handleComposerPaste(
+  e: {
+    clipboardData: DataTransfer | null
+    preventDefault: () => void
+  },
+  callbacks: {
+    onAttachments: (attachments: Attachment[]) => void
+    onToast?: (message: string) => void
+  }
+): void {
+  const items = e.clipboardData?.items
+  const pastedFiles: File[] = []
+  if (items) {
+    for (const item of Array.from(items)) {
+      if (item.kind === 'file') {
+        const f = item.getAsFile()
+        if (f) pastedFiles.push(f)
+      }
+    }
+  }
+  if (
+    pastedFiles.length === 0 &&
+    e.clipboardData?.files &&
+    e.clipboardData.files.length > 0
+  ) {
+    pastedFiles.push(...Array.from(e.clipboardData.files))
+  }
+
+  const plainText = e.clipboardData?.getData('text/plain') ?? ''
+  const api = getDesktopAPI()
+
+  if (pastedFiles.length > 0) {
+    if (!plainText) {
+      e.preventDefault()
+    }
+
+    // On Windows Explorer multi-file copy, Chromium's clipboardData may only expose 1 file (FileNameW)
+    // while the OS FileDropList (CF_HDROP) holds all selected files. Query the native clipboard when
+    // a single OS-backed file is detected so multi-file selections are never truncated.
+    const singleLocalPath =
+      pastedFiles.length === 1 ? api?.fs?.getPathForFile?.(pastedFiles[0]) : ''
+    if (singleLocalPath && api?.clipboard?.read) {
+      void readSystemClipboard().then(async (payload) => {
+        if (
+          (payload.kind === 'files' || payload.kind === 'image') &&
+          payload.attachments &&
+          payload.attachments.length > 0
+        ) {
+          callbacks.onAttachments(payload.attachments)
+          const label = payload.kind === 'image' ? '图片' : '文件'
+          callbacks.onToast?.(`已粘贴 ${payload.attachments.length} 个${label}附件`)
+          return
+        }
+        const next = await filesToAttachments(pastedFiles)
+        if (next.length > 0) {
+          callbacks.onAttachments(next)
+          callbacks.onToast?.(`已粘贴 ${next.length} 个附件`)
+        }
+      })
+      return
+    }
+
+    void filesToAttachments(pastedFiles).then((next) => {
+      if (next.length > 0) {
+        callbacks.onAttachments(next)
+        callbacks.onToast?.(`已粘贴 ${next.length} 个附件`)
+      }
+    })
+    return
+  }
+
+  // Fallback for OS File Explorer copy (e.g. multiple files on Windows) where Chromium clipboardData is empty
+  if (!plainText && api?.clipboard?.read) {
+    void readSystemClipboard().then((payload) => {
+      if (
+        (payload.kind === 'files' || payload.kind === 'image') &&
+        payload.attachments &&
+        payload.attachments.length > 0
+      ) {
+        callbacks.onAttachments(payload.attachments)
+        const label = payload.kind === 'image' ? '图片' : '文件'
+        callbacks.onToast?.(`已粘贴 ${payload.attachments.length} 个${label}附件`)
+      }
+    })
+  }
+}
+
 /**
  * Updates an <input> or <textarea> value in a way that triggers React's synthetic onChange,
  * then restores focus and cursor selection cleanly.

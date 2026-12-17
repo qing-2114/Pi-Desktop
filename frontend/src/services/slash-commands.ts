@@ -10,6 +10,7 @@ import { useAppStore, type SettingsTabId } from '@/stores/app-store'
 import { getDesktopAPI } from '@/services/desktop-client'
 import {
   compactSession,
+  followUpSession,
   sendPrompt,
   steerSession
 } from '@/services/session-runtime'
@@ -744,6 +745,15 @@ export function createBuiltinSlashCommands(): SlashCommandDefinition[] {
           state.settings.sendShortcut === 'mod+enter' ? 'Ctrl/Cmd + Enter' : 'Enter'
         const newlineKey =
           state.settings.sendShortcut === 'mod+enter' ? 'Enter' : 'Shift + Enter'
+        const defaultStreamMode = state.settings.defaultMessageSendMode ?? 'steer'
+        const enterStreamingDesc =
+          defaultStreamMode === 'follow_up'
+            ? '排队发送（Follow-up，等待当前回复结束后发送）'
+            : '引导插话（Steer，直接插话）'
+        const modEnterStreamingDesc =
+          defaultStreamMode === 'follow_up'
+            ? '引导插话（Steer，直接插话）'
+            : '排队发送（Follow-up，等待当前回复结束后发送）'
 
         const md = [
           '### 编辑与发送',
@@ -751,8 +761,8 @@ export function createBuiltinSlashCommands(): SlashCommandDefinition[] {
           '| --- | --- |',
           `| \`${sendKey}\` | 发送消息 |`,
           `| \`${newlineKey}\` | 换行 |`,
-          '| `Enter`（运行中） | 立即插话（Steer） |',
-          '| `Ctrl/Cmd + Enter`（运行中） | 排队追问（Follow-up） |',
+          `| \`Enter\`（运行中） | ${enterStreamingDesc} |`,
+          `| \`Ctrl/Cmd + Enter\`（运行中） | ${modEnterStreamingDesc} |`,
           '| `Ctrl/Cmd + V` | 粘贴图片或文件作为附件 |',
           '',
           '### 导航与界面',
@@ -863,7 +873,11 @@ export function mapPiDynamicCommands(
           (cmd.source === 'prompt' || cmd.source === 'skill') &&
           session?.status === 'streaming'
         ) {
-          await steerSession(sessionId, fullCommand)
+          if (state.settings.defaultMessageSendMode === 'follow_up') {
+            await followUpSession(sessionId, fullCommand)
+          } else {
+            await steerSession(sessionId, fullCommand)
+          }
         } else {
           await sendPrompt(sessionId, fullCommand)
         }

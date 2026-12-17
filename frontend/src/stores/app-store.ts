@@ -142,6 +142,8 @@ function loadSettings(): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      defaultMessageSendMode:
+        parsed.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer',
       enabledPlugins: {
         ...DEFAULT_SETTINGS.enabledPlugins,
         ...(parsed.enabledPlugins ?? {})
@@ -377,6 +379,8 @@ const initialRuntimeInfo: RuntimeInfo = isLive
     }
   : MOCK_RUNTIME_INFO
 
+const initialSettings = loadSettings()
+
 export const useAppStore = create<AppState>((set, get) => ({
   runtimeInfo: initialRuntimeInfo,
   updateState: {
@@ -384,7 +388,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     currentVersion: initialRuntimeInfo.appVersion
   },
   backendHydrated: !isLive,
-  settings: loadSettings(),
+  settings: initialSettings,
   providers: initialProviders,
   models: isLive ? [] : flattenProviderModels(initialProviders),
   workspaces: isLive ? [] : MOCK_WORKSPACES,
@@ -413,7 +417,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   composerAutoSubmitNonce: 0,
   composerQuotesBySession: {},
   composerFocusNonce: 0,
-  streamingDeliveryMode: 'steer',
+  streamingDeliveryMode: initialSettings.defaultMessageSendMode,
   followUpQueue: {},
 
   hydrateFromBackend: ({
@@ -436,7 +440,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       loadedMap[activeSession.id] = true
     }
 
-    saveSettings(settings)
+    const normalizedSettings: AppSettings = {
+      ...DEFAULT_SETTINGS,
+      ...settings,
+      defaultMessageSendMode:
+        settings.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer',
+      enabledPlugins: {
+        ...DEFAULT_SETTINGS.enabledPlugins,
+        ...(settings.enabledPlugins ?? {})
+      },
+      deletedPlugins: Array.isArray(settings.deletedPlugins)
+        ? settings.deletedPlugins
+        : []
+    }
+
+    saveSettings(normalizedSettings)
     set((s) => ({
       runtimeInfo,
       updateState: {
@@ -444,7 +462,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         currentVersion: s.updateState.currentVersion || runtimeInfo.appVersion
       },
       backendHydrated: true,
-      settings,
+      settings: normalizedSettings,
+      streamingDeliveryMode: normalizedSettings.defaultMessageSendMode,
       providers,
       models,
       workspaces,
@@ -819,16 +838,26 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   updateSettings: (patch) => {
     set((state) => {
+      const nextDefaultMessageSendMode =
+        patch.defaultMessageSendMode !== undefined
+          ? patch.defaultMessageSendMode === 'follow_up'
+            ? 'follow_up'
+            : 'steer'
+          : state.settings.defaultMessageSendMode
       const next: AppSettings = {
         ...state.settings,
         ...patch,
+        defaultMessageSendMode: nextDefaultMessageSendMode,
         enabledPlugins: {
           ...state.settings.enabledPlugins,
           ...(patch.enabledPlugins ?? {})
         }
       }
       saveSettings(next)
-      return { settings: next }
+      return {
+        settings: next,
+        streamingDeliveryMode: next.defaultMessageSendMode
+      }
     })
     const api = getDesktopAPI()
     if (api) {

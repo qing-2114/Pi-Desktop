@@ -19,7 +19,7 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { AppTheme, ThinkingLevel } from '@/types/models'
+import type { AppTheme, MessageSendMode, ThinkingLevel } from '@/types/models'
 import { getDesktopAPI } from '@/services/desktop-client'
 import {
   hasAppUpdateBadge,
@@ -38,6 +38,19 @@ import { ArchivedSessionsPanel } from '@/components/Settings/ArchivedSessionsPan
 const SEND_SHORTCUT_OPTIONS: Array<SelectOption<'enter' | 'mod+enter'>> = [
   { value: 'enter', label: 'Enter 发送 / Shift+Enter 换行' },
   { value: 'mod+enter', label: 'Ctrl+Enter 发送 / Enter 换行' }
+]
+
+const MESSAGE_SEND_MODE_OPTIONS: Array<{
+  id: MessageSendMode
+  label: string
+  tooltip: string
+}> = [
+  { id: 'steer', label: '引导', tooltip: '引导：运行中直接插话（Steer）' },
+  {
+    id: 'follow_up',
+    label: '排队',
+    tooltip: '排队：等模型最终回复之后再发送（Follow-up）'
+  }
 ]
 
 const THINKING_LEVEL_OPTIONS: Array<SelectOption<ThinkingLevel>> = [
@@ -389,6 +402,44 @@ export function SettingsModal() {
                     options={SEND_SHORTCUT_OPTIONS}
                     onChange={(sendShortcut) => updateSettings({ sendShortcut })}
                   />
+                </div>
+
+                {/* Default Streaming Message Send Mode */}
+                <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-5">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      默认消息发送模式
+                    </div>
+                    <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                      引导为直接插话，排队为等模型最终回复后再发送（当前 Enter{' '}
+                      {settings.defaultMessageSendMode === 'follow_up' ? '排队' : '引导'}
+                      ，Ctrl+Enter{' '}
+                      {settings.defaultMessageSendMode === 'follow_up' ? '引导' : '排队'}）
+                    </div>
+                  </div>
+                  <div className="inline-flex shrink-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-xs">
+                    {MESSAGE_SEND_MODE_OPTIONS.map((opt) => {
+                      const selected =
+                        (settings.defaultMessageSendMode ?? 'steer') === opt.id
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.tooltip}
+                          onClick={() =>
+                            updateSettings({ defaultMessageSendMode: opt.id })
+                          }
+                          className={`rounded-md px-3 py-1 font-medium transition-colors ${
+                            selected
+                              ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-xs'
+                              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      )
+                    })}
+                  </div>
                 </div>
 
                 {/* Default Model */}

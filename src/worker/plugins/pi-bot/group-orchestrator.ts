@@ -11,8 +11,11 @@ import {
   type BotTimelineMessage,
   type PiBotConfig
 } from '../../../shared/pi-bot-types'
+import type { BotMemoryManager } from './memory-manager'
 import type { PiBotStorage } from './storage'
 import type { BotThreadRuntime } from './thread-runtime'
+
+const GROUP_EXTRACT_DEBOUNCE_MS = 35_000
 
 export interface GroupOrchestratorCallbacks {
   getConfig: () => PiBotConfig
@@ -24,9 +27,12 @@ export interface GroupOrchestratorCallbacks {
 
 export class GroupOrchestrator {
   private activeControllers = new Map<string, AbortController>()
+  private groupExtractTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private pendingGroupParticipants = new Map<string, Set<string>>()
 
   constructor(
     private readonly storage: PiBotStorage,
+    private readonly memory: BotMemoryManager,
     private readonly runtime: BotThreadRuntime,
     private readonly callbacks: GroupOrchestratorCallbacks
   ) {}
@@ -48,6 +54,108 @@ export class GroupOrchestrator {
       ctrl.abort()
     }
     this.activeControllers.clear()
+    for (const timer of this.groupExtractTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.groupExtractTimers.clear()
+    this.pendingGroupParticipants.clear()
+  }
+
+  private scheduleGroupMemoryExtraction(
+    ctx: WorkerPluginContext,
+    groupId: string,
+    participantBotIds: string[]
+  ): void {
+    const cfg = this.callbacks.getConfig()
+    if (cfg.autoExtractGroupMemory === false) return
+    if (participantBotIds.length === 0) return
+
+    let set = this.pendingGroupParticipants.get(groupId)
+    if (!set) {
+      set = new Set<string>()
+      this.pendingGroupParticipants.set(groupId, set)
+    }
+    for (const id of participantBotIds) {
+      if (id) set.add(id)
+    }
+
+    const existing = this.groupExtractTimers.get(groupId)
+    if (existing) {
+      clearTimeout(existing)
+    }
+    const timer = setTimeout(() => {
+      this.groupExtractTimers.delete(groupId)
+      void this.runGroupMemoryExtraction(ctx, groupId)
+    }, GROUP_EXTRACT_DEBOUNCE_MS)
+    this.groupExtractTimers.set(groupId, timer)
+  }
+
+  private async runGroupMemoryExtraction(
+    ctx: WorkerPluginContext,
+    groupId: string
+  ): Promise<void> {
+    const cfg = this.callbacks.getConfig()
+    if (cfg.autoExtractGroupMemory === false) {
+      this.pendingGroupParticipants.delete(groupId)
+      return
+    }
+
+    // If the group started a new active discussion, defer extraction until it settles
+    if (this.isGroupRunning(groupId)) {
+      const existing = this.pendingGroupParticipants.get(groupId)
+      if (existing && existing.size > 0) {
+        this.scheduleGroupMemoryExtraction(ctx, groupId, Array.from(existing))
+      }
+      return
+    }
+
+    const participantSet = this.pendingGroupParticipants.get(groupId)
+    this.pendingGroupParticipants.delete(groupId)
+    if (!participantSet || participantSet.size === 0) return
+
+    const group = this.callbacks.getGroup(groupId)
+    if (!group) return
+
+    const chatId = groupChatId(group.id)
+    const recent = this.storage.readChatMessages(chatId, 36)
+    if (recent.length === 0) return
+
+    for (const botId of participantSet) {
+      const bot = this.callbacks.getBot(botId)
+      if (!bot) continue
+      const cursorKey = `${chatId}::${bot.id}`
+      const { newMessages, priorContext, latestMessage } = this.memory.getUnextractedSlice(
+        cursorKey,
+        recent,
+        2
+      )
+      if (newMessages.length === 0 || !latestMessage) continue
+
+      try {
+        const res = await this.memory.extractAndReconcileMemories(ctx.host, bot, newMessages, {
+          routerModel: cfg.routerModel,
+          sourceContext: {
+            kind: 'group',
+            groupName: group.name,
+            groupDescription: group.description
+          },
+          priorContextMessages: priorContext
+        })
+        this.memory.advanceExtractionCursor(cursorKey, latestMessage)
+
+        if (res.totalOps > 0) {
+          ctx.emit('bot_memories_updated', {
+            botId: bot.id,
+            memories: this.memory.listMemories(bot.id)
+          })
+        }
+      } catch (err) {
+        console.warn(
+          `[pi-bot] Group memory extraction failed for group=${group.id} bot=${bot.id}:`,
+          err
+        )
+      }
+    }
   }
 
   /**
@@ -193,6 +301,7 @@ export class GroupOrchestrator {
         return { chatId, messageId: incomingMsg.id, replies }
       }
 
+      const imageAttachments = attachments?.filter((a) => a.kind === 'image')
       await this.runRelayChain(
         ctx,
         group,
@@ -203,9 +312,21 @@ export class GroupOrchestrator {
         {
           mode,
           allowPassOnFirstHop: mode === 'roundtable' && !hasExplicitMentions,
-          collectReplies: replies
+          collectReplies: replies,
+          turnAttachments:
+            imageAttachments && imageAttachments.length > 0
+              ? imageAttachments
+              : undefined
         }
       )
+
+      if (!controller.signal.aborted && replies.length > 0) {
+        const participants = Array.from(
+          new Set([...replies.map((r) => r.botId), ...Array.from(mentionedSet)])
+        )
+        this.scheduleGroupMemoryExtraction(ctx, group.id, participants)
+      }
+
       return { chatId, messageId: incomingMsg.id, replies }
     } finally {
       if (this.activeControllers.get(groupId) === controller) {
@@ -239,12 +360,18 @@ export class GroupOrchestrator {
     this.activeControllers.set(groupId, controller)
     ctx.emit('group_running', { groupId, running: true })
 
+    const nudgeReplies: Array<{ botId: string; botName: string; content: string }> = []
     try {
       await this.runRelayChain(ctx, group, members, chatId, [target], controller, {
         mode: resolveGroupMode(group),
         allowPassOnFirstHop: false,
-        nudgedFirstSpeaker: true
+        nudgedFirstSpeaker: true,
+        collectReplies: nudgeReplies
       })
+      if (!controller.signal.aborted && nudgeReplies.length > 0) {
+        const participants = Array.from(new Set(nudgeReplies.map((r) => r.botId)))
+        this.scheduleGroupMemoryExtraction(ctx, group.id, participants)
+      }
     } finally {
       if (this.activeControllers.get(groupId) === controller) {
         this.activeControllers.delete(groupId)
@@ -266,6 +393,7 @@ export class GroupOrchestrator {
       allowPassOnFirstHop: boolean
       nudgedFirstSpeaker?: boolean
       collectReplies?: Array<{ botId: string; botName: string; content: string }>
+      turnAttachments?: Attachment[]
     }
   ): Promise<void> {
     const maxHops = Math.min(5, Math.max(1, group.maxHops || 5))
@@ -291,7 +419,8 @@ export class GroupOrchestrator {
           {
             mode: opts.mode,
             allowPass: hop === 0 && opts.allowPassOnFirstHop,
-            nudged: hop === 0 && Boolean(opts.nudgedFirstSpeaker)
+            nudged: hop === 0 && Boolean(opts.nudgedFirstSpeaker),
+            attachments: opts.turnAttachments
           }
         )
 
@@ -398,6 +527,7 @@ export class GroupOrchestrator {
       mode: BotGroupMode
       allowPass: boolean
       nudged?: boolean
+      attachments?: Attachment[]
     }
   ): Promise<string> {
     const recent = this.storage.readChatMessages(chatId, 18)
@@ -485,6 +615,7 @@ export class GroupOrchestrator {
       kind: 'delegation',
       title: `群聊发言 · ${group.name}`,
       taskPrompt,
+      attachments: opts.attachments,
       parentChatId: chatId,
       attachCardToChat: false,
       model: speaker.defaultModel,
@@ -580,7 +711,11 @@ export class GroupOrchestrator {
         minute: '2-digit'
       })
       if (msg.kind === 'user') {
-        lines.push(`[${ts}][用户] ${msg.content}`)
+        const attNotes = (msg.attachments ?? []).map((att) =>
+          att.path ? `[附件文件: ${att.name} (${att.path})]` : `[附件: ${att.name}]`
+        )
+        const body = [msg.content.trim(), ...attNotes].filter(Boolean).join('\n')
+        lines.push(`[${ts}][用户] ${body}`)
       } else if (msg.kind === 'bot') {
         lines.push(`[${ts}][${msg.botName}] ${msg.content}`)
       } else if (msg.kind === 'helper_card' && msg.helper.resultSummary) {

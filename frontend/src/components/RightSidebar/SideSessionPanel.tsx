@@ -15,7 +15,12 @@ import {
   Upload,
   X
 } from 'lucide-react'
-import type { AssistantMessage, Attachment, ChatMessage } from '@/types/models'
+import type {
+  AssistantMessage,
+  Attachment,
+  ChatMessage,
+  MessageSendMode
+} from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getDesktopAPI } from '@/services/desktop-client'
@@ -33,8 +38,8 @@ import {
   extractDroppedAttachments,
   filesToAttachments,
   formatQuotedPrompt,
+  handleComposerPaste,
   hasDraggableFiles,
-  readSystemClipboard,
   registerComposerPasteTarget
 } from '@/utils/clipboard'
 
@@ -198,7 +203,7 @@ const QUICK_PROMPTS = [
 ]
 
 export function SideSessionPanel() {
-  const { sessions, activeSessionId, models, pushToast } = useAppStore()
+  const { sessions, activeSessionId, models, settings, pushToast } = useAppStore()
   const {
     sideSessionsByParent,
     sideQuotesByParent,
@@ -282,9 +287,14 @@ export function SideSessionPanel() {
   const effectiveThinking =
     sideSession?.thinkingLevel ?? mainSession?.thinkingLevel ?? 'medium'
 
+  const defaultStreamMode: MessageSendMode =
+    settings.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer'
+  const alternateStreamMode: MessageSendMode =
+    defaultStreamMode === 'steer' ? 'follow_up' : 'steer'
+
   const handleSubmit = async (
     overrideText?: string,
-    streamMode: 'steer' | 'follow_up' = 'steer'
+    streamMode: MessageSendMode = defaultStreamMode
   ) => {
     const raw = (overrideText ?? draft).trim()
     const useQuotes = overrideText === undefined ? quotedItems : []
@@ -327,43 +337,10 @@ export function SideSessionPanel() {
   }
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = e.clipboardData?.items
-    const pastedFiles: File[] = []
-    if (items) {
-      for (const item of Array.from(items)) {
-        if (item.kind === 'file') {
-          const f = item.getAsFile()
-          if (f) pastedFiles.push(f)
-        }
-      }
-    }
-
-    if (pastedFiles.length > 0) {
-      const plainText = e.clipboardData?.getData('text/plain') ?? ''
-      if (!plainText) e.preventDefault()
-      void filesToAttachments(pastedFiles).then((next) => {
-        if (next.length > 0) {
-          appendAttachments(next)
-          pushToast(`已粘贴 ${next.length} 个附件`, 'info')
-        }
-      })
-      return
-    }
-
-    const plainText = e.clipboardData?.getData('text/plain') ?? ''
-    if (!plainText && getDesktopAPI()?.clipboard?.read) {
-      void readSystemClipboard().then((payload) => {
-        if (
-          (payload.kind === 'files' || payload.kind === 'image') &&
-          payload.attachments &&
-          payload.attachments.length > 0
-        ) {
-          appendAttachments(payload.attachments)
-          const label = payload.kind === 'image' ? '图片' : '文件'
-          pushToast(`已粘贴 ${payload.attachments.length} 个${label}附件`, 'info')
-        }
-      })
-    }
+    handleComposerPaste(e, {
+      onAttachments: appendAttachments,
+      onToast: (msg) => pushToast(msg, 'info')
+    })
   }
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
@@ -621,10 +598,10 @@ export function SideSessionPanel() {
                 if (isStreaming) {
                   if (isMod) {
                     e.preventDefault()
-                    void handleSubmit(undefined, 'follow_up')
+                    void handleSubmit(undefined, alternateStreamMode)
                   } else if (!e.shiftKey) {
                     e.preventDefault()
-                    void handleSubmit(undefined, 'steer')
+                    void handleSubmit(undefined, defaultStreamMode)
                   }
                   return
                 }
@@ -636,7 +613,9 @@ export function SideSessionPanel() {
             }}
             placeholder={
               isStreaming
-                ? '运行中：Enter 插话，Ctrl+Enter 排队追问...'
+                ? defaultStreamMode === 'follow_up'
+                  ? '运行中：Enter 排队发送，Ctrl+Enter 引导插话...'
+                  : '运行中：Enter 引导插话，Ctrl+Enter 排队发送...'
                 : '基于主会话上下文临时提问... (支持粘贴图片/文件或拖拽附件)'
             }
             className="block max-h-36 w-full resize-none bg-transparent px-3 pt-2.5 pb-1.5 text-xs leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"

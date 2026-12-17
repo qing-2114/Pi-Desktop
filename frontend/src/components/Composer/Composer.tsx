@@ -11,7 +11,13 @@ import {
   X,
   Zap
 } from 'lucide-react'
-import type { Attachment, ModelInfo, SessionDetail, ThinkingLevel } from '@/types/models'
+import type {
+  Attachment,
+  MessageSendMode,
+  ModelInfo,
+  SessionDetail,
+  ThinkingLevel
+} from '@/types/models'
 import type { SlashCommandDefinition } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
 import {
@@ -36,8 +42,8 @@ import {
   extractDroppedAttachments,
   filesToAttachments,
   formatQuotedPrompt,
+  handleComposerPaste,
   hasDraggableFiles,
-  readSystemClipboard,
   registerComposerPasteTarget
 } from '@/utils/clipboard'
 import {
@@ -612,9 +618,14 @@ export function Composer({
     el.style.height = `${Math.min(el.scrollHeight, 196)}px`
   }, [composerDraft])
 
+  const defaultStreamMode: MessageSendMode =
+    settings.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer'
+  const alternateStreamMode: MessageSendMode =
+    defaultStreamMode === 'steer' ? 'follow_up' : 'steer'
+
   const executeSubmit = async (
     overrideText?: string,
-    streamMode: 'steer' | 'follow_up' = 'steer'
+    streamMode: MessageSendMode = defaultStreamMode
   ) => {
     const raw = (overrideText ?? composerDraft).trim()
     if (!raw && attachments.length === 0 && quotedItems.length === 0) return
@@ -806,10 +817,10 @@ export function Composer({
       if (isStreaming) {
         if (isMod) {
           e.preventDefault()
-          void executeSubmit(undefined, 'follow_up')
+          void executeSubmit(undefined, alternateStreamMode)
         } else if (!e.shiftKey) {
           e.preventDefault()
-          void executeSubmit(undefined, 'steer')
+          void executeSubmit(undefined, defaultStreamMode)
         }
         return
       }
@@ -835,46 +846,10 @@ export function Composer({
   }
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
-    const items = e.clipboardData?.items
-    const pastedFiles: File[] = []
-    if (items) {
-      for (const item of Array.from(items)) {
-        if (item.kind === 'file') {
-          const f = item.getAsFile()
-          if (f) pastedFiles.push(f)
-        }
-      }
-    }
-
-    if (pastedFiles.length > 0) {
-      const plainText = e.clipboardData?.getData('text/plain') ?? ''
-      if (!plainText) {
-        e.preventDefault()
-      }
-      void filesToAttachments(pastedFiles).then((next) => {
-        if (next.length > 0) {
-          appendAttachments(next)
-          pushToast(`已粘贴 ${next.length} 个附件`, 'info')
-        }
-      })
-      return
-    }
-
-    // Fallback for OS File Explorer copy (e.g. multiple files on Windows) where Chromium clipboardData is empty
-    const plainText = e.clipboardData?.getData('text/plain') ?? ''
-    if (!plainText && getDesktopAPI()?.clipboard?.read) {
-      void readSystemClipboard().then((payload) => {
-        if (
-          (payload.kind === 'files' || payload.kind === 'image') &&
-          payload.attachments &&
-          payload.attachments.length > 0
-        ) {
-          appendAttachments(payload.attachments)
-          const label = payload.kind === 'image' ? '图片' : '文件'
-          pushToast(`已粘贴 ${payload.attachments.length} 个${label}附件`, 'info')
-        }
-      })
-    }
+    handleComposerPaste(e, {
+      onAttachments: appendAttachments,
+      onToast: (msg) => pushToast(msg, 'info')
+    })
   }
 
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
@@ -1168,7 +1143,9 @@ export function Composer({
             onPaste={handlePaste}
             placeholder={
               isStreaming
-                ? '运行中：Enter 立即插话，Ctrl+Enter 排队追问...'
+                ? defaultStreamMode === 'follow_up'
+                  ? '运行中：Enter 排队发送，Ctrl+Enter 引导插话...'
+                  : '运行中：Enter 引导插话，Ctrl+Enter 排队发送...'
                 : (placeholderOverride ??
                   '输入指令，键入 / 唤起命令，支持粘贴图片或添加附件...')
             }

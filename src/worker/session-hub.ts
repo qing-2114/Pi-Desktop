@@ -470,7 +470,8 @@ export class SessionHub {
   async runSessionPromptAndWait(
     sessionId: string,
     text: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    attachments?: Attachment[]
   ): Promise<RunSessionPromptResult> {
     const meta = this.getSessionMetaAny(sessionId)
     if (!meta) {
@@ -531,6 +532,7 @@ export class SessionHub {
       id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
       content: text,
+      attachments: attachments?.length ? attachments : undefined,
       createdAt: Date.now(),
       deliveryMode: 'normal'
     }
@@ -555,7 +557,7 @@ export class SessionHub {
 
     let caughtError: string | undefined
     try {
-      await runtime.handle.prompt(text)
+      await runtime.handle.prompt(text, attachments)
     } catch (err) {
       caughtError = err instanceof Error ? err.message : String(err)
       this.emit({

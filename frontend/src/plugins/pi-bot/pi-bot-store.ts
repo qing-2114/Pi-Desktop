@@ -13,6 +13,7 @@ import {
   type BotGroupCreateInput,
   type BotGroupUpdateInput,
   type BotHelperThreadData,
+  type BotMemoryConsolidationResult,
   type BotMemoryItem,
   type BotProfile,
   type BotRoutine,
@@ -32,6 +33,10 @@ const DEFAULT_CONFIG: PiBotConfig = {
   routerModel: null,
   foldThresholdRatio: 0.75,
   idleDisposeMinutes: 5,
+  autoExtractDmMemory: true,
+  autoExtractGroupMemory: true,
+  autoConsolidateMemory: true,
+  memoryConsolidationIntervalHours: 12,
   defaultProactiveMinScore: 7,
   defaultProactiveCooldownMinutes: 120,
   defaultProactiveDailyCap: 4,
@@ -414,6 +419,7 @@ interface PiBotStoreState {
   ) => Promise<void>
   deleteMemory: (botId: string, memoryId: string) => Promise<void>
   clearMemories: (botId: string) => Promise<void>
+  consolidateMemories: (botId: string) => Promise<BotMemoryConsolidationResult | null>
 
   readNote: (botId: string, slug: string) => Promise<{ slug: string; content: string } | null>
   writeNote: (botId: string, slug: string, content: string) => Promise<void>
@@ -776,15 +782,19 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
           chatId,
           kind: 'user',
           content: text,
+          attachments: attachments?.length ? attachments : undefined,
           createdAt: now
         })
+        const attDesc = attachments?.length
+          ? `（含 ${attachments.length} 个附件：${attachments.map((a) => a.name).join('、')}）`
+          : ''
         get().appendChatMessage(chatId, {
           id: `mock-b-${now + 1}`,
           chatId,
           kind: 'bot',
           botId,
           botName: bot?.name ?? 'Bot',
-          content: `（Mock 预览模式）收到你的消息：「${text}」。请在 Electron 桌面端连接模型后体验完整的隔离会话与工具调用。`,
+          content: `（Mock 预览模式）收到你的消息${text ? `：「${text}」` : ''}${attDesc}。请在 Electron 桌面端连接模型后体验完整的隔离会话与工具调用。`,
           createdAt: now + 1,
           completedAt: now + 1
         })
@@ -979,6 +989,39 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
     useAppStore.getState().pushToast('已清空该 Bot 的精选记忆', 'info')
   },
 
+  consolidateMemories: async (botId) => {
+    try {
+      const res = await invokePiBot<BotMemoryConsolidationResult>('consolidateMemories', {
+        botId
+      })
+      void get().loadBotDetail(botId)
+      if (res) {
+        if (res.skippedReason) {
+          useAppStore.getState().pushToast(res.skippedReason, 'info')
+        } else {
+          const changed = res.mergedCount + res.updatedCount + res.deletedCount
+          useAppStore
+            .getState()
+            .pushToast(
+              changed > 0
+                ? `记忆整理完成：合并 ${res.mergedCount} / 更新 ${res.updatedCount} / 清理 ${res.deletedCount}（共 ${res.beforeCount} → ${res.afterCount} 条）`
+                : res.summary || '记忆库已整洁，无需调整',
+              changed > 0 ? 'success' : 'info'
+            )
+        }
+      }
+      return res
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `记忆整理失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+      return null
+    }
+  },
+
   readNote: async (botId, slug) => {
     return invokePiBot<{ slug: string; content: string }>('readNote', { botId, slug })
   },
@@ -1060,12 +1103,25 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
 
   sendGroupMessage: async (groupId, text, mentionedBotIds, attachments) => {
     try {
-      await invokePiBot('sendGroupMessage', {
+      const res = await invokePiBot('sendGroupMessage', {
         groupId,
         text,
         mentionedBotIds,
         attachments
       })
+      if (res === null) {
+        const chatId = groupChatId(groupId)
+        const now = Date.now()
+        get().appendChatMessage(chatId, {
+          id: `mock-gu-${now}`,
+          chatId,
+          kind: 'user',
+          content: text,
+          attachments: attachments?.length ? attachments : undefined,
+          mentionedBotIds,
+          createdAt: now
+        })
+      }
     } catch (err) {
       useAppStore
         .getState()

@@ -29,10 +29,30 @@ import {
   type PiBotConfig
 } from '../../../shared/pi-bot-types'
 
+export interface BotMemoryCursorRecord {
+  lastMessageId?: string
+  lastMessageAt: number
+  lastExtractedAt: number
+}
+
+export interface BotMemoryConsolidationRecord {
+  lastConsolidatedAt: number
+  changesSinceLastConsolidation: number
+}
+
+export interface BotMemoryLifecycleState {
+  cursors: Record<string, BotMemoryCursorRecord>
+  consolidation: Record<string, BotMemoryConsolidationRecord>
+}
+
 export const DEFAULT_PI_BOT_CONFIG: PiBotConfig = {
   routerModel: null,
   foldThresholdRatio: 0.75,
   idleDisposeMinutes: 5,
+  autoExtractDmMemory: true,
+  autoExtractGroupMemory: true,
+  autoConsolidateMemory: true,
+  memoryConsolidationIntervalHours: 12,
   defaultProactiveMinScore: 7,
   defaultProactiveCooldownMinutes: 120,
   defaultProactiveDailyCap: 4,
@@ -175,6 +195,7 @@ export class PiBotStorage {
   private readonly triggersPath: string
   private readonly unreadPath: string
   private readonly userProfilePath: string
+  private readonly memoryStatePath: string
 
   constructor(pluginDataDir: string) {
     this.rootDir = resolve(pluginDataDir)
@@ -190,6 +211,7 @@ export class PiBotStorage {
     this.triggersPath = join(this.rootDir, 'triggers.json')
     this.unreadPath = join(this.rootDir, 'unread.json')
     this.userProfilePath = join(this.sharedDir, 'user-profile.md')
+    this.memoryStatePath = join(this.rootDir, 'memory-state.json')
 
     this.ensureStructure()
   }
@@ -376,6 +398,7 @@ export class PiBotStorage {
         // ignore
       }
     }
+    this.cleanupMemoryLifecycleForBot(safeId)
   }
 
   // Layer 1: persona.md
@@ -414,7 +437,7 @@ export class PiBotStorage {
     return { fileName, dataUrl }
   }
 
-  // Layer 2: memories.json
+  // Layer 2: memories.json & lifecycle state (cursors + consolidation timestamps)
   loadMemories(botId: string): BotMemoryItem[] {
     const dir = this.getBotDir(botId)
     const p = this.assertInside(dir, join(dir, 'memories.json'))
@@ -426,6 +449,54 @@ export class PiBotStorage {
     const dir = this.getBotDir(botId)
     const p = this.assertInside(dir, join(dir, 'memories.json'))
     writeJsonAtomic(p, items)
+  }
+
+  loadMemoryLifecycleState(): BotMemoryLifecycleState {
+    const raw = readJsonSafe<Partial<BotMemoryLifecycleState>>(this.memoryStatePath, {})
+    return {
+      cursors: raw.cursors && typeof raw.cursors === 'object' ? raw.cursors : {},
+      consolidation:
+        raw.consolidation && typeof raw.consolidation === 'object' ? raw.consolidation : {}
+    }
+  }
+
+  saveMemoryLifecycleState(state: BotMemoryLifecycleState): void {
+    writeJsonAtomic(this.memoryStatePath, state)
+  }
+
+  cleanupMemoryLifecycleForBot(botId: string): void {
+    const state = this.loadMemoryLifecycleState()
+    let changed = false
+    if (state.consolidation[botId]) {
+      delete state.consolidation[botId]
+      changed = true
+    }
+    const dmKey = dmChatId(botId)
+    const groupSuffix = `::${botId}`
+    for (const key of Object.keys(state.cursors)) {
+      if (key === dmKey || key.endsWith(groupSuffix)) {
+        delete state.cursors[key]
+        changed = true
+      }
+    }
+    if (changed) {
+      this.saveMemoryLifecycleState(state)
+    }
+  }
+
+  cleanupMemoryLifecycleForGroup(groupId: string): void {
+    const state = this.loadMemoryLifecycleState()
+    const prefix = `group_${groupId}::`
+    let changed = false
+    for (const key of Object.keys(state.cursors)) {
+      if (key.startsWith(prefix)) {
+        delete state.cursors[key]
+        changed = true
+      }
+    }
+    if (changed) {
+      this.saveMemoryLifecycleState(state)
+    }
   }
 
   // Layer 3: notes/*.md
@@ -556,6 +627,7 @@ export class PiBotStorage {
         // ignore
       }
     }
+    this.cleanupMemoryLifecycleForGroup(safeId)
   }
 
   // ============================================================================
@@ -746,7 +818,11 @@ export class PiBotStorage {
           break
         }
         if (msg.kind === 'user') {
-          lastText = msg.content.replace(/\s+/g, ' ').trim().slice(0, 80)
+          const clean = msg.content.replace(/\s+/g, ' ').trim()
+          const attLabel = msg.attachments?.length
+            ? `[附件] ${msg.attachments.map((a) => a.name).join(', ')}`
+            : ''
+          lastText = (clean || attLabel).slice(0, 80)
           lastAt = msg.createdAt
           lastSender = '我'
           break

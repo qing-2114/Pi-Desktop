@@ -258,10 +258,13 @@ export interface SessionDetail extends SessionSummary {
   statusText?: string
 }
 
+export type MessageSendMode = 'steer' | 'follow_up'
+
 export interface AppSettings {
   theme: AppTheme
   fontSize: 'sm' | 'md' | 'lg'
   sendShortcut: 'enter' | 'mod+enter'
+  defaultMessageSendMode: MessageSendMode
   defaultModel?: { provider: string; id: string }
   defaultThinkingLevel: ThinkingLevel
   autoCollapseThinking: boolean

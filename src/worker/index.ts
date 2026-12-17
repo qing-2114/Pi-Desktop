@@ -120,8 +120,8 @@ async function bootstrap(): Promise<void> {
       setSessionSystemPrompt: (sessionId, systemPrompt) =>
         hub.setSessionSystemPrompt(sessionId, systemPrompt),
       prompt: (req) => hub.prompt(req),
-      runSessionPromptAndWait: (sessionId, text, signal) =>
-        hub.runSessionPromptAndWait(sessionId, text, signal),
+      runSessionPromptAndWait: (sessionId, text, signal, attachments) =>
+        hub.runSessionPromptAndWait(sessionId, text, signal, attachments),
       followUp: (sessionId, text, attachments) => hub.followUp(sessionId, text, attachments),
       steer: (sessionId, text) => hub.steer(sessionId, text),
       abort: (sessionId) => hub.abort(sessionId),

@@ -699,6 +699,7 @@ export function loadPersistedSessionSnapshot(
 export class PiSessionHandle {
   private unsubscribe?: () => void
   private activeMessageId: string | null = null
+  private hasAssistantContentInActiveMessage = false
   private blockIdsByIndex = new Map<
     number,
     { blockId: string; type: 'thinking' | 'text'; startedAt: number }
@@ -1229,6 +1230,7 @@ export class PiSessionHandle {
   private ensureActiveMessage(): string {
     if (!this.activeMessageId) {
       this.activeMessageId = `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      this.hasAssistantContentInActiveMessage = false
       this.callbacks.onEvent({
         type: 'turn.start',
         sessionId: this.id,
@@ -1245,6 +1247,7 @@ export class PiSessionHandle {
         case 'agent_start': {
           this.hadError = false
           this.wasAborted = false
+          this.hasAssistantContentInActiveMessage = false
           this.blockIdsByIndex.clear()
           this.toolBlockIds.clear()
           this.callbacks.onEvent({
@@ -1259,9 +1262,25 @@ export class PiSessionHandle {
 
         case 'message_start': {
           const msg = event.message as unknown as Record<string, unknown>
-          if (msg.role === 'assistant') {
+          if (
+            msg.role === 'user' &&
+            this.activeMessageId &&
+            this.hasAssistantContentInActiveMessage
+          ) {
+            this.callbacks.onEvent({
+              type: 'turn.end',
+              sessionId: this.id,
+              messageId: this.activeMessageId,
+              reason: 'done'
+            })
+            this.activeMessageId = null
+            this.hasAssistantContentInActiveMessage = false
+            this.blockIdsByIndex.clear()
+            this.toolBlockIds.clear()
+          } else if (msg.role === 'assistant') {
             this.blockIdsByIndex.clear()
             this.ensureActiveMessage()
+            this.hasAssistantContentInActiveMessage = true
           }
           break
         }
@@ -1499,6 +1518,7 @@ export class PiSessionHandle {
               reason: this.wasAborted ? 'aborted' : this.hadError ? 'error' : 'done'
             })
             this.activeMessageId = null
+            this.hasAssistantContentInActiveMessage = false
           }
           this.callbacks.onEvent({
             type: 'session.status',
@@ -1523,6 +1543,7 @@ export class PiSessionHandle {
                     : 'done'
             })
             this.activeMessageId = null
+            this.hasAssistantContentInActiveMessage = false
           }
           this.blockIdsByIndex.clear()
           this.toolBlockIds.clear()
@@ -1612,6 +1633,7 @@ export class PiSessionHandle {
                 reason: 'error'
               })
               this.activeMessageId = null
+              this.hasAssistantContentInActiveMessage = false
             }
             this.callbacks.onEvent({
               type: 'session.status',

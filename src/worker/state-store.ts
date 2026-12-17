@@ -31,6 +31,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'dark',
   fontSize: 'md',
   sendShortcut: 'enter',
+  defaultMessageSendMode: 'steer',
   defaultThinkingLevel: 'medium',
   autoCollapseThinking: true,
   autoExpandRunningTool: true,
@@ -101,6 +102,8 @@ export class WorkerStateStore {
     this.settings = {
       ...DEFAULT_APP_SETTINGS,
       ...loadedSettings,
+      defaultMessageSendMode:
+        loadedSettings.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer',
       enabledPlugins: {
         ...DEFAULT_APP_SETTINGS.enabledPlugins,
         ...(loadedSettings.enabledPlugins ?? {})
@@ -116,9 +119,16 @@ export class WorkerStateStore {
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
+    const nextDefaultMessageSendMode =
+      patch.defaultMessageSendMode !== undefined
+        ? patch.defaultMessageSendMode === 'follow_up'
+          ? 'follow_up'
+          : 'steer'
+        : this.settings.defaultMessageSendMode
     this.settings = {
       ...this.settings,
       ...patch,
+      defaultMessageSendMode: nextDefaultMessageSendMode,
       enabledPlugins: {
         ...this.settings.enabledPlugins,
         ...(patch.enabledPlugins ?? {})

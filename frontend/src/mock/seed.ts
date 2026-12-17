@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   theme: 'dark',
   fontSize: 'md',
   sendShortcut: 'enter',
+  defaultMessageSendMode: 'steer',
   defaultThinkingLevel: 'medium',
   autoCollapseThinking: true,
   autoExpandRunningTool: true,

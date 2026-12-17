@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Bell, Bot, Cpu, Moon, Save, ShieldCheck, Sparkles, Webhook } from 'lucide-react'
+import { Bell, Bot, Brain, Cpu, Moon, Save, ShieldCheck, Sparkles, Webhook } from 'lucide-react'
 import type { BotModelRef } from '@shared/pi-bot-types'
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
@@ -141,6 +141,96 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Automatic Memory Extraction & Sleep-Time Consolidation */}
+      <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
+        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+          <Brain className="h-4 w-4 text-emerald-400" />
+          <span>长期记忆自动提炼与定期整理</span>
+        </div>
+
+        <div className="space-y-2.5 text-xs">
+          <label className="flex cursor-pointer items-center justify-between">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                单聊后台增量提炼（带冲突对账）
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                日常单聊结束后自动防抖批处理提炼长期事实，遇到偏好或结论变更自动原地更新旧记忆
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={cfg.autoExtractDmMemory ?? true}
+              onChange={(e) =>
+                void updateConfig({ autoExtractDmMemory: e.target.checked })
+              }
+              className="h-4 w-4 accent-indigo-500"
+            />
+          </label>
+
+          <label className="flex cursor-pointer items-center justify-between border-t border-[var(--border-subtle)] pt-2.5">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">
+                群聊按角色自动沉淀个人记忆
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                群聊讨论结束后，仅针对参与发言的 Bot 提炼与其职责相关的个人记忆，不互相污染
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={cfg.autoExtractGroupMemory ?? true}
+              onChange={(e) =>
+                void updateConfig({ autoExtractGroupMemory: e.target.checked })
+              }
+              className="h-4 w-4 accent-indigo-500"
+            />
+          </label>
+
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-2.5">
+            <label className="flex flex-1 cursor-pointer items-center justify-between gap-3">
+              <div>
+                <div className="font-medium text-[var(--text-primary)]">
+                  空闲期自动反思与整理（合并重复 / 清理冲突）
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Bot 空闲时由模型合并语义重复项、按时间解决新旧冲突并清理过时噪音（置顶记忆受保护）
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={cfg.autoConsolidateMemory ?? true}
+                onChange={(e) =>
+                  void updateConfig({ autoConsolidateMemory: e.target.checked })
+                }
+                className="h-4 w-4 accent-indigo-500"
+              />
+            </label>
+
+            {(cfg.autoConsolidateMemory ?? true) && (
+              <div className="flex items-center gap-1.5">
+                <span className="text-[11px] text-[var(--text-muted)]">整理周期 (小时)</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={168}
+                  value={cfg.memoryConsolidationIntervalHours ?? 12}
+                  onChange={(e) =>
+                    void updateConfig({
+                      memoryConsolidationIntervalHours: Math.min(
+                        168,
+                        Math.max(1, Number(e.target.value) || 12)
+                      )
+                    })
+                  }
+                  className="w-20 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-xs text-[var(--text-primary)]"
+                />
+              </div>
+            )}
           </div>
         </div>
       </div>

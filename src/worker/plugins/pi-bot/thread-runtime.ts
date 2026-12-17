@@ -7,6 +7,7 @@ import {
   dmChatId,
   type BotHelperThreadData,
   type BotHelperToolCall,
+  type BotMemoryConsolidationResult,
   type BotModelRef,
   type BotNotificationPayload,
   type BotProfile,
@@ -60,6 +61,7 @@ interface ActiveDmStream {
 
 export interface ThreadRuntimeCallbacks {
   getConfig: () => PiBotConfig
+  listBots: () => BotProfile[]
   getBot: (botId: string) => BotProfile | undefined
   getChiefBot?: () => BotProfile | undefined
   updateBotInternal: (botId: string, updater: (bot: BotProfile) => BotProfile) => void
@@ -96,6 +98,8 @@ export class BotThreadRuntime {
   private syncWaitingBotIds = new Set<string>()
   private pendingChiefReports: PendingChiefReport[] = []
   private chiefWakeTimestamps: number[] = []
+  private dmExtractTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private dmTurnsSinceExtract = new Map<string, number>()
   private idleTimer: ReturnType<typeof setInterval> | null = null
 
   constructor(
@@ -122,6 +126,11 @@ export class BotThreadRuntime {
 
   async disposeAll(ctx: WorkerPluginContext | null): Promise<void> {
     this.stopIdleReaper()
+    for (const timer of this.dmExtractTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.dmExtractTimers.clear()
+    this.dmTurnsSinceExtract.clear()
     for (const entry of this.activeHelpers.values()) {
       entry.controller.abort()
     }
@@ -507,7 +516,7 @@ export class BotThreadRuntime {
     if (!opts?.senderBot && (trimmed === '/new' || trimmed.startsWith('/new '))) {
       const followText = trimmed.slice(4).trim()
       await this.rotateBotContext(ctx, bot.id, 'manual')
-      if (followText) {
+      if (followText || (attachments && attachments.length > 0)) {
         return this.sendDmMessage(ctx, bot.id, followText, attachments)
       }
       return { chatId }
@@ -1100,15 +1109,35 @@ export class BotThreadRuntime {
     if (!bot) throw new Error(`未找到 Bot：${botId}`)
 
     this.pendingRotations.add(botId)
+    this.cancelPendingDmExtraction(botId)
     const chatId = dmChatId(botId)
     const cfg = this.callbacks.getConfig()
 
     try {
       const recent = this.storage.readChatMessages(chatId, 40)
-      const [extractedCount, handoffSummary] = await Promise.all([
-        this.memory.extractMemoriesFromMessages(ctx.host, bot, recent, cfg.routerModel),
+      const unextracted = this.memory.getUnextractedSlice(chatId, recent, 2)
+
+      const [extractRes, handoffSummary] = await Promise.all([
+        unextracted.newMessages.length > 0
+          ? this.memory.extractAndReconcileMemories(ctx.host, bot, unextracted.newMessages, {
+              routerModel: cfg.routerModel,
+              sourceContext: { kind: 'dm' },
+              priorContextMessages: unextracted.priorContext
+            })
+          : Promise.resolve({ added: 0, updated: 0, deleted: 0, totalOps: 0 }),
         this.memory.generateHandoffSummary(ctx.host, bot, recent, cfg.routerModel)
       ])
+
+      if (unextracted.latestMessage) {
+        this.memory.advanceExtractionCursor(chatId, unextracted.latestMessage)
+      }
+      if (extractRes.totalOps > 0) {
+        ctx.emit('bot_memories_updated', {
+          botId,
+          memories: this.memory.listMemories(botId)
+        })
+      }
+      const extractedCount = extractRes.added + extractRes.updated
 
       const oldSessionId = bot.activeSessionId
       if (oldSessionId) {
@@ -1130,7 +1159,7 @@ export class BotThreadRuntime {
       this.memory.appendJournal(
         botId,
         'rotation',
-        `${reason === 'auto_threshold' ? '上下文达阈值自动轮转' : '用户手动开启新上下文'}，提炼 ${extractedCount} 条记忆并生成交接摘要。`
+        `${reason === 'auto_threshold' ? '上下文达阈值自动轮转' : '用户手动开启新上下文'}，新增 ${extractRes.added} / 更新 ${extractRes.updated} / 清理 ${extractRes.deleted} 条记忆并生成交接摘要。`
       )
 
       const divider: BotTimelineMessage = {
@@ -1149,10 +1178,120 @@ export class BotThreadRuntime {
       ctx.emit('chat_message', { chatId, message: divider })
       this.callbacks.onStateChanged()
 
+      if (
+        cfg.autoConsolidateMemory !== false &&
+        this.memory.shouldAutoConsolidate(botId, cfg.memoryConsolidationIntervalHours)
+      ) {
+        void this.consolidateBotMemories(ctx, botId, 'rotation').catch((err) => {
+          console.warn(`[pi-bot] Post-rotation consolidation failed for ${botId}:`, err)
+        })
+      }
+
       return { extractedMemoriesCount: extractedCount, handoffSummary }
     } finally {
       this.pendingRotations.delete(botId)
     }
+  }
+
+  // ============================================================================
+  // Incremental DM Memory Extraction & Sleep-Time / Manual Consolidation
+  // ============================================================================
+
+  private cancelPendingDmExtraction(botId: string): void {
+    const timer = this.dmExtractTimers.get(botId)
+    if (timer) {
+      clearTimeout(timer)
+      this.dmExtractTimers.delete(botId)
+    }
+    this.dmTurnsSinceExtract.delete(botId)
+  }
+
+  private scheduleDmMemoryExtraction(ctx: WorkerPluginContext, botId: string): void {
+    const cfg = this.callbacks.getConfig()
+    if (cfg.autoExtractDmMemory === false) return
+
+    const nextTurns = (this.dmTurnsSinceExtract.get(botId) ?? 0) + 1
+    this.dmTurnsSinceExtract.set(botId, nextTurns)
+
+    const existingTimer = this.dmExtractTimers.get(botId)
+    if (existingTimer) {
+      clearTimeout(existingTimer)
+      this.dmExtractTimers.delete(botId)
+    }
+
+    // Batch rapid turns into one call via 45s debounce, or flush immediately every 4 turns
+    if (nextTurns >= 4) {
+      this.dmTurnsSinceExtract.delete(botId)
+      void this.runIncrementalDmExtraction(ctx, botId)
+      return
+    }
+
+    const timer = setTimeout(() => {
+      this.dmExtractTimers.delete(botId)
+      this.dmTurnsSinceExtract.delete(botId)
+      void this.runIncrementalDmExtraction(ctx, botId)
+    }, 45_000)
+    this.dmExtractTimers.set(botId, timer)
+  }
+
+  private async runIncrementalDmExtraction(
+    ctx: WorkerPluginContext,
+    botId: string
+  ): Promise<void> {
+    if (this.pendingRotations.has(botId)) return
+    const cfg = this.callbacks.getConfig()
+    if (cfg.autoExtractDmMemory === false) return
+
+    const bot = this.callbacks.getBot(botId)
+    if (!bot) return
+
+    const chatId = dmChatId(botId)
+    const recent = this.storage.readChatMessages(chatId, 40)
+    const { newMessages, priorContext, latestMessage } = this.memory.getUnextractedSlice(
+      chatId,
+      recent,
+      2
+    )
+    if (newMessages.length === 0 || !latestMessage) return
+
+    try {
+      const res = await this.memory.extractAndReconcileMemories(ctx.host, bot, newMessages, {
+        routerModel: cfg.routerModel,
+        sourceContext: { kind: 'dm' },
+        priorContextMessages: priorContext
+      })
+      this.memory.advanceExtractionCursor(chatId, latestMessage)
+
+      if (res.totalOps > 0) {
+        ctx.emit('bot_memories_updated', {
+          botId,
+          memories: this.memory.listMemories(botId)
+        })
+      }
+    } catch (err) {
+      console.warn(`[pi-bot] Incremental DM extraction failed for ${botId}:`, err)
+    }
+  }
+
+  async consolidateBotMemories(
+    ctx: WorkerPluginContext,
+    botId: string,
+    reason: 'auto' | 'manual' | 'rotation' = 'manual'
+  ): Promise<BotMemoryConsolidationResult> {
+    const bot = this.callbacks.getBot(botId)
+    if (!bot) throw new Error(`未找到 Bot：${botId}`)
+    const cfg = this.callbacks.getConfig()
+    const result = await this.memory.consolidateMemories(ctx.host, bot, {
+      routerModel: cfg.routerModel,
+      reason
+    })
+    if (result.mergedCount > 0 || result.updatedCount > 0 || result.deletedCount > 0) {
+      ctx.emit('bot_memories_updated', {
+        botId,
+        memories: this.memory.listMemories(botId)
+      })
+    }
+    return result
   }
 
   /** Dispose underlying Pi session handle when persona/config changes so next turn picks up changes immediately */
@@ -1189,6 +1328,7 @@ export class BotThreadRuntime {
       kind: BotHelperThreadData['kind']
       title: string
       taskPrompt: string
+      attachments?: Attachment[]
       parentChatId?: string
       attachCardToChat?: boolean
       model?: BotModelRef | null
@@ -1317,7 +1457,8 @@ export class BotThreadRuntime {
       const result = await ctx.host.runSessionPromptAndWait(
         sessionDetail.id,
         params.taskPrompt,
-        controller.signal
+        controller.signal,
+        params.attachments
       )
 
       const endedAt = Date.now()
@@ -1578,16 +1719,18 @@ export class BotThreadRuntime {
           }
         }
 
-        // Check automatic Fold / Session Rotation after turn finishes
+        // Check automatic Fold / Session Rotation after turn finishes; otherwise schedule incremental DM extraction
         const usage = this.contextUsageByBot.get(active.botId)
         const cfg = this.callbacks.getConfig()
-        if (
+        const shouldAutoRotate =
           event.reason === 'done' &&
           usage &&
           usage.contextWindow > 0 &&
           usage.contextUsed / usage.contextWindow >= cfg.foldThresholdRatio
-        ) {
+        if (shouldAutoRotate) {
           void this.rotateBotContext(ctx, active.botId, 'auto_threshold')
+        } else if (event.reason === 'done') {
+          this.scheduleDmMemoryExtraction(ctx, active.botId)
         }
 
         // Drain queued subordinate reports if Chief Bot just became idle
@@ -1643,6 +1786,24 @@ export class BotThreadRuntime {
         await ctx.host.disposeSession(sessionId).catch(() => {})
         this.sessionBindings.delete(sessionId)
         this.storage.cleanupExpiredTempTools(binding.botId)
+      }
+    }
+
+    // Sleep-time periodic memory consolidation (at most 1 idle bot per 60s tick)
+    if (cfg.autoConsolidateMemory !== false) {
+      const idleQuietMs = 2 * 60_000
+      for (const bot of this.callbacks.listBots()) {
+        if (this.hasActiveSessionForBot(bot.id)) continue
+        if (this.pendingRotations.has(bot.id)) continue
+        if (this.memory.isConsolidating(bot.id)) continue
+        const lastAt = this.lastActivityByBot.get(bot.id) ?? 0
+        if (lastAt > 0 && now - lastAt < idleQuietMs) continue
+        if (this.memory.shouldAutoConsolidate(bot.id, cfg.memoryConsolidationIntervalHours)) {
+          void this.consolidateBotMemories(ctx, bot.id, 'auto').catch((err) => {
+            console.warn(`[pi-bot] Auto consolidation failed for ${bot.id}:`, err)
+          })
+          break
+        }
       }
     }
   }

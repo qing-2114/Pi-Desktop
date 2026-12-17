@@ -211,10 +211,29 @@ export interface BotMemoryItem {
   tags?: string[]
   pinned: boolean
   confidence: number
-  source: 'manual' | 'extracted' | 'tool'
+  source: 'manual' | 'extracted' | 'tool' | 'consolidated'
   createdAt: number
   updatedAt: number
   lastAccessedAt: number
+}
+
+export interface BotMemoryExtractResult {
+  added: number
+  updated: number
+  deleted: number
+  totalOps: number
+}
+
+export interface BotMemoryConsolidationResult {
+  botId: string
+  beforeCount: number
+  afterCount: number
+  mergedCount: number
+  updatedCount: number
+  deletedCount: number
+  skippedReason?: string
+  summary: string
+  timestamp: number
 }
 
 export interface BotNoteSummary {
@@ -226,7 +245,16 @@ export interface BotNoteSummary {
 
 export interface BotJournalEntry {
   id: string
-  kind: 'rotation' | 'routine' | 'proactive' | 'subtask' | 'delegation' | 'note' | 'report' | 'event'
+  kind:
+    | 'rotation'
+    | 'routine'
+    | 'proactive'
+    | 'subtask'
+    | 'delegation'
+    | 'note'
+    | 'report'
+    | 'event'
+    | 'memory'
   summary: string
   createdAt: number
 }
@@ -473,6 +501,10 @@ export interface PiBotConfig {
   routerModel?: BotModelRef | null
   foldThresholdRatio: number
   idleDisposeMinutes: number
+  autoExtractDmMemory: boolean
+  autoExtractGroupMemory: boolean
+  autoConsolidateMemory: boolean
+  memoryConsolidationIntervalHours: number
   defaultProactiveMinScore: number
   defaultProactiveCooldownMinutes: number
   defaultProactiveDailyCap: number

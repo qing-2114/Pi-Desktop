@@ -8,6 +8,7 @@ import {
   FolderOpen,
   FolderPlus,
   Moon,
+  MoreHorizontal,
   Pencil,
   Plus,
   Settings,
@@ -25,6 +26,9 @@ import {
 import { createPluginContext } from '@/plugins/context'
 import { getMainViews, getSidebarTopSlots, isPluginEnabled } from '@/plugins/registry'
 import { MainViewSwitcher } from '@/components/Layout/MainViewSwitcher'
+import { closeFileContextMenu } from '@/components/common/FileContextMenu'
+import { closeWorkspaceContextMenu } from '@/components/common/WorkspaceContextMenu'
+import { getDesktopAPI } from '@/services/desktop-client'
 import { FeishuIcon } from '@/plugins/pi-im/FeishuIcon'
 import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
 import { formatCompactTime, resolveTheme } from '@/utils/format'
@@ -45,6 +49,7 @@ export function Sidebar() {
     createSession,
     deleteSession,
     archiveSession,
+    archiveWorkspaceSessions,
     renameSession,
     removeWorkspace,
     reorderWorkspaces,
@@ -69,6 +74,16 @@ export function Sidebar() {
     top: number
   }>({ left: 0, top: 0 })
   const sessionMenuRef = useRef<HTMLDivElement>(null)
+  const [workspaceMenu, setWorkspaceMenu] = useState<{
+    workspaceId: string
+    x: number
+    y: number
+  } | null>(null)
+  const [workspaceMenuPos, setWorkspaceMenuPos] = useState<{
+    left: number
+    top: number
+  }>({ left: 0, top: 0 })
+  const workspaceMenuRef = useRef<HTMLDivElement>(null)
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const renameInputRef = useRef<HTMLInputElement>(null)
@@ -249,6 +264,62 @@ export function Sidebar() {
     }
   }, [sessionMenu])
 
+  useLayoutEffect(() => {
+    if (!workspaceMenu || !workspaceMenuRef.current) return
+    const rect = workspaceMenuRef.current.getBoundingClientRect()
+    const margin = 8
+    const maxLeft = Math.max(margin, window.innerWidth - rect.width - margin)
+    const maxTop = Math.max(margin, window.innerHeight - rect.height - margin)
+    setWorkspaceMenuPos({
+      left: Math.min(Math.max(margin, workspaceMenu.x), maxLeft),
+      top: Math.min(Math.max(margin, workspaceMenu.y), maxTop)
+    })
+  }, [workspaceMenu])
+
+  useEffect(() => {
+    if (!workspaceMenu) return
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null
+      if (workspaceMenuRef.current?.contains(target)) return
+      const trigger = target?.closest('[data-workspace-menu-trigger]')
+      if (
+        trigger?.getAttribute('data-workspace-menu-trigger') ===
+        workspaceMenu.workspaceId
+      ) {
+        return
+      }
+      setWorkspaceMenu(null)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setWorkspaceMenu(null)
+    }
+    const onDismiss = () => setWorkspaceMenu(null)
+    window.addEventListener('mousedown', onPointerDown, true)
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('resize', onDismiss)
+    window.addEventListener('blur', onDismiss)
+    window.addEventListener('scroll', onDismiss, true)
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown, true)
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('resize', onDismiss)
+      window.removeEventListener('blur', onDismiss)
+      window.removeEventListener('scroll', onDismiss, true)
+    }
+  }, [workspaceMenu])
+
+  useEffect(() => {
+    const onOtherContextMenuOpen = (e: Event) => {
+      const source = (e as CustomEvent<{ source?: string }>).detail?.source
+      if (source !== 'sidebar-session') setSessionMenu(null)
+      if (source !== 'sidebar-workspace') setWorkspaceMenu(null)
+    }
+    window.addEventListener('pi:context-menu-open', onOtherContextMenuOpen)
+    return () => {
+      window.removeEventListener('pi:context-menu-open', onOtherContextMenuOpen)
+    }
+  }, [])
+
   useEffect(() => {
     if (!renamingSessionId) return
     const id = window.requestAnimationFrame(() => {
@@ -371,6 +442,35 @@ export function Sidebar() {
     }
   }
 
+  const openWorkspaceMenu = (workspaceId: string, x: number, y: number) => {
+    setSessionMenu(null)
+    closeFileContextMenu()
+    closeWorkspaceContextMenu()
+    window.dispatchEvent(
+      new CustomEvent('pi:context-menu-open', {
+        detail: { source: 'sidebar-workspace' }
+      })
+    )
+    setWorkspaceMenu({ workspaceId, x, y })
+    setWorkspaceMenuPos({ left: x, top: y })
+  }
+
+  const handleOpenWorkspaceInExplorer = async (ws: Workspace) => {
+    const api = getDesktopAPI()
+    if (!api) {
+      pushToast('当前为浏览器预览模式，请在桌面端打开资源管理器', 'info')
+      return
+    }
+    try {
+      await api.workspace.openInExplorer(ws.path)
+    } catch (err) {
+      pushToast(
+        `打开资源管理器失败：${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      )
+    }
+  }
+
   const renderSessionRow = (sess: SessionDetail, indented: boolean) => {
     const active = sess.id === activeSessionId
     const isRenaming = renamingSessionId === sess.id
@@ -386,6 +486,14 @@ export function Sidebar() {
         onContextMenu={(e) => {
           e.preventDefault()
           e.stopPropagation()
+          setWorkspaceMenu(null)
+          closeFileContextMenu()
+          closeWorkspaceContextMenu()
+          window.dispatchEvent(
+            new CustomEvent('pi:context-menu-open', {
+              detail: { source: 'sidebar-session' }
+            })
+          )
           setSessionMenu({
             sessionId: sess.id,
             x: e.clientX,
@@ -658,6 +766,8 @@ export function Sidebar() {
                 dragState.dropIndex === workspaces.length &&
                 dragState.dropIndex !== draggedIdx + 1
 
+              const isMenuOpen = workspaceMenu?.workspaceId === ws.id
+
               return (
                 <div
                   key={ws.id}
@@ -674,7 +784,18 @@ export function Sidebar() {
                       <span className="h-0.5 flex-1 rounded-full bg-[var(--accent)]" />
                     </div>
                   )}
-                  <div className="group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-surface)]/70">
+                  <div
+                    onContextMenu={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      openWorkspaceMenu(ws.id, e.clientX, e.clientY)
+                    }}
+                    className={`group flex items-center justify-between gap-1 rounded-lg px-2 py-1.5 transition-colors ${
+                      isMenuOpen
+                        ? 'bg-[var(--bg-surface)]'
+                        : 'hover:bg-[var(--bg-surface)]/70'
+                    }`}
+                  >
                     <button
                       type="button"
                       onMouseDown={(e) => handleWorkspaceMouseDown(e, ws, idx)}
@@ -687,8 +808,8 @@ export function Sidebar() {
                       }}
                       title={
                         workspaces.length > 1
-                          ? `${ws.path}\n长按左键可拖动调整顺序`
-                          : ws.path
+                          ? `${ws.path}\n右键打开操作菜单 · 长按左键可拖动调整顺序`
+                          : `${ws.path}\n右键打开操作菜单`
                       }
                       className={`flex min-w-0 flex-1 items-center gap-2 text-left ${
                         dragState
@@ -721,10 +842,17 @@ export function Sidebar() {
                       )}
                     </button>
 
-                    <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+                    <div
+                      className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
+                        isMenuOpen
+                          ? 'opacity-100'
+                          : 'opacity-0 group-hover:opacity-100'
+                      }`}
+                    >
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={(e) => {
+                          e.stopPropagation()
                           setExpandedWs((prev) => ({ ...prev, [ws.id]: true }))
                           createSession(ws.id)
                         }}
@@ -734,20 +862,27 @@ export function Sidebar() {
                       >
                         <Plus className="h-3.5 w-3.5" />
                       </button>
-                      {workspaces.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            setPendingDeleteWs(ws)
-                          }}
-                          title={`移除项目 ${ws.name}`}
-                          aria-label={`移除项目 ${ws.name}`}
-                          className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)]"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        data-workspace-menu-trigger={ws.id}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          if (workspaceMenu?.workspaceId === ws.id) {
+                            setWorkspaceMenu(null)
+                            return
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect()
+                          openWorkspaceMenu(ws.id, rect.left, rect.bottom + 6)
+                        }}
+                        title={`项目 ${ws.name} 更多操作`}
+                        aria-label={`项目 ${ws.name} 更多操作`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        className="rounded p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                      >
+                        <MoreHorizontal className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
 
@@ -937,6 +1072,83 @@ export function Sidebar() {
           document.body
         )}
 
+      {/* Workspace Project Right-Click Context Menu */}
+      {workspaceMenu &&
+        (() => {
+          const targetWs = workspaces.find((w) => w.id === workspaceMenu.workspaceId)
+          if (!targetWs) return null
+          const activeWsSessions = sessionsByWorkspace[targetWs.id] ?? []
+          const canArchive = activeWsSessions.length > 0
+          const canRemove = workspaces.length > 1
+
+          return createPortal(
+            <div
+              ref={workspaceMenuRef}
+              role="menu"
+              aria-label="项目操作菜单"
+              onContextMenu={(e) => e.preventDefault()}
+              style={{
+                left: `${workspaceMenuPos.left}px`,
+                top: `${workspaceMenuPos.top}px`,
+                boxShadow: 'var(--shadow-lg)'
+              }}
+              className="fixed z-[100] min-w-[192px] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-1.5 text-[13px] text-[var(--text-primary)] select-none animate-stream-fade"
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setWorkspaceMenu(null)
+                  void handleOpenWorkspaceInExplorer(targetWs)
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                <span>在资源管理器打开</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canArchive}
+                title={canArchive ? `归档 ${targetWs.name} 下的全部聊天` : '该项目下暂无可归档的聊天'}
+                onClick={() => {
+                  const wsId = targetWs.id
+                  const ids = activeWsSessions.map((s) => s.id)
+                  setWorkspaceMenu(null)
+                  void archiveWorkspaceSessions(wsId, ids)
+                }}
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+              >
+                <span className="flex items-center gap-2.5">
+                  <Archive className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                  <span>归档所有聊天</span>
+                </span>
+                {canArchive && (
+                  <span className="text-[11px] tabular-nums text-[var(--text-muted)]">
+                    {activeWsSessions.length}
+                  </span>
+                )}
+              </button>
+              <div className="my-1 h-px bg-[var(--border-subtle)]" />
+              <button
+                type="button"
+                role="menuitem"
+                disabled={!canRemove}
+                title={canRemove ? `移除项目 ${targetWs.name}` : '至少需要保留一个项目'}
+                onClick={() => {
+                  setWorkspaceMenu(null)
+                  setPendingDeleteWs(targetWs)
+                }}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-danger)] transition-colors hover:bg-[var(--status-danger-soft)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span>移除项目</span>
+              </button>
+            </div>,
+            document.body
+          )
+        })()}
+
       {/* Floating Drag Ghost Pill */}
       {dragState &&
         createPortal(
@@ -982,7 +1194,7 @@ export function Sidebar() {
                       id="delete-project-title"
                       className="text-base font-semibold tracking-tight text-[var(--text-primary)]"
                     >
-                      确认删除项目
+                      确认移除项目
                     </h2>
                     <p className="mt-0.5 text-xs text-[var(--text-muted)]">
                       该操作无法撤销，请确认后再继续
@@ -1012,9 +1224,14 @@ export function Sidebar() {
 
               <p className="mt-3.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
                 将从侧边栏移除该项目
-                {(sessionsByWorkspace[pendingDeleteWs.id]?.length ?? 0) > 0
-                  ? `及其关联的 ${sessionsByWorkspace[pendingDeleteWs.id].length} 个会话记录`
-                  : ''}
+                {(() => {
+                  const totalCount = Object.values(sessions).filter(
+                    (s) => s.workspaceId === pendingDeleteWs.id
+                  ).length
+                  return totalCount > 0
+                    ? `及其关联的 ${totalCount} 个会话记录`
+                    : ''
+                })()}
                 。本地磁盘上的项目目录和代码文件不会被删除。
               </p>
 
@@ -1042,7 +1259,7 @@ export function Sidebar() {
                   }}
                   className="rounded-full bg-[var(--status-danger)] px-5 py-2 text-xs font-medium text-white transition-opacity hover:opacity-90 disabled:opacity-50"
                 >
-                  {deletingWs ? '正在删除...' : '确认删除'}
+                  {deletingWs ? '正在移除...' : '确认移除'}
                 </button>
               </div>
             </div>

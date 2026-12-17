@@ -293,6 +293,10 @@ interface AppState {
   deleteSession: (sessionId: string) => Promise<void>
   deleteSessions: (sessionIds: string[]) => Promise<void>
   archiveSession: (sessionId: string) => Promise<void>
+  archiveWorkspaceSessions: (
+    workspaceId: string,
+    sessionIds?: string[]
+  ) => Promise<number>
   unarchiveSession: (sessionId: string) => Promise<void>
   renameSession: (sessionId: string, title: string, syncBackend?: boolean) => void
   clearSessionMessages: (sessionId: string) => void
@@ -1320,29 +1324,44 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     const nextWorkspaces = state.workspaces.filter((w) => w.id !== workspaceId)
     const nextSessions = { ...state.sessions }
+    const nextUnread = { ...state.unreadSessions }
     for (const [id, sess] of Object.entries(nextSessions)) {
       if (sess.workspaceId === workspaceId) {
         delete nextSessions[id]
+        delete nextUnread[id]
       }
     }
     let nextActiveWs = state.activeWorkspaceId
     let nextActiveSess = state.activeSessionId
-    if (nextActiveWs === workspaceId || !nextSessions[nextActiveSess]) {
+    if (
+      nextActiveWs === workspaceId ||
+      !nextSessions[nextActiveSess] ||
+      nextSessions[nextActiveSess]?.archived
+    ) {
       nextActiveWs = nextWorkspaces[0].id
-      const fallback = Object.values(nextSessions).find(
-        (s) => s.workspaceId === nextActiveWs
-      )
+      const fallbackInWs = Object.values(nextSessions)
+        .filter((s) => !s.archived && s.workspaceId === nextActiveWs)
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      const fallbackAny = Object.values(nextSessions)
+        .filter((s) => !s.archived && s.source !== 'pi-bot')
+        .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+      const fallback = fallbackInWs ?? fallbackAny
       if (fallback) {
         nextActiveSess = fallback.id
+        if (fallback.workspaceId) {
+          nextActiveWs = fallback.workspaceId
+        }
       }
     }
     set({
       workspaces: nextWorkspaces,
       sessions: nextSessions,
+      unreadSessions: nextUnread,
       activeWorkspaceId: nextActiveWs,
       activeSessionId: nextActiveSess
     })
-    if (!get().sessions[get().activeSessionId]) {
+    const activeAfter = get().sessions[get().activeSessionId]
+    if (!activeAfter || activeAfter.archived) {
       await get().createSession(nextActiveWs)
     }
     get().pushToast('工作区已移除', 'info')
@@ -1638,6 +1657,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         status: 'idle'
       }
     }
+    const nextUnread = { ...state.unreadSessions }
+    delete nextUnread[sessionId]
 
     const remainingInWs = Object.values(nextSessions)
       .filter((s) => !s.archived && s.workspaceId === target.workspaceId)
@@ -1648,16 +1669,81 @@ export const useAppStore = create<AppState>((set, get) => ({
 
     if (state.activeSessionId === sessionId) {
       const next = remainingInWs[0] ?? remainingAll[0]
-      set({ sessions: nextSessions })
+      set({ sessions: nextSessions, unreadSessions: nextUnread })
       if (next) {
         get().selectSession(next.id)
       } else {
         await get().createSession(target.workspaceId || null)
       }
     } else {
-      set({ sessions: nextSessions })
+      set({ sessions: nextSessions, unreadSessions: nextUnread })
     }
     get().pushToast(`已归档会话「${target.title}」`, 'info')
+  },
+
+  archiveWorkspaceSessions: async (workspaceId, sessionIds) => {
+    const state = get()
+    const explicitSet = sessionIds ? new Set(sessionIds) : null
+    const targets = Object.values(state.sessions).filter((s) => {
+      if (s.archived) return false
+      if (explicitSet) return explicitSet.has(s.id)
+      return (
+        s.workspaceId === workspaceId &&
+        s.source !== 'feishu' &&
+        s.source !== 'pi-bot'
+      )
+    })
+
+    if (targets.length === 0) {
+      state.pushToast('该项目下暂无可归档的聊天', 'info')
+      return 0
+    }
+
+    const targetIds = new Set(targets.map((s) => s.id))
+    const api = getDesktopAPI()
+    if (api) {
+      await Promise.all(
+        targets.map((s) => api.session.setArchived(s.id, true).catch(() => {}))
+      )
+    }
+
+    const latest = get()
+    const archivedAt = Date.now()
+    const nextSessions: Record<string, SessionDetail> = { ...latest.sessions }
+    const nextUnread: Record<string, boolean> = { ...latest.unreadSessions }
+    for (const sid of targetIds) {
+      const curr = nextSessions[sid]
+      if (!curr) continue
+      nextSessions[sid] = {
+        ...curr,
+        archived: true,
+        archivedAt,
+        status: 'idle'
+      }
+      delete nextUnread[sid]
+    }
+
+    const remainingAll = Object.values(nextSessions)
+      .filter((s) => !s.archived && s.source !== 'pi-bot')
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+
+    const wsName =
+      latest.workspaces.find((w) => w.id === workspaceId)?.name ?? '该项目'
+
+    if (targetIds.has(latest.activeSessionId)) {
+      const next = remainingAll[0]
+      set({ sessions: nextSessions, unreadSessions: nextUnread })
+      if (next) {
+        get().selectSession(next.id)
+      } else {
+        await get().createSession(null)
+      }
+    } else {
+      set({ sessions: nextSessions, unreadSessions: nextUnread })
+    }
+
+    get().pushToast(`已归档「${wsName}」下的 ${targets.length} 个聊天`, 'info')
+    return targets.length
   },
 
   unarchiveSession: async (sessionId) => {

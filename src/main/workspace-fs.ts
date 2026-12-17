@@ -54,6 +54,26 @@ export function resolveLocalTargetPath(rawTarget: string, baseDir?: string): str
     target = target.slice(1, -1).trim()
   }
 
+  const buildCandidate = (p: string): string => {
+    const clean = p.trim()
+    if (!clean) return ''
+    if (isAbsolute(clean) || /^[a-zA-Z]:[\\/]/.test(clean)) {
+      return normalize(clean)
+    }
+    if (baseDir && baseDir.trim()) {
+      return normalize(resolve(baseDir, clean))
+    }
+    return normalize(resolve(clean))
+  }
+
+  // If the raw path already exists as-is (e.g. directory names containing '#'), return it directly
+  if (!/^file:\/\//i.test(target)) {
+    const exactCandidate = buildCandidate(target)
+    if (exactCandidate && existsSync(exactCandidate)) {
+      return exactCandidate
+    }
+  }
+
   if (/^file:\/\//i.test(target)) {
     const withoutHashOrQuery = target.split(/[?#]/)[0]
     try {
@@ -86,18 +106,6 @@ export function resolveLocalTargetPath(rawTarget: string, baseDir?: string): str
     if (lineMatch && lineMatch[1].length > 1) {
       target = lineMatch[1]
     }
-  }
-
-  const buildCandidate = (p: string): string => {
-    const clean = p.trim()
-    if (!clean) return ''
-    if (isAbsolute(clean) || /^[a-zA-Z]:[\\/]/.test(clean)) {
-      return normalize(clean)
-    }
-    if (baseDir && baseDir.trim()) {
-      return normalize(resolve(baseDir, clean))
-    }
-    return normalize(resolve(clean))
   }
 
   const primary = buildCandidate(target)

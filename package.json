@@ -1,7 +1,7 @@
 {
   "name": "pi-desktop",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Pi Desktop — AI Coding Workbench powered by @earendil-works/pi-coding-agent",
   "author": "Pi Desktop",
   "type": "module",

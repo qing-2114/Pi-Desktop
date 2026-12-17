@@ -28,6 +28,7 @@ export default defineConfig({
           '@silvia-odwyer/photon-node',
           'quickjs-wasi',
           'jiti',
+          'undici',
           'node:sqlite'
         ]
       }

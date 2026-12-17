@@ -14,6 +14,7 @@ import { piImageGenPlugin } from './pi-image-gen'
 import { piMemoryPlugin } from './pi-memory'
 import { piSubagentPlugin } from './pi-subagent'
 import { piWebSearchPlugin } from './pi-web-search'
+import { piWithoutTunPlugin } from './pi-without-tun'
 
 const gitDiffLensPlugin: RendererPlugin = {
   manifest: {
@@ -61,6 +62,7 @@ export const ALL_PLUGINS: RendererPlugin[] = [
   piImPlugin,
   piImageGenPlugin,
   piWebSearchPlugin,
+  piWithoutTunPlugin,
   demoChecklistPlugin,
   gitDiffLensPlugin,
   promptSnippetsPlugin

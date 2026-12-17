@@ -38,6 +38,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     'pi-bot': true,
     'pi-subagent': true,
     'pi-im': true,
+    'pi-without-tun': true,
     'demo-checklist': true,
     'git-diff-lens': true,
     'prompt-snippets': false

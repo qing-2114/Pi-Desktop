@@ -32,10 +32,10 @@ import {
 import { ModelPickerModal } from '@/components/Settings/ModelPickerModal'
 
 const API_FORMAT_OPTIONS: Array<SelectOption<ProviderApiFormat>> = [
-  { value: 'openai-completions', label: 'OpenAI Chat Completions' },
   { value: 'openai-responses', label: 'OpenAI Responses' },
   { value: 'anthropic-messages', label: 'Anthropic Messages' },
-  { value: 'google-generative-ai', label: 'Google Generative AI' }
+  { value: 'google-generative-ai', label: 'Google Generative AI' },
+  { value: 'openai-completions', label: 'OpenAI Chat Completions' }
 ]
 
 const API_FORMAT_LABELS: Record<ProviderApiFormat, string> = {
@@ -112,7 +112,7 @@ type ConnectivityCheckState =
 const EMPTY_FORM: ProviderFormState = {
   name: '',
   note: '',
-  apiFormat: 'openai-completions',
+  apiFormat: 'openai-responses',
   apiKey: '',
   baseUrl: '',
   models: []

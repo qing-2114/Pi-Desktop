@@ -16,6 +16,7 @@ import { createPiImageGenWorkerPlugin } from './plugins/pi-image-gen'
 import { createPiMemoryWorkerPlugin } from './plugins/pi-memory'
 import { createPiSubagentWorkerPlugin } from './plugins/pi-subagent'
 import { createPiWebSearchWorkerPlugin } from './plugins/pi-web-search'
+import { createPiWithoutTunWorkerPlugin } from './plugins/pi-without-tun'
 import type { WorkerStateStore } from './state-store'
 
 interface ChecklistItem {
@@ -234,6 +235,13 @@ export class WorkerPluginHost {
     this.contexts.set(
       piWebSearchPlugin.manifest.id,
       this.buildContext(piWebSearchPlugin.manifest.id)
+    )
+
+    const piWithoutTunPlugin = createPiWithoutTunWorkerPlugin()
+    this.plugins.set(piWithoutTunPlugin.manifest.id, piWithoutTunPlugin)
+    this.contexts.set(
+      piWithoutTunPlugin.manifest.id,
+      this.buildContext(piWithoutTunPlugin.manifest.id)
     )
 
     const checklistCtx = this.buildContext('demo-checklist')

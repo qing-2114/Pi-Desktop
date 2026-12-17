@@ -1,7 +1,7 @@
 {
   "name": "pi-desktop",
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Pi Desktop — AI Coding Workbench powered by @earendil-works/pi-coding-agent",
   "author": "Pi Desktop",
   "type": "module",
@@ -17,8 +17,10 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.10.0",
     "@larksuiteoapi/node-sdk": "^1.78.0",
+    "@mozilla/readability": "^0.6.0",
     "clsx": "^2.1.1",
     "electron-updater": "^6.8.11",
+    "linkedom": "^0.18.15",
     "lucide-react": "^0.511.0",
     "qrcode": "^1.5.4",
     "react": "^19.1.0",
@@ -26,6 +28,8 @@
     "react-markdown": "^10.1.0",
     "remark-gfm": "^4.0.1",
     "shiki": "^3.4.2",
+    "turndown": "^7.2.5",
+    "unpdf": "^3.1.0",
     "zustand": "^5.0.5"
   },
   "devDependencies": {
@@ -34,6 +38,7 @@
     "@types/qrcode": "^1.5.6",
     "@types/react": "^19.1.4",
     "@types/react-dom": "^19.1.5",
+    "@types/turndown": "^5.0.6",
     "@vitejs/plugin-react": "^4.5.0",
     "electron": "^45.7.0",
     "electron-builder": "^26.18.0",

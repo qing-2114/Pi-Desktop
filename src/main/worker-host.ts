@@ -26,8 +26,16 @@ export class WorkerHost {
   private rpcSeq = 0
   private lifecycleSeq = 900000
   private pending = new Map<string, PendingRpc>()
+  private mainRpcHandlers = new Map<string, (params: unknown) => Promise<unknown> | unknown>()
   private readyPromise: Promise<void> | null = null
   private shuttingDown = false
+
+  registerMainRpcHandler(
+    method: string,
+    handler: (params: unknown) => Promise<unknown> | unknown
+  ): void {
+    this.mainRpcHandlers.set(method, handler)
+  }
 
   get workerState(): 'ready' | 'crashed' | 'restarting' {
     return this.state
@@ -87,7 +95,9 @@ export class WorkerHost {
           ...process.env,
           PI_APP_DATA_DIR: dataDir,
           ...(legacyDataDir ? { PI_APP_LEGACY_DATA_DIR: legacyDataDir } : {}),
-          PI_APP_DEFAULT_WORKSPACE: process.cwd()
+          PI_APP_DEFAULT_WORKSPACE: process.cwd(),
+          PI_APP_RESOURCES_PATH: app.isPackaged ? process.resourcesPath : process.cwd(),
+          PI_APP_IS_PACKAGED: app.isPackaged ? '1' : '0'
         }
       })
 
@@ -130,6 +140,46 @@ export class WorkerHost {
             return
           }
           this.broadcastEvent(msg.event)
+          return
+        }
+
+        if (msg.kind === 'main.rpc.request') {
+          const handler = this.mainRpcHandlers.get(msg.method)
+          if (!handler) {
+            child.postMessage({
+              kind: 'main.rpc.response',
+              id: msg.id,
+              ok: false,
+              error: { message: `Unknown main RPC method: ${msg.method}` }
+            })
+            return
+          }
+          void Promise.resolve()
+            .then(() => handler(msg.params))
+            .then((result) => {
+              if (this.child === child) {
+                child.postMessage({
+                  kind: 'main.rpc.response',
+                  id: msg.id,
+                  ok: true,
+                  result
+                })
+              }
+            })
+            .catch((err) => {
+              const errorObj = err instanceof Error ? err : new Error(String(err))
+              if (this.child === child) {
+                child.postMessage({
+                  kind: 'main.rpc.response',
+                  id: msg.id,
+                  ok: false,
+                  error: {
+                    message: errorObj.message,
+                    stack: errorObj.stack
+                  }
+                })
+              }
+            })
           return
         }
 

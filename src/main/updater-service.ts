@@ -35,15 +35,20 @@ function normalizeReleaseNotes(notes: unknown): string | undefined {
   return undefined
 }
 
+const AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000
+
 export class UpdaterService {
   private state: AppUpdateState
   private initialized = false
+  private silentCheckInProgress = false
+  private startupTimer: ReturnType<typeof setTimeout> | null = null
+  private periodicTimer: ReturnType<typeof setInterval> | null = null
   private onBeforeInstall?: () => Promise<void>
 
   constructor() {
     this.state = {
       status: app.isPackaged ? 'idle' : 'unsupported',
-      currentVersion: app.getVersion() || '0.1.3',
+      currentVersion: app.getVersion() || '0.1.7',
       message: app.isPackaged
         ? undefined
         : '开发运行模式不支持自动更新，请使用打包安装后的客户端检查更新。'
@@ -63,6 +68,9 @@ export class UpdaterService {
     autoUpdater.autoInstallOnAppQuit = true
 
     autoUpdater.on('checking-for-update', () => {
+      if (this.silentCheckInProgress) {
+        return
+      }
       this.setState({
         status: 'checking',
         currentVersion: app.getVersion() || this.state.currentVersion,
@@ -71,6 +79,7 @@ export class UpdaterService {
     })
 
     autoUpdater.on('update-available', (info) => {
+      this.silentCheckInProgress = false
       this.setState({
         status: 'available',
         currentVersion: app.getVersion() || this.state.currentVersion,
@@ -83,6 +92,7 @@ export class UpdaterService {
     })
 
     autoUpdater.on('update-not-available', (info) => {
+      this.silentCheckInProgress = false
       this.setState({
         status: 'not-available',
         currentVersion: app.getVersion() || this.state.currentVersion,
@@ -126,6 +136,11 @@ export class UpdaterService {
 
     autoUpdater.on('error', (err) => {
       const raw = err instanceof Error ? err.message : String(err)
+      if (this.silentCheckInProgress) {
+        this.silentCheckInProgress = false
+        console.warn('[pi-updater] Silent background update check failed:', raw)
+        return
+      }
       this.setState({
         ...this.state,
         status: 'error',
@@ -135,35 +150,88 @@ export class UpdaterService {
     })
   }
 
+  scheduleStartupCheck(delayMs = 2500): void {
+    if (!app.isPackaged) return
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer)
+      this.startupTimer = null
+    }
+    this.startupTimer = setTimeout(() => {
+      this.startupTimer = null
+      void this.checkForUpdates({ silent: true })
+    }, delayMs)
+    this.startupTimer.unref?.()
+
+    if (!this.periodicTimer) {
+      this.periodicTimer = setInterval(() => {
+        if (
+          this.state.status === 'available' ||
+          this.state.status === 'downloading' ||
+          this.state.status === 'downloaded'
+        ) {
+          return
+        }
+        void this.checkForUpdates({ silent: true })
+      }, AUTO_CHECK_INTERVAL_MS)
+      this.periodicTimer.unref?.()
+    }
+  }
+
+  dispose(): void {
+    if (this.startupTimer) {
+      clearTimeout(this.startupTimer)
+      this.startupTimer = null
+    }
+    if (this.periodicTimer) {
+      clearInterval(this.periodicTimer)
+      this.periodicTimer = null
+    }
+  }
+
   getState(): AppUpdateState {
     return this.state
   }
 
-  async checkForUpdates(): Promise<AppUpdateState> {
+  async checkForUpdates(opts?: { silent?: boolean }): Promise<AppUpdateState> {
+    const silent = Boolean(opts?.silent)
+
     if (!app.isPackaged) {
-      this.setState({
-        status: 'unsupported',
-        currentVersion: app.getVersion() || '0.1.3',
-        checkedAt: formatNowTime(),
-        message: '开发运行模式不支持自动更新，请使用打包安装后的客户端检查更新。'
-      })
+      if (!silent) {
+        this.setState({
+          status: 'unsupported',
+          currentVersion: app.getVersion() || '0.1.7',
+          checkedAt: formatNowTime(),
+          message: '开发运行模式不支持自动更新，请使用打包安装后的客户端检查更新。'
+        })
+      }
       return this.state
     }
 
-    if (this.state.status === 'checking' || this.state.status === 'downloading') {
+    if (
+      this.state.status === 'checking' ||
+      this.state.status === 'downloading' ||
+      this.silentCheckInProgress
+    ) {
       return this.state
     }
 
+    this.silentCheckInProgress = silent
     try {
       await autoUpdater.checkForUpdates()
     } catch (err) {
       const raw = err instanceof Error ? err.message : String(err)
-      this.setState({
-        status: 'error',
-        currentVersion: app.getVersion() || this.state.currentVersion,
-        checkedAt: formatNowTime(),
-        message: `检查更新失败：${raw}`
-      })
+      if (silent) {
+        console.warn('[pi-updater] Silent background update check failed:', raw)
+      } else {
+        this.setState({
+          status: 'error',
+          currentVersion: app.getVersion() || this.state.currentVersion,
+          checkedAt: formatNowTime(),
+          message: `检查更新失败：${raw}`
+        })
+      }
+    } finally {
+      this.silentCheckInProgress = false
     }
     return this.state
   }

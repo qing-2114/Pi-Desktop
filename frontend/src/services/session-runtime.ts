@@ -81,6 +81,20 @@ export function bootstrapDesktopRuntime(): () => void {
   let disposed = false
   let lastSeq = 0
 
+  const unsubscribeUpdate = api.app.subscribeUpdate((nextState) => {
+    if (disposed || !nextState) return
+    useAppStore.getState().setUpdateState(nextState)
+  })
+
+  void api.app
+    .getUpdateState()
+    .then((st) => {
+      if (!disposed && st) {
+        useAppStore.getState().setUpdateState(st)
+      }
+    })
+    .catch(() => {})
+
   const unsubscribe = api.subscribe((event: AppEvent) => {
     if (disposed) return
     if (event.type === 'worker.lifecycle') {
@@ -122,6 +136,18 @@ export function bootstrapDesktopRuntime(): () => void {
 
     if (event.type === 'plugin.event') {
       emitPluginEvent(event.pluginId, event.event, event.payload, event.sessionId)
+      if (
+        event.pluginId === 'pi-browser-control' &&
+        event.event === 'open_builtin_browser'
+      ) {
+        const payload = (event.payload ?? {}) as { url?: string; focusOnly?: boolean }
+        const rp = useRightPanelStore.getState()
+        if (payload.url && !payload.focusOnly) {
+          rp.navigateBrowser(payload.url, true)
+        } else {
+          rp.openMode('browser')
+        }
+      }
       if (event.pluginId === 'demo-checklist' && event.event === 'items_updated') {
         const payload = event.payload as {
           items?: Array<{ title: string; done?: boolean; tag?: string }>
@@ -274,6 +300,7 @@ export function bootstrapDesktopRuntime(): () => void {
     disposed = true
     flushDeltasNow()
     unsubscribe()
+    unsubscribeUpdate()
   }
 }
 

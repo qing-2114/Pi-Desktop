@@ -9,6 +9,7 @@ import type {
 } from '@/types/plugin'
 import { demoChecklistPlugin } from './_demo-checklist'
 import { piBotPlugin } from './pi-bot'
+import { piBrowserControlPlugin } from './pi-browser-control'
 import { piImPlugin } from './pi-im'
 import { piImageGenPlugin } from './pi-image-gen'
 import { piMemoryPlugin } from './pi-memory'
@@ -63,6 +64,7 @@ export const ALL_PLUGINS: RendererPlugin[] = [
   piImageGenPlugin,
   piWebSearchPlugin,
   piWithoutTunPlugin,
+  piBrowserControlPlugin,
   demoChecklistPlugin,
   gitDiffLensPlugin,
   promptSnippetsPlugin

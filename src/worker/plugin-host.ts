@@ -11,6 +11,7 @@ import type {
 } from '../shared/plugin-types'
 import type { AppEvent, GlobalEventPayload } from '../shared/protocol'
 import { createPiBotWorkerPlugin } from './plugins/pi-bot'
+import { createPiBrowserControlWorkerPlugin } from './plugins/pi-browser-control'
 import { createPiImWorkerPlugin } from './plugins/pi-im'
 import { createPiImageGenWorkerPlugin } from './plugins/pi-image-gen'
 import { createPiMemoryWorkerPlugin } from './plugins/pi-memory'
@@ -242,6 +243,13 @@ export class WorkerPluginHost {
     this.contexts.set(
       piWithoutTunPlugin.manifest.id,
       this.buildContext(piWithoutTunPlugin.manifest.id)
+    )
+
+    const piBrowserControlPlugin = createPiBrowserControlWorkerPlugin()
+    this.plugins.set(piBrowserControlPlugin.manifest.id, piBrowserControlPlugin)
+    this.contexts.set(
+      piBrowserControlPlugin.manifest.id,
+      this.buildContext(piBrowserControlPlugin.manifest.id)
     )
 
     const checklistCtx = this.buildContext('demo-checklist')

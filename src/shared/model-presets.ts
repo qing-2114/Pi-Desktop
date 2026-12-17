@@ -270,7 +270,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.3-astra': {
     vendor: 'openai',
     name: 'GPT-6.3 Astra',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -279,7 +279,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.2-astra': {
     vendor: 'openai',
     name: 'GPT-6.2 Astra',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -288,7 +288,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.2-astra-healthcare': {
     vendor: 'openai',
     name: 'GPT-6.2 Astra Healthcare',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -297,7 +297,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.2-sol': {
     vendor: 'openai',
     name: 'GPT-6.2 Sol',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -306,7 +306,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.2-sol-healthcare': {
     vendor: 'openai',
     name: 'GPT-6.2 Sol Healthcare',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -315,7 +315,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.1-sol': {
     vendor: 'openai',
     name: 'GPT-6.1 Sol',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -324,7 +324,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.1-sol-healthcare': {
     vendor: 'openai',
     name: 'GPT-6.1 Sol Healthcare',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -333,7 +333,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6.1-terra': {
     vendor: 'openai',
     name: 'GPT-6.1 Terra',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -342,7 +342,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6-astra': {
     vendor: 'openai',
     name: 'GPT-6 Astra',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -351,7 +351,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6-astra-healthcare': {
     vendor: 'openai',
     name: 'GPT-6 Astra Healthcare',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -360,7 +360,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6-cyber': {
     vendor: 'openai',
     name: 'GPT-6 Cyber',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -369,7 +369,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6-sol': {
     vendor: 'openai',
     name: 'GPT-6 Sol',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -378,7 +378,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-6-luna': {
     vendor: 'openai',
     name: 'GPT-6 Luna',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -387,7 +387,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.6-sol': {
     vendor: 'openai',
     name: 'GPT-5.6 Sol',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -396,7 +396,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.6-terra': {
     vendor: 'openai',
     name: 'GPT-5.6 Terra',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -405,7 +405,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.6-luna': {
     vendor: 'openai',
     name: 'GPT-5.6 Luna',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -414,7 +414,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.6-cyber': {
     vendor: 'openai',
     name: 'GPT-5.6 Cyber',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -423,7 +423,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.5': {
     vendor: 'openai',
     name: 'GPT-5.5',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -432,7 +432,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.5-pro': {
     vendor: 'openai',
     name: 'GPT-5.5 Pro',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -441,7 +441,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.4': {
     vendor: 'openai',
     name: 'GPT-5.4',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -450,7 +450,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.4-pro': {
     vendor: 'openai',
     name: 'GPT-5.4 Pro',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -459,7 +459,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.4-mini': {
     vendor: 'openai',
     name: 'GPT-5.4 mini',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -468,7 +468,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.4-nano': {
     vendor: 'openai',
     name: 'GPT-5.4 nano',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -477,7 +477,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.3-codex': {
     vendor: 'openai',
     name: 'GPT-5.3 Codex',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -494,7 +494,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.2': {
     vendor: 'openai',
     name: 'GPT-5.2',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -503,7 +503,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.2-pro': {
     vendor: 'openai',
     name: 'GPT-5.2 Pro',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -512,7 +512,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.2-codex': {
     vendor: 'openai',
     name: 'GPT-5.2 Codex',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -529,7 +529,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.1': {
     vendor: 'openai',
     name: 'GPT-5.1',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -538,7 +538,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.1-codex': {
     vendor: 'openai',
     name: 'GPT-5.1 Codex',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -547,7 +547,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.1-codex-max': {
     vendor: 'openai',
     name: 'GPT-5.1 Codex Max',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -556,7 +556,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5.1-codex-mini': {
     vendor: 'openai',
     name: 'GPT-5.1 Codex Mini',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -565,7 +565,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5': {
     vendor: 'openai',
     name: 'GPT-5',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -574,7 +574,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5-mini': {
     vendor: 'openai',
     name: 'GPT-5 Mini',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -583,7 +583,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5-nano': {
     vendor: 'openai',
     name: 'GPT-5 Nano',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -592,7 +592,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-5-pro': {
     vendor: 'openai',
     name: 'GPT-5 Pro',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -609,7 +609,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-daybreak-blue': {
     vendor: 'openai',
     name: 'Daybreak Blue',
-    contextWindow: 1050000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -618,7 +618,7 @@ const EXACT_PRESETS: Record<string, OfficialModelPreset> = {
   'gpt-daybreak-red': {
     vendor: 'openai',
     name: 'Daybreak Red',
-    contextWindow: 400000,
+    contextWindow: 272000,
     maxTokens: 128000,
     reasoning: true,
     supportsImage: true,
@@ -2203,7 +2203,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-6(?:\.\d+)?-(?:astra|cyber)/,
     preset: {
       vendor: 'openai',
-      contextWindow: 1050000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2214,7 +2214,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-6\.[1-9]\d*-sol/,
     preset: {
       vendor: 'openai',
-      contextWindow: 1050000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2225,7 +2225,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-6(?:\.\d+)?/,
     preset: {
       vendor: 'openai',
-      contextWindow: 1050000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2236,7 +2236,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.6-cyber/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2247,7 +2247,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.6/,
     preset: {
       vendor: 'openai',
-      contextWindow: 1050000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2258,7 +2258,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.[45]-pro/,
     preset: {
       vendor: 'openai',
-      contextWindow: 1050000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2269,7 +2269,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.[45]-(?:mini|nano)/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2280,7 +2280,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.[45]/,
     preset: {
       vendor: 'openai',
-      contextWindow: 1050000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2301,7 +2301,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.2-pro/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2312,7 +2312,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.2-codex/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2323,7 +2323,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.[23]/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2334,7 +2334,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.1-codex-max/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2345,7 +2345,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.1-codex/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2356,7 +2356,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5\.1/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2367,7 +2367,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5-pro/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,
@@ -2378,7 +2378,7 @@ const PATTERN_PRESETS: PatternPresetRule[] = [
     pattern: /^gpt-5/,
     preset: {
       vendor: 'openai',
-      contextWindow: 400000,
+      contextWindow: 272000,
       maxTokens: 128000,
       reasoning: true,
       supportsImage: true,

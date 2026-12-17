@@ -2,13 +2,15 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
+  Bug,
   Code2,
   ExternalLink,
   Globe,
   RefreshCw,
   X
 } from 'lucide-react'
-import { isElectronRuntime } from '@/services/desktop-client'
+import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
+import { subscribePluginEvent } from '@/plugins/event-bus'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { openExternalLink } from '@/components/common/FileContextMenu'
 
@@ -45,9 +47,21 @@ export function BrowserPanel() {
   const [canGoForward, setCanGoForward] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [iframeKey, setIframeKey] = useState(0)
+  const [isRemoteDebugging, setIsRemoteDebugging] = useState(false)
 
   const webviewRef = useRef<ElectronWebViewElement | null>(null)
   const lastNavNonceRef = useRef(browserNavNonce)
+
+  useEffect(() => {
+    return subscribePluginEvent(
+      'pi-browser-control',
+      'builtin_debug_state',
+      (payload) => {
+        const rec = (payload ?? {}) as { attached?: boolean }
+        setIsRemoteDebugging(Boolean(rec.attached))
+      }
+    )
+  }, [])
 
   // Sync external navigateBrowser() calls
   useEffect(() => {
@@ -265,6 +279,33 @@ export function BrowserPanel() {
       {loading && (
         <div className="h-0.5 w-full shrink-0 overflow-hidden bg-[var(--bg-surface)]">
           <div className="h-full w-1/2 animate-pulse bg-sky-500" />
+        </div>
+      )}
+
+      {/* Remote Debugging Banner (matches Chrome/Edge debugger infobar UX) */}
+      {isRemoteDebugging && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/12 px-3 py-1.5 text-[11.5px] text-amber-700 dark:text-amber-300 select-none">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Bug className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate font-medium">
+              “Pi Browser Control”正在远程调试此内置浏览器
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const api = getDesktopAPI()
+              if (api) {
+                void api.plugin
+                  .invoke('pi-browser-control', 'detachAll', { browser: 'builtin' })
+                  .catch(() => {})
+              }
+              setIsRemoteDebugging(false)
+            }}
+            className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10.5px] font-medium hover:bg-amber-500/25"
+          >
+            停止调试
+          </button>
         </div>
       )}
 

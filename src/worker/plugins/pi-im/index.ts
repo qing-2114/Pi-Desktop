@@ -1,6 +1,15 @@
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
+import { homedir } from 'node:os'
+import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import * as lark from '@larksuiteoapi/node-sdk'
 import QRCode from 'qrcode'
-import type { ChatMessage, ThinkingLevel } from '../../../shared/models'
+import type { Attachment, ChatMessage, ThinkingLevel } from '../../../shared/models'
 import {
   dmChatId,
   groupChatId,
@@ -73,6 +82,329 @@ const MAX_NOTICE_META_ENTRIES = 300
 const MAX_PENDING_NOTIFICATIONS_PER_SESSION = 30
 const MAX_PROCESSED_MSG_IDS = 300
 const FEISHU_TEXT_CHUNK_LIMIT = 3600
+const FEISHU_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+const FEISHU_FILE_MAX_BYTES = 30 * 1024 * 1024
+const FEISHU_DOWNLOAD_MAX_BYTES = 100 * 1024 * 1024
+const INLINE_IMAGE_DATA_URL_MAX_BYTES = 10 * 1024 * 1024
+
+type FeishuUploadFileType = 'opus' | 'mp4' | 'pdf' | 'doc' | 'xls' | 'ppt' | 'stream'
+
+interface InboundFeishuResourceRef {
+  resourceType: 'image' | 'file'
+  fileKey: string
+  fileName?: string
+  kindHint: 'image' | 'file' | 'audio' | 'media'
+}
+
+interface ParsedInboundFeishuMessage {
+  text: string
+  resources: InboundFeishuResourceRef[]
+  supported: boolean
+}
+
+const FEISHU_NATIVE_IMAGE_EXTS = new Set([
+  '.jpg',
+  '.jpeg',
+  '.png',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.ico',
+  '.tif',
+  '.tiff',
+  '.heic'
+])
+
+const VISION_INLINE_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif'])
+
+function resolveFeishuFileType(fileName: string): FeishuUploadFileType {
+  const ext = extname(fileName).toLowerCase()
+  switch (ext) {
+    case '.opus':
+      return 'opus'
+    case '.mp4':
+      return 'mp4'
+    case '.pdf':
+      return 'pdf'
+    case '.doc':
+    case '.docx':
+      return 'doc'
+    case '.xls':
+    case '.xlsx':
+      return 'xls'
+    case '.ppt':
+    case '.pptx':
+      return 'ppt'
+    default:
+      return 'stream'
+  }
+}
+
+function guessMimeTypeFromExt(fileName: string): string {
+  const ext = extname(fileName).toLowerCase()
+  switch (ext) {
+    case '.png':
+      return 'image/png'
+    case '.jpg':
+    case '.jpeg':
+      return 'image/jpeg'
+    case '.webp':
+      return 'image/webp'
+    case '.gif':
+      return 'image/gif'
+    case '.bmp':
+      return 'image/bmp'
+    case '.ico':
+      return 'image/x-icon'
+    case '.tif':
+    case '.tiff':
+      return 'image/tiff'
+    case '.heic':
+      return 'image/heic'
+    case '.svg':
+      return 'image/svg+xml'
+    case '.pdf':
+      return 'application/pdf'
+    case '.txt':
+    case '.log':
+      return 'text/plain'
+    case '.md':
+    case '.markdown':
+      return 'text/markdown'
+    case '.json':
+      return 'application/json'
+    case '.csv':
+      return 'text/csv'
+    case '.html':
+    case '.htm':
+      return 'text/html'
+    case '.zip':
+      return 'application/zip'
+    case '.doc':
+      return 'application/msword'
+    case '.docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    case '.xls':
+      return 'application/vnd.ms-excel'
+    case '.xlsx':
+      return 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    case '.ppt':
+      return 'application/vnd.ms-powerpoint'
+    case '.pptx':
+      return 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+    case '.mp4':
+      return 'video/mp4'
+    case '.mp3':
+      return 'audio/mpeg'
+    case '.wav':
+      return 'audio/wav'
+    case '.opus':
+      return 'audio/opus'
+    default:
+      return 'application/octet-stream'
+  }
+}
+
+function detectImageFormatFromBuffer(
+  buf: Buffer
+): { ext: string; mimeType: string } | null {
+  if (buf.length < 4) return null
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return { ext: '.png', mimeType: 'image/png' }
+  }
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: '.jpg', mimeType: 'image/jpeg' }
+  }
+  if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+    return { ext: '.gif', mimeType: 'image/gif' }
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return { ext: '.webp', mimeType: 'image/webp' }
+  }
+  if (buf[0] === 0x42 && buf[1] === 0x4d) {
+    return { ext: '.bmp', mimeType: 'image/bmp' }
+  }
+  if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return { ext: '.ico', mimeType: 'image/x-icon' }
+  }
+  if (
+    (buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+    (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a)
+  ) {
+    return { ext: '.tiff', mimeType: 'image/tiff' }
+  }
+  return null
+}
+
+function extFromContentType(contentType?: string): string {
+  const mime = String(contentType ?? '')
+    .split(';')[0]
+    .trim()
+    .toLowerCase()
+  switch (mime) {
+    case 'image/png':
+      return '.png'
+    case 'image/jpeg':
+    case 'image/jpg':
+      return '.jpg'
+    case 'image/webp':
+      return '.webp'
+    case 'image/gif':
+      return '.gif'
+    case 'image/bmp':
+      return '.bmp'
+    case 'image/tiff':
+      return '.tiff'
+    case 'application/pdf':
+      return '.pdf'
+    case 'audio/opus':
+    case 'audio/ogg':
+      return '.opus'
+    case 'video/mp4':
+      return '.mp4'
+    default:
+      return ''
+  }
+}
+
+function extractFilenameFromDisposition(disposition?: string): string | undefined {
+  if (!disposition) return undefined
+  const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ''))
+    } catch {
+      return utf8Match[1].trim().replace(/^["']|["']$/g, '')
+    }
+  }
+  const plainMatch = /filename\s*=\s*("([^"]+)"|([^;]+))/i.exec(disposition)
+  const raw = plainMatch?.[2] || plainMatch?.[3]
+  return raw ? raw.trim() : undefined
+}
+
+function sanitizeFilename(rawName: string | undefined, fallback: string): string {
+  const base = basename(String(rawName ?? '').replace(/\\/g, '/').trim())
+  const cleaned = base
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\.+$/g, '')
+    .trim()
+  if (!cleaned || cleaned === '.' || cleaned === '..') return fallback
+  return cleaned.slice(0, 180)
+}
+
+function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function formatFeishuApiError(err: unknown): string {
+  let code: number | string | undefined
+  let msg = ''
+  if (err && typeof err === 'object') {
+    const rec = err as Record<string, unknown>
+    const resp = rec.response as Record<string, unknown> | undefined
+    const respData = resp?.data as Record<string, unknown> | undefined
+    if (respData && typeof respData === 'object') {
+      if (respData.code !== undefined) code = respData.code as number | string
+      if (typeof respData.msg === 'string') msg = respData.msg
+    }
+    if (!msg && typeof rec.msg === 'string') msg = rec.msg
+    if (code === undefined && rec.code !== undefined) code = rec.code as number | string
+    if (!msg && rec instanceof Error) msg = rec.message
+    if (!msg && typeof rec.message === 'string') msg = rec.message
+  }
+  if (!msg) msg = err instanceof Error ? err.message : String(err)
+
+  const combined = `${code ?? ''} ${msg}`.toLowerCase()
+  const isScopeIssue =
+    String(code) === '99991672' ||
+    combined.includes('im:resource') ||
+    combined.includes('no permission') ||
+    combined.includes('access denied') ||
+    combined.includes('lacks scope') ||
+    combined.includes('permission')
+
+  const baseText = code !== undefined ? `[${code}] ${msg}` : msg
+  if (isScopeIssue) {
+    return `${baseText}（飞书应用可能缺少「im:resource」文件与图片资源权限：请在飞书开放平台勾选 im:resource 并发布新版本，或在 Pi Desktop「设置 → 飞书IM助理」中重新扫码绑定）`
+  }
+  return baseText
+}
+
+async function extractFeishuErrorMessage(err: unknown): Promise<string> {
+  if (err && typeof err === 'object') {
+    const resp = (err as Record<string, unknown>).response as
+      | Record<string, unknown>
+      | undefined
+    const respData = resp?.data
+    if (
+      respData &&
+      typeof respData === 'object' &&
+      typeof (respData as NodeJS.ReadableStream).on === 'function' &&
+      (respData as { readable?: boolean }).readable !== false
+    ) {
+      try {
+        const chunks: Buffer[] = []
+        let len = 0
+        await new Promise<void>((resolvePromise) => {
+          const stream = respData as NodeJS.ReadableStream
+          stream.on('data', (chunk: Buffer | string) => {
+            if (len >= 16_384) return
+            const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+            chunks.push(buf)
+            len += buf.length
+          })
+          stream.on('end', () => resolvePromise())
+          stream.on('error', () => resolvePromise())
+        })
+        const raw = Buffer.concat(chunks).toString('utf-8').trim()
+        if (raw) {
+          try {
+            return formatFeishuApiError(JSON.parse(raw))
+          } catch {
+            return formatFeishuApiError(new Error(raw))
+          }
+        }
+      } catch {
+        // fall through to sync formatter
+      }
+    }
+  }
+  return formatFeishuApiError(err)
+}
+
+function resolveLocalMediaPath(
+  rawPath: string,
+  cwd?: string,
+  fallbackDir?: string
+): string {
+  let cleaned = rawPath.trim()
+  if (
+    (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+    (cleaned.startsWith("'") && cleaned.endsWith("'"))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim()
+  }
+  if (cleaned.startsWith('~/') || cleaned.startsWith('~\\')) {
+    cleaned = join(homedir(), cleaned.slice(2))
+  }
+  if (isAbsolute(cleaned)) return resolve(cleaned)
+
+  if (cwd) {
+    const candidate = resolve(cwd, cleaned)
+    if (existsSync(candidate)) return candidate
+  }
+  if (fallbackDir) {
+    const candidate = resolve(fallbackDir, cleaned)
+    if (existsSync(candidate)) return candidate
+  }
+  return resolve(cwd || fallbackDir || process.cwd(), cleaned)
+}
 
 function generatePairingCode(): string {
   return String(Math.floor(100000 + Math.random() * 900000))
@@ -103,39 +435,159 @@ function splitLongText(text: string, limit = FEISHU_TEXT_CHUNK_LIMIT): string[] 
   return chunks
 }
 
-function parseInboundFeishuText(messageType: string, rawContent: string): string | null {
+function extractPostBody(parsed: Record<string, unknown>): {
+  title: string
+  content: unknown[]
+} {
+  if (Array.isArray(parsed.content) || typeof parsed.title === 'string') {
+    return {
+      title: typeof parsed.title === 'string' ? parsed.title.trim() : '',
+      content: Array.isArray(parsed.content) ? parsed.content : []
+    }
+  }
+  for (const val of Object.values(parsed)) {
+    if (val && typeof val === 'object') {
+      const rec = val as Record<string, unknown>
+      if (Array.isArray(rec.content) || typeof rec.title === 'string') {
+        return {
+          title: typeof rec.title === 'string' ? rec.title.trim() : '',
+          content: Array.isArray(rec.content) ? rec.content : []
+        }
+      }
+    }
+  }
+  return { title: '', content: [] }
+}
+
+function parseInboundFeishuMessage(
+  messageType: string,
+  rawContent: string
+): ParsedInboundFeishuMessage {
   try {
     const parsed = JSON.parse(rawContent) as Record<string, unknown>
     if (messageType === 'text') {
       const text = String(parsed.text ?? '')
-      return text.replace(/<at\b[^>]*>.*?<\/at>/gi, '').trim()
+        .replace(/<at\b[^>]*>.*?<\/at>/gi, '')
+        .trim()
+      return { text, resources: [], supported: true }
     }
+
     if (messageType === 'post') {
+      const { title, content } = extractPostBody(parsed)
       const lines: string[] = []
-      const title = typeof parsed.title === 'string' ? parsed.title.trim() : ''
+      const resources: InboundFeishuResourceRef[] = []
       if (title) lines.push(title)
-      const content = Array.isArray(parsed.content) ? parsed.content : []
       for (const para of content) {
         if (!Array.isArray(para)) continue
         const parts: string[] = []
         for (const node of para) {
-          if (node && typeof node === 'object') {
-            const rec = node as Record<string, unknown>
-            if (rec.tag === 'text' && typeof rec.text === 'string') {
-              parts.push(rec.text)
-            } else if (rec.tag === 'a' && typeof rec.text === 'string') {
-              parts.push(rec.text)
-            }
+          if (!node || typeof node !== 'object') continue
+          const rec = node as Record<string, unknown>
+          if (rec.tag === 'text' && typeof rec.text === 'string') {
+            parts.push(rec.text)
+          } else if (rec.tag === 'a' && typeof rec.text === 'string') {
+            parts.push(rec.text)
+          } else if (rec.tag === 'md' && typeof rec.text === 'string') {
+            parts.push(rec.text)
+          } else if (rec.tag === 'code_block' && typeof rec.text === 'string') {
+            const lang = typeof rec.language === 'string' ? rec.language : ''
+            parts.push(`\n\`\`\`${lang}\n${rec.text}\n\`\`\`\n`)
+          } else if (rec.tag === 'img' && typeof rec.image_key === 'string' && rec.image_key) {
+            resources.push({
+              resourceType: 'image',
+              fileKey: rec.image_key,
+              kindHint: 'image'
+            })
+          } else if (rec.tag === 'media' && typeof rec.file_key === 'string' && rec.file_key) {
+            resources.push({
+              resourceType: 'file',
+              fileKey: rec.file_key,
+              fileName: typeof rec.file_name === 'string' ? rec.file_name : undefined,
+              kindHint: 'media'
+            })
           }
         }
         const line = parts.join('').trim()
         if (line) lines.push(line)
       }
-      return lines.join('\n').trim()
+      return { text: lines.join('\n').trim(), resources, supported: true }
     }
-    return null
+
+    if (messageType === 'image') {
+      const imageKey = typeof parsed.image_key === 'string' ? parsed.image_key.trim() : ''
+      if (!imageKey) return { text: '', resources: [], supported: true }
+      return {
+        text: '',
+        resources: [
+          {
+            resourceType: 'image',
+            fileKey: imageKey,
+            kindHint: 'image'
+          }
+        ],
+        supported: true
+      }
+    }
+
+    if (messageType === 'file') {
+      const fileKey = typeof parsed.file_key === 'string' ? parsed.file_key.trim() : ''
+      const fileName = typeof parsed.file_name === 'string' ? parsed.file_name.trim() : undefined
+      if (!fileKey) return { text: '', resources: [], supported: true }
+      return {
+        text: '',
+        resources: [
+          {
+            resourceType: 'file',
+            fileKey,
+            fileName,
+            kindHint: 'file'
+          }
+        ],
+        supported: true
+      }
+    }
+
+    if (messageType === 'audio') {
+      const fileKey = typeof parsed.file_key === 'string' ? parsed.file_key.trim() : ''
+      if (!fileKey) return { text: '', resources: [], supported: true }
+      return {
+        text: '',
+        resources: [
+          {
+            resourceType: 'file',
+            fileKey,
+            fileName: 'voice.opus',
+            kindHint: 'audio'
+          }
+        ],
+        supported: true
+      }
+    }
+
+    if (messageType === 'media') {
+      const fileKey = typeof parsed.file_key === 'string' ? parsed.file_key.trim() : ''
+      const fileName =
+        typeof parsed.file_name === 'string' && parsed.file_name.trim()
+          ? parsed.file_name.trim()
+          : 'video.mp4'
+      if (!fileKey) return { text: '', resources: [], supported: true }
+      return {
+        text: '',
+        resources: [
+          {
+            resourceType: 'file',
+            fileKey,
+            fileName,
+            kindHint: 'media'
+          }
+        ],
+        supported: true
+      }
+    }
+
+    return { text: '', resources: [], supported: false }
   } catch {
-    return null
+    return { text: '', resources: [], supported: false }
   }
 }
 
@@ -193,7 +645,10 @@ function formatSessionTranscriptForTool(messages: ChatMessage[], maxTurns: numbe
   for (const msg of recent) {
     let entry = ''
     if (msg.role === 'user') {
-      entry = `[用户]\n${msg.content.trim()}`
+      const attNote = msg.attachments?.length
+        ? `\n[附件: ${msg.attachments.map((a) => (a.path ? `${a.name} (${a.path})` : a.name)).join(', ')}]`
+        : ''
+      entry = `[用户]\n${msg.content.trim()}${attNote}`
     } else if (msg.role === 'system') {
       entry = `[系统通知] ${msg.title ? `${msg.title}：` : ''}${msg.content.trim()}`
     } else {
@@ -245,7 +700,8 @@ function buildFallbackSummary(
 
 function formatNotificationPreamble(
   notices: NotificationDigest[],
-  quotedMeta?: NoticeMessageMeta
+  quotedMeta?: NoticeMessageMeta,
+  extraNotes?: string
 ): string | undefined {
   const sections: string[] = []
 
@@ -268,6 +724,10 @@ function formatNotificationPreamble(
     sections.push(
       `用户在飞书中引用了历史通知：项目「${quotedMeta.workspaceName}」· 会话「${quotedMeta.sessionTitle}」(sessionId: ${quotedMeta.sessionId})。请优先围绕该任务/项目回答或调度。`
     )
+  }
+
+  if (extraNotes?.trim()) {
+    sections.push(extraNotes.trim())
   }
 
   if (sections.length === 0) return undefined
@@ -564,6 +1024,347 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     }
   }
 
+  const sendFeishuRawMessage = async (
+    target: { chatId?: string; openId?: string; replyToMessageId?: string },
+    msgType: string,
+    contentObj: Record<string, unknown>
+  ): Promise<string> => {
+    if (!larkClient) {
+      throw new Error('飞书机器人尚未连接')
+    }
+    const content = JSON.stringify(contentObj)
+    if (target.replyToMessageId) {
+      const res = await larkClient.im.v1.message.reply({
+        path: { message_id: target.replyToMessageId },
+        data: {
+          msg_type: msgType,
+          content
+        }
+      })
+      if (res?.code && res.code !== 0) {
+        throw new Error(`[${res.code}] ${res.msg || '飞书消息发送失败'}`)
+      }
+      return res?.data?.message_id ?? ''
+    }
+
+    const receiveId = target.chatId || target.openId
+    if (!receiveId) {
+      throw new Error('尚未绑定飞书聊天对象（chatId / openId）')
+    }
+    const receiveIdType = target.chatId ? 'chat_id' : 'open_id'
+    const res = await larkClient.im.v1.message.create({
+      params: { receive_id_type: receiveIdType },
+      data: {
+        receive_id: receiveId,
+        msg_type: msgType,
+        content
+      }
+    })
+    if (res?.code && res.code !== 0) {
+      throw new Error(`[${res.code}] ${res.msg || '飞书消息发送失败'}`)
+    }
+    return res?.data?.message_id ?? ''
+  }
+
+  const sendFeishuFile = async (
+    target: { chatId?: string; openId?: string; replyToMessageId?: string },
+    filePath: string,
+    opts?: { fileName?: string; caption?: string }
+  ): Promise<{
+    msgType: 'file'
+    messageId: string
+    fileKey: string
+    fileName: string
+    filePath: string
+    sizeBytes: number
+  }> => {
+    if (!larkClient) {
+      throw new Error('飞书机器人尚未连接，请先在「设置 → 飞书IM助理」中绑定并连接。')
+    }
+    if (!existsSync(filePath)) {
+      throw new Error(`找不到本地文件：${filePath}`)
+    }
+    const st = statSync(filePath)
+    if (!st.isFile()) {
+      throw new Error(`目标路径不是普通文件（不能直接发送文件夹，请先打包为 zip）：${filePath}`)
+    }
+    if (st.size <= 0) {
+      throw new Error(`文件内容为空（0 字节），飞书不支持上传空文件：${filePath}`)
+    }
+    if (st.size > FEISHU_FILE_MAX_BYTES) {
+      throw new Error(
+        `文件大小为 ${formatByteSize(st.size)}，超过飞书机器人 30 MB 的单文件上传上限：${filePath}`
+      )
+    }
+
+    const displayName = sanitizeFilename(opts?.fileName || basename(filePath), basename(filePath))
+    const fileType = resolveFeishuFileType(displayName)
+
+    let fileKey = ''
+    try {
+      const uploaded = await larkClient.im.v1.file.create({
+        data: {
+          file_type: fileType,
+          file_name: displayName,
+          file: createReadStream(filePath)
+        }
+      })
+      fileKey = uploaded?.file_key?.trim() ?? ''
+    } catch (err) {
+      throw new Error(`上传文件到飞书失败：${formatFeishuApiError(err)}`)
+    }
+    if (!fileKey) {
+      throw new Error('上传文件到飞书成功但未返回 file_key')
+    }
+
+    let messageId = ''
+    try {
+      messageId = await sendFeishuRawMessage(target, 'file', { file_key: fileKey })
+    } catch (err) {
+      throw new Error(`发送飞书文件消息失败：${formatFeishuApiError(err)}`)
+    }
+
+    if (opts?.caption?.trim()) {
+      await sendFeishuText(
+        { chatId: target.chatId, openId: target.openId },
+        opts.caption.trim()
+      )
+    }
+
+    return {
+      msgType: 'file',
+      messageId,
+      fileKey,
+      fileName: displayName,
+      filePath,
+      sizeBytes: st.size
+    }
+  }
+
+  const sendFeishuImage = async (
+    target: { chatId?: string; openId?: string; replyToMessageId?: string },
+    filePath: string,
+    opts?: { caption?: string }
+  ): Promise<{
+    msgType: 'image' | 'file'
+    messageId: string
+    imageKey?: string
+    fileKey?: string
+    fileName: string
+    filePath: string
+    sizeBytes: number
+    fallbackReason?: string
+  }> => {
+    if (!larkClient) {
+      throw new Error('飞书机器人尚未连接，请先在「设置 → 飞书IM助理」中绑定并连接。')
+    }
+    if (!existsSync(filePath)) {
+      throw new Error(`找不到本地图片：${filePath}`)
+    }
+    const st = statSync(filePath)
+    if (!st.isFile()) {
+      throw new Error(`目标路径不是图片文件：${filePath}`)
+    }
+    if (st.size <= 0) {
+      throw new Error(`图片文件为空（0 字节），飞书不支持上传空图片：${filePath}`)
+    }
+
+    const ext = extname(filePath).toLowerCase()
+    const isNativeImage = FEISHU_NATIVE_IMAGE_EXTS.has(ext)
+    if (!isNativeImage || st.size > FEISHU_IMAGE_MAX_BYTES) {
+      if (st.size <= FEISHU_FILE_MAX_BYTES) {
+        const fallbackReason = !isNativeImage
+          ? `格式 ${ext || '未知'} 不属于飞书原生图片消息格式，已自动改用文件消息发送`
+          : `图片大小 ${formatByteSize(st.size)} 超过飞书图片消息 10 MB 限制，已自动改用文件消息发送`
+        const sentFile = await sendFeishuFile(target, filePath, {
+          caption: opts?.caption
+        })
+        return {
+          ...sentFile,
+          fallbackReason
+        }
+      }
+      throw new Error(
+        `图片大小为 ${formatByteSize(st.size)}，超过飞书 10 MB 图片上限与 30 MB 文件上限：${filePath}`
+      )
+    }
+
+    let imageKey = ''
+    try {
+      const uploaded = await larkClient.im.v1.image.create({
+        data: {
+          image_type: 'message',
+          image: createReadStream(filePath)
+        }
+      })
+      imageKey = uploaded?.image_key?.trim() ?? ''
+    } catch (err) {
+      throw new Error(`上传图片到飞书失败：${formatFeishuApiError(err)}`)
+    }
+    if (!imageKey) {
+      throw new Error('上传图片到飞书成功但未返回 image_key')
+    }
+
+    let messageId = ''
+    try {
+      messageId = await sendFeishuRawMessage(target, 'image', { image_key: imageKey })
+    } catch (err) {
+      throw new Error(`发送飞书图片消息失败：${formatFeishuApiError(err)}`)
+    }
+
+    if (opts?.caption?.trim()) {
+      await sendFeishuText(
+        { chatId: target.chatId, openId: target.openId },
+        opts.caption.trim()
+      )
+    }
+
+    return {
+      msgType: 'image',
+      messageId,
+      imageKey,
+      fileName: basename(filePath),
+      filePath,
+      sizeBytes: st.size
+    }
+  }
+
+  const downloadFeishuMessageResource = async (
+    ctx: WorkerPluginContext,
+    messageId: string,
+    ref: InboundFeishuResourceRef
+  ): Promise<Attachment> => {
+    if (!larkClient) {
+      throw new Error('飞书机器人尚未连接')
+    }
+    let res: {
+      getReadableStream: () => NodeJS.ReadableStream
+      headers?: Record<string, unknown>
+    }
+    try {
+      res = await larkClient.im.v1.messageResource.get({
+        path: {
+          message_id: messageId,
+          file_key: ref.fileKey
+        },
+        params: {
+          type: ref.resourceType
+        }
+      })
+    } catch (err) {
+      throw new Error(`下载飞书资源失败：${await extractFeishuErrorMessage(err)}`)
+    }
+
+    const chunks: Buffer[] = []
+    let totalBytes = 0
+    const stream = res.getReadableStream()
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      stream.on('data', (chunk: Buffer | string) => {
+        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+        totalBytes += buf.length
+        if (totalBytes > FEISHU_DOWNLOAD_MAX_BYTES) {
+          rejectPromise(new Error('资源超过 100 MB 下载大小限制'))
+          return
+        }
+        chunks.push(buf)
+      })
+      stream.on('end', () => resolvePromise())
+      stream.on('error', (err) => rejectPromise(err))
+    })
+
+    const buffer = Buffer.concat(chunks)
+    const contentType = String(
+      res.headers?.['content-type'] ?? res.headers?.['Content-Type'] ?? ''
+    ).toLowerCase()
+    const disposition = String(
+      res.headers?.['content-disposition'] ?? res.headers?.['Content-Disposition'] ?? ''
+    )
+
+    // Detect JSON error payload accidentally returned on a 200 stream
+    if (contentType.includes('application/json') && buffer.length < 64 * 1024) {
+      try {
+        const maybeErr = JSON.parse(buffer.toString('utf-8')) as {
+          code?: number
+          msg?: string
+        }
+        if (typeof maybeErr.code === 'number' && maybeErr.code !== 0) {
+          throw new Error(formatFeishuApiError(maybeErr))
+        }
+      } catch (parseErr) {
+        if (parseErr instanceof Error && parseErr.message.includes('[')) {
+          throw parseErr
+        }
+      }
+    }
+
+    const detectedImg = detectImageFormatFromBuffer(buffer)
+    const dispName = extractFilenameFromDisposition(disposition)
+    const rawName = ref.fileName || dispName
+
+    let displayName: string
+    if (ref.kindHint === 'image') {
+      const ext =
+        (rawName ? extname(rawName).toLowerCase() : '') ||
+        detectedImg?.ext ||
+        extFromContentType(contentType) ||
+        '.png'
+      displayName = sanitizeFilename(
+        rawName || `feishu-image-${ref.fileKey.slice(-8)}${ext}`,
+        `feishu-image${ext}`
+      )
+      if (!extname(displayName)) displayName += ext
+    } else {
+      const fallbackExt =
+        detectedImg?.ext ||
+        extFromContentType(contentType) ||
+        (ref.kindHint === 'audio' ? '.opus' : ref.kindHint === 'media' ? '.mp4' : '')
+      const fallbackName = `feishu-${ref.kindHint}-${ref.fileKey.slice(-8)}${fallbackExt}`
+      displayName = sanitizeFilename(rawName, fallbackName)
+      if (!extname(displayName) && fallbackExt) {
+        displayName += fallbackExt
+      }
+    }
+
+    const now = new Date()
+    const dateFolder = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+    const inboxDir = join(ctx.pluginDataDir, 'inbox', dateFolder)
+    mkdirSync(inboxDir, { recursive: true })
+
+    const stamp = `${String(now.getHours()).padStart(2, '0')}${String(now.getMinutes()).padStart(2, '0')}${String(now.getSeconds()).padStart(2, '0')}`
+    const shortId = Math.random().toString(36).slice(2, 6)
+    const savedPath = join(inboxDir, `${stamp}_${shortId}_${displayName}`)
+    writeFileSync(savedPath, buffer)
+
+    const ext = extname(displayName).toLowerCase()
+    const mimeType =
+      detectedImg?.mimeType ||
+      (contentType && !contentType.includes('octet-stream')
+        ? contentType.split(';')[0].trim()
+        : '') ||
+      guessMimeTypeFromExt(displayName)
+
+    const isImageAttachment =
+      ref.kindHint === 'image' ||
+      (Boolean(detectedImg) && VISION_INLINE_IMAGE_EXTS.has(ext) && buffer.length <= INLINE_IMAGE_DATA_URL_MAX_BYTES)
+
+    const includeDataUrl =
+      isImageAttachment &&
+      VISION_INLINE_IMAGE_EXTS.has(ext) &&
+      buffer.length <= INLINE_IMAGE_DATA_URL_MAX_BYTES
+
+    return {
+      id: `feishu-${isImageAttachment ? 'img' : 'file'}-${Date.now()}-${shortId}`,
+      kind: isImageAttachment ? 'image' : 'file',
+      name: displayName,
+      path: savedPath,
+      mimeType,
+      dataUrl: includeDataUrl
+        ? `data:${mimeType};base64,${buffer.toString('base64')}`
+        : undefined,
+      sizeBytes: buffer.length
+    }
+  }
+
   const disconnectFeishu = (): void => {
     if (wsClient) {
       try {
@@ -652,9 +1453,14 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     text: string,
     chatId: string,
     messageId: string,
-    quotedMeta?: NoticeMessageMeta
+    quotedMeta?: NoticeMessageMeta,
+    attachments?: Attachment[],
+    extraPreamble?: string,
+    alreadyAcked?: boolean
   ): Promise<void> => {
-    void addFeishuReaction(messageId, 'OK')
+    if (!alreadyAcked) {
+      void addFeishuReaction(messageId, 'OK')
+    }
 
     let detail
     try {
@@ -671,7 +1477,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       await persistPendingNotifications()
     }
 
-    const preamble = formatNotificationPreamble(queuedNotices, quotedMeta)
+    const preamble = formatNotificationPreamble(queuedNotices, quotedMeta, extraPreamble)
 
     pendingFeishuTurns.set(sessionId, {
       chatId,
@@ -688,7 +1494,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         const followText = preamble
           ? `<feishu_context_preamble>\n${preamble}\n</feishu_context_preamble>\n\n${text}`
           : text
-        await ctx.host.followUp(sessionId, followText)
+        await ctx.host.followUp(sessionId, followText, attachments)
         await sendFeishuText(
           { chatId, replyToMessageId: messageId },
           '⏳ 当前飞书会话正在执行中，已将你的消息加入排队。'
@@ -697,6 +1503,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         await ctx.host.prompt({
           sessionId,
           text,
+          attachments: attachments?.length ? attachments : undefined,
           contextPreamble: preamble
         })
       }
@@ -741,6 +1548,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           '/status - 查看工作/摸鱼状态、默认配置与当前飞书会话',
           '/mode work | slack - 切换「工作 / 摸鱼」状态（也可用 /工作、/摸鱼）',
           '',
+          '📎 双向图片与文件：可直接向机器人发图片、图文或文件，也可让助手把本地图片/截图/文档发送到你的手机飞书。',
           '💡 所有交流与摸鱼任务完成通知均汇总在同一飞书会话中，可直接追问任意项目细节或让助手派发任务到指定项目。'
         ].join('\n')
       )
@@ -864,20 +1672,39 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       if (first) processedMessageIds.delete(first)
     }
 
-    const text = parseInboundFeishuText(msg.message_type ?? 'text', msg.content ?? '{}')
-    if (text === null) {
+    // Check owner binding BEFORE parsing or downloading any files
+    if (config.boundOpenId && senderOpenId && senderOpenId !== config.boundOpenId) {
       await sendFeishuText(
         { chatId: msg.chat_id, replyToMessageId: msg.message_id },
-        '当前暂仅支持文本与富文本消息，请直接发送文字指令。'
+        '⛔ 该机器人已绑定其他 Pi Desktop 拥有者，无权操作。'
       )
       return
     }
-    if (!text) return
+
+    const parsed = parseInboundFeishuMessage(
+      msg.message_type ?? 'text',
+      msg.content ?? '{}'
+    )
+    if (!parsed.supported) {
+      await sendFeishuText(
+        { chatId: msg.chat_id, replyToMessageId: msg.message_id },
+        '当前支持文本、富文本、图片、文件及音视频消息，暂不支持该消息类型。'
+      )
+      return
+    }
+    if (!parsed.text && parsed.resources.length === 0) return
 
     // 1. Pairing / identity verification
     if (!config.boundOpenId) {
       if (config.pairingCode) {
-        const cleaned = text.replace(/^\/bind\s+/i, '').trim()
+        if (!parsed.text) {
+          await sendFeishuText(
+            { chatId: msg.chat_id, replyToMessageId: msg.message_id },
+            '🔐 尚未完成身份绑定，请先发送 Pi Desktop「设置 → 飞书IM助理」中显示的 6 位数字配对码。'
+          )
+          return
+        }
+        const cleaned = parsed.text.replace(/^\/bind\s+/i, '').trim()
         if (cleaned !== config.pairingCode) {
           await sendFeishuText(
             { chatId: msg.chat_id, replyToMessageId: msg.message_id },
@@ -892,7 +1719,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         emitStatus()
         await sendFeishuText(
           { chatId: msg.chat_id, replyToMessageId: msg.message_id },
-          '✅ 飞书账号绑定成功！直接发送消息即可在 Pi Desktop 中执行或派发任务，发送 /help 查看可用指令。'
+          '✅ 飞书账号绑定成功！直接发送文字、图片或文件即可与 Pi Desktop 交互，发送 /help 查看可用指令。'
         )
         return
       } else if (senderOpenId) {
@@ -901,12 +1728,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         await persistConfig()
         emitStatus()
       }
-    } else if (senderOpenId && senderOpenId !== config.boundOpenId) {
-      await sendFeishuText(
-        { chatId: msg.chat_id, replyToMessageId: msg.message_id },
-        '⛔ 该机器人已绑定其他 Pi Desktop 拥有者，无权操作。'
-      )
-      return
     }
 
     if (msg.chat_type === 'p2p' && config.boundChatId !== msg.chat_id) {
@@ -915,12 +1736,75 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       emitStatus()
     }
 
-    // 2. Slash commands
-    if (await handleFeishuCommand(ctx, text, msg.chat_id, msg.message_id)) {
+    // 2. Slash commands (text-only messages)
+    if (
+      parsed.resources.length === 0 &&
+      parsed.text &&
+      (await handleFeishuCommand(ctx, parsed.text, msg.chat_id, msg.message_id))
+    ) {
       return
     }
 
-    // 3. Always stay inside the single unified Feishu Command Center session!
+    // 3. Download any inbound image / file resources to local inbox
+    const attachments: Attachment[] = []
+    const downloadErrors: string[] = []
+    let acked = false
+    if (parsed.resources.length > 0) {
+      void addFeishuReaction(msg.message_id, 'OK')
+      acked = true
+      for (const ref of parsed.resources) {
+        try {
+          const att = await downloadFeishuMessageResource(ctx, msg.message_id, ref)
+          attachments.push(att)
+        } catch (err) {
+          downloadErrors.push(err instanceof Error ? err.message : String(err))
+        }
+      }
+
+      if (attachments.length === 0 && !parsed.text) {
+        await sendFeishuText(
+          { chatId: msg.chat_id, replyToMessageId: msg.message_id },
+          `❌ 接收飞书附件失败：${downloadErrors.join('；')}`
+        )
+        return
+      }
+    }
+
+    let promptText = parsed.text
+    if (!promptText && attachments.length > 0) {
+      const allImages = attachments.every((a) => a.kind === 'image')
+      if (allImages) {
+        promptText =
+          attachments.length > 1
+            ? `我通过飞书发送了 ${attachments.length} 张图片，请查看。`
+            : '我通过飞书发送了一张图片，请查看。'
+      } else {
+        const names = attachments.map((a) => `「${a.name}」`).join('、')
+        promptText = `我通过飞书发送了附件 ${names}，请查看。`
+      }
+    }
+
+    let inboundMediaNote: string | undefined
+    if (attachments.length > 0 || downloadErrors.length > 0) {
+      const lines: string[] = []
+      if (attachments.length > 0) {
+        lines.push(
+          '用户本次通过飞书发送了以下附件（均已自动保存到本地磁盘，可直接读取、编辑、复制或传递给脚本/项目会话处理）：'
+        )
+        for (const att of attachments) {
+          const kindLabel = att.kind === 'image' ? '图片' : '文件'
+          const sizeLabel =
+            typeof att.sizeBytes === 'number' ? `, ${formatByteSize(att.sizeBytes)}` : ''
+          lines.push(`- [${kindLabel}] ${att.name} (${att.path}${sizeLabel})`)
+        }
+      }
+      if (downloadErrors.length > 0) {
+        lines.push(`（另有 ${downloadErrors.length} 个飞书附件下载失败：${downloadErrors.join('；')}）`)
+      }
+      inboundMediaNote = lines.join('\n')
+    }
+
+    // 4. Always stay inside the single unified Feishu Command Center session!
     // If user quoted a specific notification card, pass its metadata as a context hint without leaving the session.
     const quotedMeta =
       (msg.parent_id ? noticeMetaMap[msg.parent_id] : undefined) ??
@@ -930,10 +1814,13 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     await executeFeishuPrompt(
       ctx,
       feishuSession.id,
-      text,
+      promptText,
       msg.chat_id,
       msg.message_id,
-      quotedMeta
+      quotedMeta,
+      attachments.length > 0 ? attachments : undefined,
+      inboundMediaNote,
+      acked
     )
   }
 
@@ -1821,6 +2708,175 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           }
         }
       }
+    },
+    {
+      name: 'im_send_image',
+      label: '发送图片到手机飞书',
+      description:
+        '将本地磁盘上的图片（JPG/PNG/WEBP/GIF/BMP 等）直接上传并推送到用户绑定的手机飞书对话中，供用户即时预览保存。若图片超过 10 MB 或为 SVG 等非原生图片格式，会自动降级为飞书文件消息发送（上限 30 MB）。',
+      scope: 'all',
+      matchSession(meta) {
+        if (meta.source === 'feishu') return true
+        return Boolean(
+          config.appId &&
+            config.appSecret &&
+            (config.boundChatId || config.boundOpenId)
+        )
+      },
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '本地图片的绝对路径或相对当前工作区的路径'
+          },
+          caption: {
+            type: 'string',
+            description: '可选：附带发送的一句简短说明文字'
+          }
+        },
+        required: ['path']
+      },
+      async execute(args, toolCtx) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const rawPath = String(args.path ?? '').trim()
+        if (!rawPath) {
+          return { content: '缺少 path 参数（请提供本地图片路径）', isError: true }
+        }
+        const pending = pendingFeishuTurns.get(toolCtx.sessionId)
+        const target = {
+          chatId: pending?.chatId ?? config.boundChatId,
+          openId: config.boundOpenId
+        }
+        if (!larkClient || (!target.chatId && !target.openId)) {
+          return {
+            content:
+              '当前尚未绑定或连接飞书机器人，无法发送图片到飞书。请先在 Pi Desktop「设置 → 飞书IM助理」完成绑定。',
+            isError: true
+          }
+        }
+
+        const workspaces = pluginCtx.host.listWorkspaces()
+        const defaultWsPath = config.defaultWorkspaceId
+          ? workspaces.find((w) => w.id === config.defaultWorkspaceId)?.path
+          : undefined
+        const resolvedPath = resolveLocalMediaPath(rawPath, toolCtx.cwd, defaultWsPath)
+        const caption =
+          typeof args.caption === 'string' && args.caption.trim()
+            ? args.caption.trim()
+            : undefined
+
+        try {
+          const result = await sendFeishuImage(target, resolvedPath, { caption })
+          return {
+            content: JSON.stringify({ ok: true, ...result }, null, 2),
+            details: {
+              msgType: result.msgType,
+              fileName: result.fileName,
+              filePath: result.filePath,
+              sizeBytes: result.sizeBytes,
+              messageId: result.messageId
+            }
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
+        }
+      }
+    },
+    {
+      name: 'im_send_file',
+      label: '发送文件到手机飞书',
+      description:
+        '将本地磁盘上的任意文件（PDF、Word/Excel/PPT、Markdown、代码、压缩包、音视频等，单文件最大 30 MB）上传并推送到用户绑定的手机飞书对话中，方便用户在手机端查看或下载。不支持直接发文件夹（需先打包成 zip）。',
+      scope: 'all',
+      matchSession(meta) {
+        if (meta.source === 'feishu') return true
+        return Boolean(
+          config.appId &&
+            config.appSecret &&
+            (config.boundChatId || config.boundOpenId)
+        )
+      },
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '本地文件的绝对路径或相对当前工作区的路径'
+          },
+          fileName: {
+            type: 'string',
+            description: '可选：在飞书中显示的文件名（默认使用原文件名）'
+          },
+          caption: {
+            type: 'string',
+            description: '可选：附带发送的一句简短说明文字'
+          }
+        },
+        required: ['path']
+      },
+      async execute(args, toolCtx) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const rawPath = String(args.path ?? '').trim()
+        if (!rawPath) {
+          return { content: '缺少 path 参数（请提供本地文件路径）', isError: true }
+        }
+        const pending = pendingFeishuTurns.get(toolCtx.sessionId)
+        const target = {
+          chatId: pending?.chatId ?? config.boundChatId,
+          openId: config.boundOpenId
+        }
+        if (!larkClient || (!target.chatId && !target.openId)) {
+          return {
+            content:
+              '当前尚未绑定或连接飞书机器人，无法发送文件到飞书。请先在 Pi Desktop「设置 → 飞书IM助理」完成绑定。',
+            isError: true
+          }
+        }
+
+        const workspaces = pluginCtx.host.listWorkspaces()
+        const defaultWsPath = config.defaultWorkspaceId
+          ? workspaces.find((w) => w.id === config.defaultWorkspaceId)?.path
+          : undefined
+        const resolvedPath = resolveLocalMediaPath(rawPath, toolCtx.cwd, defaultWsPath)
+        const fileName =
+          typeof args.fileName === 'string' && args.fileName.trim()
+            ? args.fileName.trim()
+            : undefined
+        const caption =
+          typeof args.caption === 'string' && args.caption.trim()
+            ? args.caption.trim()
+            : undefined
+
+        try {
+          const result = await sendFeishuFile(target, resolvedPath, {
+            fileName,
+            caption
+          })
+          return {
+            content: JSON.stringify({ ok: true, ...result }, null, 2),
+            details: {
+              msgType: result.msgType,
+              fileName: result.fileName,
+              filePath: result.filePath,
+              sizeBytes: result.sizeBytes,
+              messageId: result.messageId
+            }
+          }
+        } catch (err) {
+          return {
+            content: err instanceof Error ? err.message : String(err),
+            isError: true
+          }
+        }
+      }
     }
   ]
 
@@ -1828,9 +2884,9 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     manifest: {
       id: 'pi-im',
       name: '飞书 IM 助手 (pi-im)',
-      version: '0.1.0',
+      version: '0.2.0',
       description:
-        '扫码绑定飞书机器人：统一飞书总控会话跟踪各项目通知、按需查阅详情与跨项目派发任务，侧边栏支持「工作 | 摸鱼」状态切换。',
+        '扫码绑定飞书机器人：统一飞书总控会话跟踪各项目通知、支持双向收发图片与文件、按需查阅详情与跨项目派发任务，侧边栏支持「工作 | 摸鱼」状态切换。',
       author: 'Pi-App',
       defaultEnabled: true
     },
@@ -1858,7 +2914,10 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         '3. Pi-Bot 智能体团队与群聊读写、直接派发（你拥有完整权限）：当用户提到某个 Bot（如总管Bot、写作助手、选题助手）或 Bot 群聊（如「公众号」群），或者要求“让 XX Bot 根据刚才的反馈重写/继续处理”时：',
         '   - 先调用 `im_list_bots` 确认准确的 Bot ID / 群聊 ID，再调用 `im_read_bot_chat` 读取完整的聊天记录、原稿与反馈（通知里的摘要是被截断的，务必用 `im_read_bot_chat` 读全文，不要说“读不到原稿”或让用户自己去群里发）；',
         '   - 接着调用 `im_send_bot_message` 直接向对应群聊或 Bot 单聊发出指令（如果是在群聊中指派给某位 Bot，传入 `groupId`/`groupName` 并传 `botName` 或在正文里 `@成员名` 即可直接触发该 Bot 公开接手）；派发成功后简短告知用户已发送给哪个群/Bot，等待对方完成后自动把结果回传到飞书。',
-        '4. 手机端阅读友好：回复尽量简洁、有条理，避免无意义的冗长铺垫。'
+        '4. 双向图片与文件传输（已原生支持）：',
+        '   - 发给用户手机：当用户要求发送本地图片、截图、生成的图表或任意文档/代码/压缩包到飞书时，直接调用 `im_send_image`（图片消息，≤10MB，超限或 SVG 自动改文件）或 `im_send_file`（文件消息，≤30MB），发送成功后简洁确认即可。',
+        '   - 接收用户手机发来的附件：用户从飞书发来的图片、富文本配图与文件会自动下载到本地收件箱并在上下文中附带本地路径（图片同时以多模态视觉附件传入），你可以直接查看内容或用工具读写处理，也可把路径转交给项目会话或 Bot 继续加工。',
+        '5. 手机端阅读友好：回复尽量简洁、有条理，避免无意义的冗长铺垫。'
       ].join('\n')
     },
 
@@ -2161,7 +3220,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
                   'im:message:send_as_bot',
                   'im:message.p2p_msg:readonly',
                   'im:message.group_at_msg:readonly',
-                  'im:message.reactions:write_only'
+                  'im:message.reactions:write_only',
+                  'im:resource'
                 ]
               },
               events: {
@@ -2351,6 +3411,57 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         pluginCtx = ctx
         const detail = await createConfiguredFeishuSession(ctx)
         return detail
+      },
+
+      async sendImage(payload, ctx) {
+        pluginCtx = ctx
+        const input = (payload ?? {}) as {
+          path?: string
+          caption?: string
+          chatId?: string
+          openId?: string
+        }
+        const rawPath = String(input.path ?? '').trim()
+        if (!rawPath) throw new Error('缺少图片路径 path')
+        const workspaces = ctx.host.listWorkspaces()
+        const defaultWsPath = config.defaultWorkspaceId
+          ? workspaces.find((w) => w.id === config.defaultWorkspaceId)?.path
+          : undefined
+        const resolvedPath = resolveLocalMediaPath(rawPath, defaultWsPath)
+        return sendFeishuImage(
+          {
+            chatId: input.chatId || config.boundChatId,
+            openId: input.openId || config.boundOpenId
+          },
+          resolvedPath,
+          { caption: input.caption }
+        )
+      },
+
+      async sendFile(payload, ctx) {
+        pluginCtx = ctx
+        const input = (payload ?? {}) as {
+          path?: string
+          fileName?: string
+          caption?: string
+          chatId?: string
+          openId?: string
+        }
+        const rawPath = String(input.path ?? '').trim()
+        if (!rawPath) throw new Error('缺少文件路径 path')
+        const workspaces = ctx.host.listWorkspaces()
+        const defaultWsPath = config.defaultWorkspaceId
+          ? workspaces.find((w) => w.id === config.defaultWorkspaceId)?.path
+          : undefined
+        const resolvedPath = resolveLocalMediaPath(rawPath, defaultWsPath)
+        return sendFeishuFile(
+          {
+            chatId: input.chatId || config.boundChatId,
+            openId: input.openId || config.boundOpenId
+          },
+          resolvedPath,
+          { fileName: input.fileName, caption: input.caption }
+        )
       }
     }
   }

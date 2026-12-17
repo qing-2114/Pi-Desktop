@@ -295,8 +295,23 @@ function wrapAppTool(
           })
         }
       })
+      const contentBlocks: Array<
+        | { type: 'text'; text: string }
+        | { type: 'image'; data: string; mimeType: string }
+      > = [{ type: 'text', text: res.content }]
+      if (Array.isArray(res.images) && res.images.length > 0) {
+        for (const img of res.images) {
+          if (img?.data) {
+            contentBlocks.push({
+              type: 'image',
+              data: img.data,
+              mimeType: img.mimeType || 'image/png'
+            })
+          }
+        }
+      }
       return {
-        content: [{ type: 'text', text: res.content }],
+        content: contentBlocks,
         details: res.details ?? res.meta,
         isError: res.isError
       }
@@ -864,8 +879,15 @@ export class PiSessionHandle {
     await this.session.steer(text, undefined, { source: 'rpc' })
   }
 
-  async followUp(text: string): Promise<void> {
-    await this.session.followUp(text, undefined, { source: 'rpc' })
+  async followUp(text: string, attachments?: Attachment[]): Promise<void> {
+    const { images, fileNotes } = parseAttachments(attachments)
+    const fullText =
+      fileNotes.length > 0 ? `${text}\n\n${fileNotes.join('\n')}` : text
+    await this.session.followUp(
+      fullText,
+      images.length > 0 ? images : undefined,
+      { source: 'rpc' }
+    )
   }
 
   async abort(): Promise<void> {

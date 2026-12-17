@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pi Browser Control</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <div class="container">
+      <header class="header">
+        <div class="title-group">
+          <div class="logo-dot">π</div>
+          <div>
+            <h1>Pi Browser Control</h1>
+            <p id="browserMeta" class="subtitle">检测浏览器中…</p>
+          </div>
+        </div>
+        <span id="statusBadge" class="badge badge-off">未连接</span>
+      </header>
+
+      <section class="card">
+        <div class="row">
+          <span class="label">桥接地址</span>
+          <span id="bridgeAddr" class="mono">ws://127.0.0.1:19222</span>
+        </div>
+        <div class="row">
+          <span class="label">已调试标签页</span>
+          <span id="attachedCount" class="mono">0</span>
+        </div>
+        <div id="errorBox" class="error-box hidden"></div>
+      </section>
+
+      <section class="actions">
+        <button id="btnReconnect" class="btn btn-primary" type="button">连接 / 重连</button>
+        <button id="btnAttachActive" class="btn" type="button">调试当前页</button>
+        <button id="btnDetachAll" class="btn btn-danger" type="button">断开全部调试</button>
+      </section>
+
+      <section class="card form-card">
+        <div class="field">
+          <label for="inputPort">Pi Desktop 桥接端口</label>
+          <input id="inputPort" type="number" min="1024" max="65535" value="19222" />
+        </div>
+        <div class="field">
+          <label for="inputToken">访问令牌 (Token，可选)</label>
+          <input id="inputToken" type="password" placeholder="留空表示无需令牌" />
+        </div>
+        <div class="field-inline">
+          <label class="checkbox-label">
+            <input id="inputAutoConnect" type="checkbox" checked />
+            <span>自动重连 Pi Desktop</span>
+          </label>
+          <button id="btnSave" class="btn btn-small" type="button">保存配置</button>
+        </div>
+      </section>
+
+      <footer class="footer">
+        调试开启后浏览器顶部将显示“Pi Browser Control 开始调试此浏览器”横幅，AI 即可操作当前浏览器的全部标签页。
+      </footer>
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

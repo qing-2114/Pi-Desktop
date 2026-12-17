@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import type { SessionDetail, Workspace } from '@/types/models'
 import {
+  hasAppUpdateBadge,
   SIDEBAR_DEFAULT_WIDTH,
   SIDEBAR_MAX_WIDTH,
   SIDEBAR_MIN_WIDTH,
@@ -40,6 +41,7 @@ const MAX_WIDTH = SIDEBAR_MAX_WIDTH
 export function Sidebar() {
   const {
     settings,
+    updateState,
     workspaces,
     sessions,
     unreadSessions,
@@ -944,39 +946,58 @@ export function Sidebar() {
       </div>
 
       {/* Footer Controls: Settings (full remaining hit area) + Light/Dark Toggle */}
-      <div
-        onClick={() => setSettingsOpen(true, 'general')}
-        className="flex cursor-pointer items-center gap-1 border-t border-[var(--border-subtle)] p-1.5"
-      >
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            setSettingsOpen(true, 'general')
-          }}
-          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-        >
-          <Settings className="h-4 w-4 shrink-0" />
-          <span className="truncate">设置</span>
-        </button>
+      {(() => {
+        const hasUpdate = hasAppUpdateBadge(updateState)
+        const settingsTooltip = hasUpdate
+          ? updateState.latestVersion
+            ? `发现新版本 v${updateState.latestVersion}，点击前往「设置 → 关于版本」更新`
+            : '发现新版本，点击前往「设置 → 关于版本」更新'
+          : '打开设置'
+        return (
+          <div
+            onClick={() => setSettingsOpen(true, 'general')}
+            className="flex cursor-pointer items-center gap-1 border-t border-[var(--border-subtle)] p-1.5"
+          >
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                setSettingsOpen(true, 'general')
+              }}
+              title={settingsTooltip}
+              className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            >
+              <span className="relative inline-flex shrink-0">
+                <Settings className="h-4 w-4 shrink-0" />
+                {hasUpdate && (
+                  <span
+                    aria-label="发现新版本"
+                    className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[var(--bg-sidebar)]"
+                  />
+                )}
+              </span>
+              <span className="truncate">设置</span>
+            </button>
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation()
-            toggleTheme()
-          }}
-          title={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          aria-label={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-        >
-          {resolvedTheme === 'light' ? (
-            <Sun className="h-4 w-4" />
-          ) : (
-            <Moon className="h-4 w-4" />
-          )}
-        </button>
-      </div>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation()
+                toggleTheme()
+              }}
+              title={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+              aria-label={resolvedTheme === 'dark' ? '切换到浅色主题' : '切换到深色主题'}
+              className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            >
+              {resolvedTheme === 'light' ? (
+                <Sun className="h-4 w-4" />
+              ) : (
+                <Moon className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+        )
+      })()}
 
       {/* Horizontal Resize Handle */}
       <div

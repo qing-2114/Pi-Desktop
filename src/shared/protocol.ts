@@ -555,12 +555,28 @@ export interface WorkerReadyMessage {
   configDir: string
 }
 
+export interface WorkerMainRpcRequest {
+  kind: 'main.rpc.request'
+  id: string
+  method: string
+  params?: unknown
+}
+
+export interface WorkerMainRpcResponse {
+  kind: 'main.rpc.response'
+  id: string
+  ok: boolean
+  result?: unknown
+  error?: { message: string; code?: string; stack?: string }
+}
+
 export type WorkerOutboundMessage =
   | WorkerRpcResponse
   | WorkerEventMessage
   | WorkerReadyMessage
+  | WorkerMainRpcRequest
 
-export type WorkerInboundMessage = WorkerRpcRequest
+export type WorkerInboundMessage = WorkerRpcRequest | WorkerMainRpcResponse
 
 export type {
   AppSettings,

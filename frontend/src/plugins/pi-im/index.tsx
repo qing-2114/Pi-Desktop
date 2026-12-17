@@ -533,9 +533,22 @@ function PiImSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
                   <span>保存并连接</span>
                 </button>
               </div>
+              <div className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                手动自建应用需开启机器人能力、长连接事件 <code className="font-mono">im.message.receive_v1</code>，以及 <code className="font-mono">im:message</code>、<code className="font-mono">im:resource</code>（用于双向收发图片与文件）权限。
+              </div>
             </form>
           )}
         </div>
+      </div>
+
+      {/* Bidirectional Media Tip */}
+      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+        <span className="font-medium text-[var(--text-primary)]">双向图片与文件传输：</span>
+        支持从手机飞书直接发送图片、图文和文件给 AI，也可让 AI 将本地图片（≤10MB，超限或 SVG 自动改文件）与文件（≤30MB）直接推送到你的手机飞书。若此前已绑定过旧版机器人，请在飞书开放平台补充勾选{' '}
+        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)]">
+          im:resource
+        </code>{' '}
+        权限并发布版本，或点击上方「重新扫码绑定飞书」。
       </div>
 
       {/* Execution Defaults: Workspace, Model, Thinking Level */}
@@ -613,9 +626,9 @@ export const piImPlugin: RendererPlugin = {
   manifest: {
     id: 'pi-im',
     name: '飞书 IM 助手 (pi-im)',
-    version: '0.1.0',
+    version: '0.2.0',
     description:
-      '扫码绑定飞书机器人：统一飞书总控会话跟踪各项目通知、按需查阅详情与跨项目派发任务，侧边栏支持「工作 | 摸鱼」状态切换。',
+      '扫码绑定飞书机器人：统一飞书总控会话跟踪各项目通知、支持双向收发图片与文件、按需查阅详情与跨项目派发任务，侧边栏支持「工作 | 摸鱼」状态切换。',
     author: 'Pi-App',
     defaultEnabled: true
   },

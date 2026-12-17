@@ -17,6 +17,7 @@ import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { SessionManager } from '@earendil-works/pi-coding-agent'
 import type {
   AppSettings,
+  Attachment,
   ChatMessage,
   SessionDetail,
   SessionStatus,
@@ -1078,16 +1079,21 @@ export class SessionHub {
     })
   }
 
-  async followUp(sessionId: string, text: string): Promise<void> {
+  async followUp(
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[]
+  ): Promise<void> {
     const runtime = await this.ensureSessionRuntime(sessionId)
     if (!runtime.handle.isStreaming) {
-      await this.prompt({ sessionId, text })
+      await this.prompt({ sessionId, text, attachments })
       return
     }
     const userMsg: UserMessage = {
       id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
       content: text,
+      attachments: attachments?.length ? attachments : undefined,
       createdAt: Date.now(),
       deliveryMode: 'follow_up'
     }
@@ -1096,7 +1102,7 @@ export class SessionHub {
       sessionId,
       message: userMsg
     })
-    await runtime.handle.followUp(text)
+    await runtime.handle.followUp(text, attachments)
     this.emit({
       type: 'ui.notify',
       sessionId,

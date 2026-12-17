@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import type {
   AppEvent,
+  AppUpdateState,
   PiDynamicSlashCommand,
   SessionSummary
 } from '@shared/protocol'
@@ -192,8 +193,17 @@ function summaryToPlaceholderDetail(summary: SessionSummary): SessionDetail {
   }
 }
 
+export function hasAppUpdateBadge(state: AppUpdateState): boolean {
+  return (
+    state.status === 'available' ||
+    state.status === 'downloading' ||
+    state.status === 'downloaded'
+  )
+}
+
 interface AppState {
   runtimeInfo: RuntimeInfo
+  updateState: AppUpdateState
   backendHydrated: boolean
   settings: AppSettings
   providers: ModelProvider[]
@@ -240,6 +250,9 @@ interface AppState {
   applyBackendEvent: (event: AppEvent) => void
 
   // Settings & Theme
+  setUpdateState: (
+    next: AppUpdateState | ((prev: AppUpdateState) => AppUpdateState)
+  ) => void
   updateSettings: (patch: Partial<AppSettings>) => void
   setTheme: (theme: AppTheme) => void
   togglePlugin: (pluginId: string, enabled: boolean) => void
@@ -366,6 +379,10 @@ const initialRuntimeInfo: RuntimeInfo = isLive
 
 export const useAppStore = create<AppState>((set, get) => ({
   runtimeInfo: initialRuntimeInfo,
+  updateState: {
+    status: 'idle',
+    currentVersion: initialRuntimeInfo.appVersion
+  },
   backendHydrated: !isLive,
   settings: loadSettings(),
   providers: initialProviders,
@@ -420,8 +437,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     saveSettings(settings)
-    set({
+    set((s) => ({
       runtimeInfo,
+      updateState: {
+        ...s.updateState,
+        currentVersion: s.updateState.currentVersion || runtimeInfo.appVersion
+      },
       backendHydrated: true,
       settings,
       providers,
@@ -431,8 +452,13 @@ export const useAppStore = create<AppState>((set, get) => ({
       loadedSessionIds: loadedMap,
       activeWorkspaceId: activeSession?.workspaceId ?? workspaces[0]?.id ?? '',
       activeSessionId: activeSession?.id ?? ''
-    })
+    }))
   },
+
+  setUpdateState: (next) =>
+    set((s) => ({
+      updateState: typeof next === 'function' ? next(s.updateState) : next
+    })),
 
   applyDeltaBatch: (deltas) => {
     if (deltas.length === 0) return

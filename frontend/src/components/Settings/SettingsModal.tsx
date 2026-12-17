@@ -19,10 +19,10 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { AppUpdateState } from '@shared/protocol'
 import type { AppTheme, ThinkingLevel } from '@/types/models'
 import { getDesktopAPI } from '@/services/desktop-client'
 import {
+  hasAppUpdateBadge,
   resolveDefaultModel,
   useAppStore,
   type SettingsTabId
@@ -77,6 +77,8 @@ export function SettingsModal() {
     sessions,
     activeSessionId,
     runtimeInfo,
+    updateState,
+    setUpdateState,
     setSettingsOpen,
     updateSettings,
     setSessionModel,
@@ -118,10 +120,7 @@ export function SettingsModal() {
     }
   }
   const [confirmDeletePluginId, setConfirmDeletePluginId] = useState<string | null>(null)
-  const [updateState, setUpdateState] = useState<AppUpdateState>({
-    status: 'idle',
-    currentVersion: runtimeInfo.appVersion
-  })
+  const hasUpdate = hasAppUpdateBadge(updateState)
 
   const enabledPluginSettingsTabs = useMemo(() => {
     const deletedSet = new Set(settings.deletedPlugins ?? [])
@@ -162,25 +161,6 @@ export function SettingsModal() {
       setSettingsOpen(true, 'plugins')
     }
   }, [settingsTab, activePluginForTab, setSettingsOpen])
-
-  useEffect(() => {
-    const api = getDesktopAPI()
-    if (!api) return
-    let active = true
-    void api.app
-      .getUpdateState()
-      .then((st) => {
-        if (active && st) setUpdateState(st)
-      })
-      .catch(() => {})
-    const unsub = api.app.subscribeUpdate((st) => {
-      if (active) setUpdateState(st)
-    })
-    return () => {
-      active = false
-      unsub()
-    }
-  }, [])
 
   const handleCheckUpdate = async () => {
     if (updateState.status === 'checking' || updateState.status === 'downloading') return
@@ -284,6 +264,12 @@ export function SettingsModal() {
                 >
                   <Icon className="h-3.5 w-3.5 shrink-0" />
                   <span className="truncate">{t.label}</span>
+                  {t.id === 'about' && hasUpdate && (
+                    <span
+                      aria-label="发现新版本"
+                      className="ml-auto h-2 w-2 shrink-0 rounded-full bg-red-500"
+                    />
+                  )}
                 </button>
               )
             })}

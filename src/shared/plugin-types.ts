@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  Attachment,
   ModelInfo,
   SessionDetail,
   SessionSource,
@@ -44,6 +45,7 @@ export interface PluginManifest {
 
 export interface AppToolResult {
   content: string
+  images?: Array<{ data: string; mimeType: string }>
   details?: unknown
   isError?: boolean
   meta?: Record<string, unknown>
@@ -132,7 +134,7 @@ export interface WorkerPluginHostAPI {
     text: string,
     signal?: AbortSignal
   ): Promise<RunSessionPromptResult>
-  followUp(sessionId: string, text: string): Promise<void>
+  followUp(sessionId: string, text: string, attachments?: Attachment[]): Promise<void>
   steer(sessionId: string, text: string): Promise<void>
   abort(sessionId: string): Promise<void>
   emitSystemNotice(
@@ -141,6 +143,7 @@ export interface WorkerPluginHostAPI {
   ): void
   notifyDesktop(payload: DesktopNotificationPayload): void
   invokePlugin<T = unknown>(pluginId: string, action: string, payload?: unknown): Promise<T>
+  callMain<T = unknown>(method: string, params?: unknown, timeoutMs?: number): Promise<T>
   completeText(params: {
     providerId?: string
     modelId?: string

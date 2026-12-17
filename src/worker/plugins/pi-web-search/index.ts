@@ -1,10 +1,17 @@
 import {
+  DEFAULT_PI_WEB_FETCH_CONFIG,
   DEFAULT_PI_WEB_SEARCH_CONFIG,
   WEB_SEARCH_PROVIDER_PRESETS,
+  type McpDiscoveredTool,
+  type PiWebFetchConfig,
+  type PiWebFetchToolDetails,
   type PiWebSearchConfig,
   type PiWebSearchConfigPatch,
   type PiWebSearchToolDetails,
   type WebSearchAttemptLog,
+  type WebSearchCustomConfig,
+  type WebSearchDetectedSchema,
+  type WebSearchMcpConfig,
   type WebSearchProviderConfig,
   type WebSearchProviderInput,
   type WebSearchProviderType,
@@ -16,10 +23,23 @@ import type {
   WorkerPlugin,
   WorkerPluginContext
 } from '../../../shared/plugin-types'
+import { fetchSingleWebContent } from './content-fetcher'
+import {
+  executeCustomHttpSearch,
+  parseGenericResultList
+} from './custom-engine'
+import {
+  DEFAULT_EXA_MCP_URL,
+  discoverMcpTools,
+  executeExaMcpSearch,
+  executeGenericMcpSearch
+} from './mcp-client'
 
 const STORAGE_CONFIG_KEY = 'config'
 
 const VALID_PROVIDER_TYPES = new Set<WebSearchProviderType>([
+  'exa_mcp',
+  'doubao',
   'deepseek',
   'zhihu',
   'keenable',
@@ -30,6 +50,7 @@ const VALID_PROVIDER_TYPES = new Set<WebSearchProviderType>([
   'serper',
   'brave',
   'searxng',
+  'mcp',
   'custom'
 ])
 
@@ -41,6 +62,113 @@ function clampInt(val: unknown, fallback: number, min: number, max: number): num
 
 function normalizeUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, '')
+}
+
+function normalizeStringRecord(raw: unknown): Record<string, string> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const key = k.trim()
+    if (!key || v === undefined || v === null) continue
+    out[key] = String(v)
+  }
+  return Object.keys(out).length > 0 ? out : undefined
+}
+
+function cleanOptionalString(val: unknown): string | undefined {
+  if (typeof val !== 'string') return undefined
+  const trimmed = val.trim()
+  return trimmed ? trimmed : undefined
+}
+
+function normalizeCustomConfig(raw?: WebSearchCustomConfig | null): WebSearchCustomConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const next: WebSearchCustomConfig = {
+    headers: normalizeStringRecord(raw.headers),
+    queryParams: normalizeStringRecord(raw.queryParams),
+    bodyTemplate: cleanOptionalString(raw.bodyTemplate),
+    resultsPath: cleanOptionalString(raw.resultsPath),
+    titlePath: cleanOptionalString(raw.titlePath),
+    urlPath: cleanOptionalString(raw.urlPath),
+    snippetPath: cleanOptionalString(raw.snippetPath),
+    datePath: cleanOptionalString(raw.datePath),
+    sourcePath: cleanOptionalString(raw.sourcePath),
+    answerPath: cleanOptionalString(raw.answerPath),
+    errorPath: cleanOptionalString(raw.errorPath)
+  }
+  const hasAny = Object.values(next).some((v) => v !== undefined)
+  return hasAny ? next : undefined
+}
+
+function normalizeMcpConfig(raw?: WebSearchMcpConfig | null): WebSearchMcpConfig | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const toolName = cleanOptionalString(raw.toolName) ?? ''
+  const queryParam = cleanOptionalString(raw.queryParam)
+  const maxResultsParam = cleanOptionalString(raw.maxResultsParam)
+  const headers = normalizeStringRecord(raw.headers)
+  const extraArgs =
+    raw.extraArgs && typeof raw.extraArgs === 'object' && !Array.isArray(raw.extraArgs)
+      ? (raw.extraArgs as Record<string, unknown>)
+      : undefined
+
+  if (!toolName && !queryParam && !maxResultsParam && !headers && !extraArgs) {
+    return undefined
+  }
+  return {
+    toolName,
+    queryParam,
+    maxResultsParam,
+    extraArgs,
+    headers
+  }
+}
+
+function normalizeFetchConfig(raw?: Partial<PiWebFetchConfig> | null): PiWebFetchConfig {
+  return {
+    enabled:
+      typeof raw?.enabled === 'boolean' ? raw.enabled : DEFAULT_PI_WEB_FETCH_CONFIG.enabled,
+    defaultMaxChars: clampInt(
+      raw?.defaultMaxChars,
+      DEFAULT_PI_WEB_FETCH_CONFIG.defaultMaxChars,
+      2000,
+      60000
+    ),
+    timeoutSeconds: clampInt(
+      raw?.timeoutSeconds,
+      DEFAULT_PI_WEB_FETCH_CONFIG.timeoutSeconds,
+      5,
+      60
+    ),
+    enableJinaFallback:
+      typeof raw?.enableJinaFallback === 'boolean'
+        ? raw.enableJinaFallback
+        : DEFAULT_PI_WEB_FETCH_CONFIG.enableJinaFallback,
+    jinaApiKey: typeof raw?.jinaApiKey === 'string' ? raw.jinaApiKey.trim() : '',
+    enableExaFallback:
+      typeof raw?.enableExaFallback === 'boolean'
+        ? raw.enableExaFallback
+        : DEFAULT_PI_WEB_FETCH_CONFIG.enableExaFallback,
+    enablePdfExtraction:
+      typeof raw?.enablePdfExtraction === 'boolean'
+        ? raw.enablePdfExtraction
+        : DEFAULT_PI_WEB_FETCH_CONFIG.enablePdfExtraction
+  }
+}
+
+function createZeroConfigExaProvider(now: number): WebSearchProviderConfig {
+  const preset = WEB_SEARCH_PROVIDER_PRESETS.exa_mcp
+  return {
+    id: 'ws-exa-mcp-default',
+    name: preset.defaultName,
+    type: 'exa_mcp',
+    enabled: true,
+    baseUrl: DEFAULT_EXA_MCP_URL,
+    apiKey: '',
+    customMethod: 'POST',
+    note: '开箱即用免 Key 兜底源，可拖拽调序或关闭',
+    createdAt: now,
+    updatedAt: now
+  }
 }
 
 function normalizeProvider(
@@ -72,7 +200,9 @@ function normalizeProvider(
     baseUrl,
     apiKey: typeof raw.apiKey === 'string' ? raw.apiKey.trim() : '',
     customMethod: raw.customMethod === 'GET' ? 'GET' : 'POST',
-    note: typeof raw.note === 'string' && raw.note.trim() ? raw.note.trim() : undefined,
+    customConfig: normalizeCustomConfig(raw.customConfig),
+    mcpConfig: normalizeMcpConfig(raw.mcpConfig),
+    note: cleanOptionalString(raw.note),
     createdAt: typeof raw.createdAt === 'number' ? raw.createdAt : now,
     updatedAt: typeof raw.updatedAt === 'number' ? raw.updatedAt : now
   }
@@ -102,7 +232,9 @@ function normalizeConfig(raw?: Partial<PiWebSearchConfig> | null): PiWebSearchCo
     autoFallback:
       typeof raw?.autoFallback === 'boolean'
         ? raw.autoFallback
-        : DEFAULT_PI_WEB_SEARCH_CONFIG.autoFallback
+        : DEFAULT_PI_WEB_SEARCH_CONFIG.autoFallback,
+    zeroConfigSeeded: Boolean(raw?.zeroConfigSeeded),
+    fetchConfig: normalizeFetchConfig(raw?.fetchConfig)
   }
 }
 
@@ -112,11 +244,11 @@ function createLinkedAbortSignal(
 ): { signal: AbortSignal; cleanup: () => void } {
   const controller = new AbortController()
   const timer = setTimeout(() => {
-    controller.abort(new Error(`搜索请求超时 (${Math.round(timeoutMs / 1000)}s)`))
+    controller.abort(new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s)`))
   }, timeoutMs)
 
   const onOuterAbort = () => {
-    controller.abort(outerSignal?.reason ?? new Error('搜索已中止'))
+    controller.abort(outerSignal?.reason ?? new Error('请求已中止'))
   }
   if (outerSignal) {
     if (outerSignal.aborted) {
@@ -137,92 +269,11 @@ function createLinkedAbortSignal(
   }
 }
 
-function cleanSnippet(text: unknown, maxLen = 420): string {
-  if (typeof text !== 'string') return ''
-  const compact = text.replace(/\s+/g, ' ').trim()
-  if (compact.length <= maxLen) return compact
-  return `${compact.slice(0, maxLen - 1)}…`
-}
-
-function parseGenericResultList(
-  rawList: unknown[],
-  maxResults: number
-): WebSearchResultItem[] {
-  const items: WebSearchResultItem[] = []
-  for (const entry of rawList) {
-    if (!entry || typeof entry !== 'object') continue
-    const rec = entry as Record<string, unknown>
-    const url = String(rec.url ?? rec.Url ?? rec.link ?? rec.href ?? '').trim()
-    const title = String(rec.title ?? rec.Title ?? rec.name ?? rec.Name ?? url).trim()
-    const snippetSource =
-      rec.summary ??
-      rec.Summary ??
-      rec.snippet ??
-      rec.Snippet ??
-      rec.ContentText ??
-      rec.content ??
-      rec.Content ??
-      rec.description ??
-      rec.Description ??
-      rec.text ??
-      (Array.isArray(rec.highlights) ? rec.highlights.join(' ') : '')
-    const snippet = cleanSnippet(snippetSource)
-    if (!title && !url) continue
-    items.push({
-      title: title || url,
-      url,
-      snippet,
-      publishedDate:
-        typeof rec.publishedDate === 'string'
-          ? rec.publishedDate
-          : typeof rec.published_date === 'string'
-            ? rec.published_date
-            : typeof rec.published_at === 'string'
-              ? rec.published_at
-              : typeof rec.datePublished === 'string'
-                ? rec.datePublished
-                : typeof rec.edit_time === 'string'
-                  ? rec.edit_time
-                  : typeof rec.EditTime === 'string'
-                    ? rec.EditTime
-                    : typeof rec.date === 'string'
-                      ? rec.date
-                      : typeof rec.age === 'string'
-                        ? rec.age
-                        : undefined,
-      score:
-        typeof rec.score === 'number'
-          ? rec.score
-          : typeof rec.rerank_score === 'number'
-            ? rec.rerank_score
-            : typeof rec.ranking_score === 'number'
-              ? rec.ranking_score
-              : typeof rec.RankingScore === 'number'
-                ? rec.RankingScore
-                : undefined,
-      source:
-        typeof rec.site_name === 'string'
-          ? rec.site_name
-          : typeof rec.siteName === 'string'
-            ? rec.siteName
-            : typeof rec.AuthorName === 'string' && rec.AuthorName.trim()
-              ? rec.AuthorName.trim()
-              : typeof rec.author_name === 'string' && rec.author_name.trim()
-                ? rec.author_name.trim()
-                : typeof rec.engine === 'string'
-                  ? rec.engine
-                  : typeof rec.source === 'string'
-                    ? rec.source
-                    : undefined
-    })
-    if (items.length >= maxResults) break
-  }
-  return items
-}
-
 interface ProviderSearchResponse {
   results: WebSearchResultItem[]
   answer?: string
+  detectedSchema?: WebSearchDetectedSchema
+  rawPreview?: string
 }
 
 async function executeProviderSearch(
@@ -230,7 +281,8 @@ async function executeProviderSearch(
   query: string,
   maxResults: number,
   topic: 'general' | 'news',
-  signal: AbortSignal
+  signal: AbortSignal,
+  includeDebugPreview = false
 ): Promise<ProviderSearchResponse> {
   const preset = WEB_SEARCH_PROVIDER_PRESETS[provider.type]
   const baseUrl = normalizeUrl(provider.baseUrl || preset.defaultBaseUrl)
@@ -244,6 +296,67 @@ async function executeProviderSearch(
   }
 
   switch (provider.type) {
+    case 'exa_mcp': {
+      return executeExaMcpSearch(provider, query, maxResults, signal)
+    }
+
+    case 'mcp': {
+      return executeGenericMcpSearch(provider, query, maxResults, signal)
+    }
+
+    case 'doubao': {
+      const endpoint = /\/web_search$/i.test(baseUrl)
+        ? baseUrl
+        : `${baseUrl}/search_api/web_search`
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${apiKey}`,
+          'X-Traffic-Tag': 'custom_search_client'
+        },
+        body: JSON.stringify({
+          Query: query,
+          SearchType: 'web',
+          Count: Math.min(50, Math.max(1, maxResults)),
+          NeedSummary: true
+        }),
+        signal
+      })
+      const text = await res.text()
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: ${text.slice(0, 260)}`)
+      }
+      const json = JSON.parse(text) as Record<string, unknown>
+      const meta = json.ResponseMetadata as Record<string, unknown> | undefined
+      const metaErr = meta?.Error as Record<string, unknown> | string | null | undefined
+      if (metaErr) {
+        const msg =
+          typeof metaErr === 'string'
+            ? metaErr
+            : `${String(metaErr.Code ?? '')} ${String(metaErr.Message ?? JSON.stringify(metaErr))}`.trim()
+        throw new Error(`豆包搜索错误：${msg}`)
+      }
+      const resultObj = (json.Result ?? json.result ?? {}) as Record<string, unknown>
+      const rawResults = Array.isArray(resultObj.WebResults)
+        ? resultObj.WebResults
+        : Array.isArray(resultObj.Documents)
+          ? resultObj.Documents
+          : Array.isArray(resultObj.web_results)
+            ? resultObj.web_results
+            : []
+      return {
+        results: parseGenericResultList(rawResults, maxResults, {
+          titlePath: 'Title|title',
+          urlPath: 'Url|url',
+          snippetPath: 'Summary|Snippet|Content|summary|snippet',
+          datePath: 'PublishTime|publish_time',
+          sourcePath: 'SiteName|site_name'
+        })
+      }
+    }
+
     case 'deepseek': {
       const endpoint = /\/tools\/search$/i.test(baseUrl)
         ? baseUrl
@@ -570,76 +683,14 @@ async function executeProviderSearch(
     }
 
     case 'custom': {
-      const headers: Record<string, string> = {
-        Accept: 'application/json'
-      }
-      if (apiKey) {
-        headers.Authorization = `Bearer ${apiKey}`
-        headers['X-API-Key'] = apiKey
-      }
-
-      const hasTemplate = baseUrl.includes('{{query}}')
-      const method = provider.customMethod === 'GET' || hasTemplate ? 'GET' : 'POST'
-      let targetUrl = baseUrl
-      let body: string | undefined
-
-      if (method === 'GET') {
-        if (hasTemplate) {
-          targetUrl = baseUrl.replace(/\{\{query\}\}/g, encodeURIComponent(query))
-        } else {
-          const urlObj = new URL(baseUrl)
-          urlObj.searchParams.set('q', query)
-          urlObj.searchParams.set('count', String(maxResults))
-          targetUrl = urlObj.toString()
-        }
-      } else {
-        headers['Content-Type'] = 'application/json'
-        body = JSON.stringify({
-          query,
-          q: query,
-          max_results: maxResults,
-          count: maxResults,
-          topic
-        })
-      }
-
-      const res = await fetch(targetUrl, {
-        method,
-        headers,
-        body,
-        signal
-      })
-      const text = await res.text()
-      if (!res.ok) {
-        throw new Error(`HTTP ${res.status}: ${text.slice(0, 260)}`)
-      }
-      const json = JSON.parse(text) as Record<string, unknown>
-      const dataObj = (json.data && typeof json.data === 'object'
-        ? json.data
-        : undefined) as Record<string, unknown> | undefined
-      const webPages = (dataObj?.webPages ?? json.webPages) as Record<string, unknown> | undefined
-      const webObj = json.web as Record<string, unknown> | undefined
-
-      const rawList = Array.isArray(json.results)
-        ? json.results
-        : Array.isArray(json.items)
-          ? json.items
-          : Array.isArray(json.organic)
-            ? json.organic
-            : Array.isArray(webPages?.value)
-              ? webPages.value
-              : Array.isArray(webObj?.results)
-                ? webObj.results
-                : Array.isArray(dataObj?.results)
-                  ? dataObj.results
-                  : Array.isArray(json.data)
-                    ? json.data
-                    : []
-
-      return {
-        answer: typeof json.answer === 'string' ? json.answer.trim() : undefined,
-        results: parseGenericResultList(rawList, maxResults)
-      }
+      return executeCustomHttpSearch(
+        provider,
+        query,
+        maxResults,
+        topic,
+        signal,
+        includeDebugPreview
+      )
     }
   }
 }
@@ -647,12 +698,6 @@ async function executeProviderSearch(
 export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
   let ctxRef: WorkerPluginContext | null = null
   let config: PiWebSearchConfig = normalizeConfig(null)
-
-  const loadConfig = async (ctx: WorkerPluginContext): Promise<PiWebSearchConfig> => {
-    const stored = await ctx.storage.get<Partial<PiWebSearchConfig>>(STORAGE_CONFIG_KEY)
-    config = normalizeConfig(stored)
-    return config
-  }
 
   const persistConfig = async (
     ctx: WorkerPluginContext,
@@ -664,13 +709,31 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
     return config
   }
 
+  const loadConfig = async (ctx: WorkerPluginContext): Promise<PiWebSearchConfig> => {
+    const stored = await ctx.storage.get<Partial<PiWebSearchConfig>>(STORAGE_CONFIG_KEY)
+    const normalized = normalizeConfig(stored)
+
+    // Pre-seed zero-config Exa MCP once when providers list is empty on first use
+    if (normalized.providers.length === 0 && !normalized.zeroConfigSeeded) {
+      const seeded: PiWebSearchConfig = {
+        ...normalized,
+        zeroConfigSeeded: true,
+        providers: [createZeroConfigExaProvider(Date.now())]
+      }
+      return persistConfig(ctx, seeded)
+    }
+
+    config = normalized
+    return config
+  }
+
   const tools: AppToolDefinition[] = [
     {
       name: 'web_search',
       label: '联网搜索',
       scope: 'all',
       description:
-        '按用户配置的搜索 API 优先级依次执行联网搜索（失败时自动降级到下一优先级），返回网页标题、链接与摘要内容。',
+        '按用户配置的搜索 API（含免 Key 零配置 Exa MCP、内置厂商源、自定义 HTTP 模板和远程 MCP 服务）优先级依次执行联网搜索，失败时自动降级，返回网页标题、链接与摘要。',
       parameters: {
         type: 'object',
         properties: {
@@ -730,7 +793,7 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
         if (candidates.length === 0) {
           return {
             content:
-              '错误：尚未配置或启用任何联网搜索 API。请前往「设置 → 联网搜索」添加至少一个搜索 API 并启用。',
+              '错误：尚未配置或启用任何联网搜索源。请前往「设置 → 联网搜索」启用 Exa MCP（零配置）或添加搜索 API。',
             isError: true
           }
         }
@@ -844,16 +907,137 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
           details
         }
       }
+    },
+    {
+      name: 'fetch_content',
+      label: '网页正文抓取',
+      scope: 'all',
+      description:
+        '抓取并提取指定网页、GitHub 仓库/文件或 PDF 链接的干净 Markdown 正文（自动经过 Readability 正文提纯，反爬/动态页自动降级到 Jina Reader 或 Exa MCP，支持分页续读）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: {
+            type: 'string',
+            description: '要抓取正文的单个网页/PDF/GitHub URL。'
+          },
+          urls: {
+            type: 'array',
+            items: { type: 'string' },
+            description: '可选：批量抓取多个 URL（最多 5 个）。与 url 二选一。'
+          },
+          maxChars: {
+            type: 'integer',
+            description: '每个页面返回的最大字符数（2000~60000，留空使用插件默认值）。'
+          },
+          offset: {
+            type: 'integer',
+            description: '分页续读起始字符偏移量（默认 0，仅在正文截断后继续阅读后续内容时传入）。'
+          },
+          forceRefresh: {
+            type: 'boolean',
+            description: '是否强制忽略同会话缓存重新抓取（默认 false）。'
+          }
+        }
+      },
+      async execute(args, toolCtx) {
+        if (ctxRef) {
+          await loadConfig(ctxRef)
+        }
+        const fetchCfg = config.fetchConfig
+        if (!fetchCfg.enabled) {
+          return {
+            content: '错误：网页正文抓取（fetch_content）已在「设置 → 联网搜索」中被停用。',
+            isError: true
+          }
+        }
+
+        const rawUrls: string[] = []
+        if (typeof args.url === 'string' && args.url.trim()) {
+          rawUrls.push(args.url.trim())
+        }
+        if (Array.isArray(args.urls)) {
+          for (const u of args.urls) {
+            if (typeof u === 'string' && u.trim()) {
+              rawUrls.push(u.trim())
+            }
+          }
+        }
+        const uniqueUrls = Array.from(new Set(rawUrls)).slice(0, 5)
+        if (uniqueUrls.length === 0) {
+          return {
+            content: '错误：请提供至少一个有效的 url 或 urls 参数。',
+            isError: true
+          }
+        }
+
+        const maxChars = clampInt(args.maxChars, fetchCfg.defaultMaxChars, 2000, 60000)
+        const offset = clampInt(args.offset, 0, 0, 5_000_000)
+        const forceRefresh = Boolean(args.forceRefresh)
+
+        // Reuse configured Exa / Exa MCP key if available for Exa fallback
+        const exaProvider = config.providers.find(
+          (p) => (p.type === 'exa_mcp' || p.type === 'exa') && p.apiKey.trim()
+        )
+        const exaApiKey = exaProvider?.apiKey.trim() ?? ''
+
+        toolCtx.onProgress(
+          uniqueUrls.length === 1
+            ? `正在抓取网页正文：${uniqueUrls[0]}…`
+            : `正在并发抓取 ${uniqueUrls.length} 个网页正文…`
+        )
+
+        const { signal, cleanup } = createLinkedAbortSignal(
+          fetchCfg.timeoutSeconds * 1000,
+          toolCtx.signal
+        )
+
+        try {
+          const perUrlMaxChars =
+            uniqueUrls.length > 1
+              ? Math.max(3000, Math.floor(maxChars / uniqueUrls.length))
+              : maxChars
+
+          const results = await Promise.all(
+            uniqueUrls.map((targetUrl) =>
+              fetchSingleWebContent({
+                url: targetUrl,
+                maxChars: perUrlMaxChars,
+                offset: uniqueUrls.length === 1 ? offset : 0,
+                forceRefresh,
+                fetchConfig: fetchCfg,
+                exaApiKey,
+                signal
+              })
+            )
+          )
+
+          const items = results.map((r) => r.detail)
+          const allFailed = items.every((it) => !it.ok)
+          const details: PiWebFetchToolDetails = {
+            urls: uniqueUrls,
+            items
+          }
+
+          return {
+            content: results.map((r) => r.formattedText).join('\n\n---\n\n'),
+            isError: allFailed,
+            details
+          }
+        } finally {
+          cleanup()
+        }
+      }
     }
   ]
 
   return {
     manifest: {
       id: 'pi-web-search',
-      name: '联网搜索 (pi-web-search)',
-      version: '0.1.0',
+      name: '联网搜索与正文抓取 (pi-web-search)',
+      version: '0.2.0',
       description:
-        '支持配置多个搜索 API 并通过拖拽排定优先级与故障自动切换，启用后在设置中显示配置页并向 Pi 暴露 web_search 工具。',
+        '支持零配置 Exa MCP、多搜索 API 优先级拖拽与自动降级、声明式自定义 HTTP/MCP 适配及网页/GitHub/PDF 正文抓取（web_search + fetch_content）。',
       author: 'Pi-App',
       defaultEnabled: true
     },
@@ -862,20 +1046,27 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
 
     systemPromptSection() {
       const activeProviders = config.providers.filter((p) => p.enabled)
+      const lines: string[] = ['## 联网搜索与网页阅读能力 (pi-web-search)']
       if (activeProviders.length > 0) {
         const chain = activeProviders
           .map((p, idx) => `${idx + 1}. ${p.name}(${p.type})`)
           .join(' → ')
-        return [
-          '## 联网搜索能力 (pi-web-search)',
+        lines.push(
           `- 你拥有 \`web_search\` 工具，当前已按优先级启用 ${activeProviders.length} 个搜索源：${chain}。`,
           '- 当需要查询最新文档、新闻、版本发布、报错解决方案或实时互联网信息时，请主动调用 `web_search` 并在回答中注明来源链接。'
-        ].join('\n')
+        )
+      } else {
+        lines.push(
+          '- `web_search` 工具已启用，但当前没有启用的搜索源；如需联网检索请提示用户前往「设置 → 联网搜索」开启或添加搜索源。'
+        )
       }
-      return [
-        '## 联网搜索能力 (pi-web-search)',
-        '- `web_search` 工具已启用，但尚未配置可用的搜索 API；如需联网检索请提示用户前往「设置 → 联网搜索」添加搜索源。'
-      ].join('\n')
+
+      if (config.fetchConfig.enabled) {
+        lines.push(
+          '- 你还拥有 `fetch_content` 工具：当搜索摘要信息不足、需要深入阅读具体文档/文章、GitHub 仓库/代码文件或 PDF 链接全文时，请主动调用 `fetch_content` 抓取完整正文（支持分页 `offset` 续读）。'
+        )
+      }
+      return lines.join('\n')
     },
 
     async onActivate(ctx) {
@@ -910,7 +1101,10 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
           autoFallback:
             typeof patch.autoFallback === 'boolean'
               ? patch.autoFallback
-              : current.autoFallback
+              : current.autoFallback,
+          fetchConfig: patch.fetchConfig
+            ? normalizeFetchConfig({ ...current.fetchConfig, ...patch.fetchConfig })
+            : current.fetchConfig
         })
       },
 
@@ -930,12 +1124,15 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
           baseUrl: normalizeUrl(input.baseUrl || preset.defaultBaseUrl),
           apiKey: (input.apiKey ?? '').trim(),
           customMethod: input.customMethod === 'GET' ? 'GET' : 'POST',
-          note: input.note?.trim() || undefined,
+          customConfig: normalizeCustomConfig(input.customConfig),
+          mcpConfig: normalizeMcpConfig(input.mcpConfig),
+          note: cleanOptionalString(input.note),
           createdAt: now,
           updatedAt: now
         }
         return persistConfig(ctx, {
           ...current,
+          zeroConfigSeeded: true,
           providers: [...current.providers, created]
         })
       },
@@ -976,9 +1173,17 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
             input.customMethod === 'GET' || input.customMethod === 'POST'
               ? input.customMethod
               : existing.customMethod,
+          customConfig:
+            input.customConfig !== undefined
+              ? normalizeCustomConfig(input.customConfig)
+              : existing.customConfig,
+          mcpConfig:
+            input.mcpConfig !== undefined
+              ? normalizeMcpConfig(input.mcpConfig)
+              : existing.mcpConfig,
           note:
             input.note !== undefined
-              ? input.note.trim() || undefined
+              ? cleanOptionalString(input.note)
               : existing.note,
           updatedAt: Date.now()
         }
@@ -995,6 +1200,7 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
         ).trim()
         return persistConfig(ctx, {
           ...current,
+          zeroConfigSeeded: true,
           providers: current.providers.filter((p) => p.id !== providerId)
         })
       },
@@ -1035,6 +1241,29 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
         return persistConfig(ctx, { ...current, providers: reordered })
       },
 
+      async discoverMcpTools(payload, ctx): Promise<McpDiscoveredTool[]> {
+        ctxRef = ctx
+        const current = await loadConfig(ctx)
+        const req = (payload ?? {}) as {
+          baseUrl?: string
+          apiKey?: string
+          headers?: Record<string, string>
+        }
+        const { signal, cleanup } = createLinkedAbortSignal(
+          Math.min(current.timeoutSeconds, 20) * 1000
+        )
+        try {
+          return await discoverMcpTools(
+            String(req.baseUrl ?? ''),
+            String(req.apiKey ?? ''),
+            normalizeStringRecord(req.headers),
+            signal
+          )
+        } finally {
+          cleanup()
+        }
+      },
+
       async testProvider(payload, ctx): Promise<WebSearchTestResult> {
         ctxRef = ctx
         const current = await loadConfig(ctx)
@@ -1060,17 +1289,29 @@ export function createPiWebSearchWorkerPlugin(): WorkerPlugin {
         )
 
         try {
-          const res = await executeProviderSearch(target, query, 3, 'general', signal)
+          const includeDebug = target.type === 'custom'
+          const res = await executeProviderSearch(
+            target,
+            query,
+            3,
+            'general',
+            signal,
+            includeDebug
+          )
           const latencyMs = Date.now() - startedAt
           return {
             ok: true,
             latencyMs,
             resultCount: res.results.length,
             sampleTitle: res.results[0]?.title,
+            detectedSchema: res.detectedSchema,
+            rawPreview: res.rawPreview,
             message:
               res.results.length > 0
                 ? `连接正常，返回 ${res.results.length} 条结果`
-                : '接口可连通，但该测试词未返回结果'
+                : res.detectedSchema
+                  ? `接口可连通，当前映射未提取到结果，但自动探测到了 ${res.detectedSchema.resultsPath || '根数组'}（${res.detectedSchema.itemCount} 条），可一键应用路径`
+                  : '接口可连通，但该测试词未返回结果'
           }
         } catch (err) {
           return {

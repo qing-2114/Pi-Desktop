@@ -58,6 +58,41 @@ async function bootstrap(): Promise<void> {
 
   let hub!: SessionHub
 
+  let mainRpcSeq = 0
+  const pendingMainRpc = new Map<
+    string,
+    {
+      resolve: (value: unknown) => void
+      reject: (err: Error) => void
+      timer: ReturnType<typeof setTimeout>
+    }
+  >()
+
+  const callMain = <T = unknown>(
+    method: string,
+    params?: unknown,
+    timeoutMs = 20000
+  ): Promise<T> => {
+    const id = `main-rpc-${++mainRpcSeq}-${Date.now()}`
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        pendingMainRpc.delete(id)
+        reject(new Error(`Main RPC "${method}" 超时 (${timeoutMs}ms)`))
+      }, timeoutMs)
+      pendingMainRpc.set(id, {
+        resolve: resolve as (v: unknown) => void,
+        reject,
+        timer
+      })
+      postToParent({
+        kind: 'main.rpc.request',
+        id,
+        method,
+        params
+      })
+    })
+  }
+
   const pluginHost: WorkerPluginHost = new WorkerPluginHost(
     paths.pluginsDir,
     stateStore,
@@ -85,7 +120,7 @@ async function bootstrap(): Promise<void> {
       prompt: (req) => hub.prompt(req),
       runSessionPromptAndWait: (sessionId, text, signal) =>
         hub.runSessionPromptAndWait(sessionId, text, signal),
-      followUp: (sessionId, text) => hub.followUp(sessionId, text),
+      followUp: (sessionId, text, attachments) => hub.followUp(sessionId, text, attachments),
       steer: (sessionId, text) => hub.steer(sessionId, text),
       abort: (sessionId) => hub.abort(sessionId),
       emitSystemNotice: (sessionId, notice) => hub.emitSystemNotice(sessionId, notice),
@@ -95,6 +130,11 @@ async function bootstrap(): Promise<void> {
         action: string,
         payload?: unknown
       ): Promise<T> => pluginHost.invoke(pluginId, action, payload) as Promise<T>,
+      callMain: <T = unknown>(
+        method: string,
+        params?: unknown,
+        timeoutMs?: number
+      ): Promise<T> => callMain<T>(method, params, timeoutMs),
       completeText: (params) => hub.completeText(params)
     })
   )
@@ -284,7 +324,20 @@ async function bootstrap(): Promise<void> {
   }
 
   const onInbound = (msg: WorkerInboundMessage) => {
-    if (!msg || msg.kind !== 'rpc.request') return
+    if (!msg) return
+    if (msg.kind === 'main.rpc.response') {
+      const entry = pendingMainRpc.get(msg.id)
+      if (!entry) return
+      clearTimeout(entry.timer)
+      pendingMainRpc.delete(msg.id)
+      if (msg.ok) {
+        entry.resolve(msg.result)
+      } else {
+        entry.reject(new Error(msg.error?.message || 'Main RPC failed'))
+      }
+      return
+    }
+    if (msg.kind !== 'rpc.request') return
     void handleMethod(msg.method, msg.params)
       .then((result) => {
         postToParent({

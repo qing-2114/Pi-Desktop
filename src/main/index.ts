@@ -11,6 +11,7 @@ import {
   Tray
 } from 'electron'
 import type { AppSettings, AppTheme } from '../shared/models'
+import { registerBrowserControlMainHandlers } from './builtin-browser-service'
 import { registerIpcHandlers } from './ipc-handlers'
 import { terminalService } from './terminal-service'
 import { updaterService } from './updater-service'
@@ -128,6 +129,7 @@ function hideMainWindow(): void {
 
 function runQuitCleanup(): Promise<void> {
   isQuitting = true
+  updaterService.dispose()
   if (cleanupDone) return Promise.resolve()
   if (!cleanupPromise) {
     cleanupPromise = Promise.allSettled([
@@ -290,6 +292,7 @@ if (!gotSingleInstanceLock) {
     registerIpcHandlers(workerHost, {
       onThemeChange: (theme) => syncWindowTheme(theme)
     })
+    registerBrowserControlMainHandlers(workerHost)
 
     updaterService.init({
       onBeforeInstall: async () => {
@@ -312,6 +315,7 @@ if (!gotSingleInstanceLock) {
 
     mainWindow = createWindow(initialTheme)
     updateTrayMenu()
+    updaterService.scheduleStartupCheck()
 
     app.on('activate', () => {
       showMainWindow()

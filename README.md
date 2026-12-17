@@ -59,21 +59,28 @@
 - 内置主流模型参数预设（上下文长度、最大输出、图像多模态能力与 Thinking 思考等级映射），并支持一键从接口拉取模型与连通性检测。
 - 对话输入框内置模型切换器、Thinking 思考深度控制、附件/图片粘贴与完整斜杠命令体系（支持会话分支树查看、会话克隆/分叉、HTML/JSONL 导入导出、上下文压缩）。
 
-### 2. 一体化右侧工作台
+### 2. 一体化右侧工作台与高效交互
 - **文件树与多格式预览**：浏览工作区文件并直接预览代码（Shiki 语法高亮）、Markdown、图片与 PDF。
 - **Git 面板**：实时查看分支、工作区变更、暂存/未暂存 Unified Diff 及分支切换。
-- **上下文侧边会话（Side Inquiry）**：在不打断主对话上下文的前提下，临时开启侧边子会话快速查错或追问。
+- **上下文侧边会话（Side Inquiry）**：在不打断主对话上下文的前提下，临时开启侧边子会话快速查错或追问，同样支持拖拽与剪贴板附件。
+- **右键菜单、划词引用与拖拽附件**：主会话与侧边会话统一支持自定义右键菜单（复制 / 剪切 / 粘贴）、选中任意回复或代码片段一键划词引用至主/侧边输入框，以及文件/图片拖拽与剪贴板粘贴。
 - **内置浏览器 & 集成终端**：在应用内直接预览本地前端页面并运行多标签集成终端。
-- **全局个性化指令（`AGENTS.md`）**：可视化编辑 `AGENTS.md`，保存后自动注入所有会话的系统提示词。
+- **全局个性化指令（`AGENTS.md`）**：可视化编辑 `AGENTS.md`，保存后自动注入工作区会话的系统提示词。
 
 ### 3. 系统托盘常驻与单实例运行
 - 点击窗口关闭按钮或 `Alt+F4` 默认隐藏到 Windows 系统托盘，后台 Agent Worker、定时任务、飞书长连接与终端会话持续运行。
 - 支持单实例唤醒：隐藏到托盘时再次启动应用，直接恢复已有主窗口。
 - 仅通过托盘右键菜单「退出 Pi Desktop」执行优雅清理并完全结束进程。
 
-### 4. GitHub Releases 自动更新
+### 4. GitHub Releases 自动更新与数据隔离
 - 集成 `electron-updater`，可在「设置 → 关于版本」中一键检查 GitHub Releases 新版本、查看更新日志与下载进度，并支持重启自动覆盖安装。
-- 打包版数据完全独立存放于用户主目录下的 `~/.pi_desktop`（Windows 为 `%USERPROFILE%\.pi_desktop`），覆盖升级与重装均不会丢失已有模型、插件与会话数据（首次升级会自动从旧版 `%APPDATA%\pi-desktop` 迁移）。
+- 打包版数据完全独立存放于用户主目录下的 `~/.pi_desktop`（Windows 为 `%USERPROFILE%\.pi_desktop`），覆盖升级与重装均不会丢失已有模型、插件、Skills 与会话数据；从旧版 `%APPDATA%\pi-desktop` 升级时会在首次启动自动无损迁移并保留旧目录备份。
+
+### 5. 分域 Skills 体系与 `.agents/skills` 兼容
+- 数据目录下的 `skills/` 按职责划分为三个子目录：**`code-agent/`**（仅工作区）、**`bots/`**（仅 Bots 团队）、**`general/`**（通用，工作区与 Bots 共同接入）。
+- **工作区（Code Agent）** 在加载 `skills/code-agent/` 与 `skills/general/` 的同时，原生兼容 **项目级 `<project>/.agents/skills`**（向上检索至 Git 根目录）与 **全局 `~/.agents/skills`**；同名 Skill 按 `项目 .agents/skills > skills/code-agent > skills/general > 全局 ~/.agents/skills` 优先级生效。
+- **Bots 智能体团队** 严格只加载 `skills/bots/` 与 `skills/general/`，避免与编码工作区 Skill 互相干扰。
+- **开箱内置通用 Skill**：默认预置 `writing-for-agents`（位于 `skills/general/writing-for-agents/`，含 `SKILL.md` 与 `SKILL-MECHANICS.md`），安装后首次启动自动释放，支持 `/skill:<name>` 斜杠调用与 `/reload` 热重载。
 
 ---
 
@@ -83,11 +90,12 @@
 
 ![Pi-Bot 智能体团队与群聊接力协作](docs/assets/bots-workspace.png)
 
-- **内置「主管 Bot（Chief）」一键拉起团队**
-  - 默认自带「日常主管 Bot」，除常规对话外，内置 `bot_create`、`bot_update`、`group_create`、`group_manage_members`、`routine_create`、`routine_toggle` 等团队编排工具。
-  - 可以直接用自然语言让主管帮你创建专业成员（如架构师、调研员、产品经理、文案审校）并自动建群、配置定时例程。
-- **个性化角色与跨模型协同**
+- **内置「主管 Bot（Chief）」全权团队编排**
+  - 默认自带「日常主管 Bot」，除常规对话外，内置完整的 Bot / 群聊 CRUD、定时例程、事件触发器管理以及跨会话消息投递工具。
+  - 可以直接用自然语言让主管帮你创建/调整专业成员（如架构师、调研员、产品经理、文案审校）、自动建群编排，并接收各成员完成后的主动汇报与跨群同步。
+- **全工具能力、个性化角色与跨模型协同**
   - 支持 **9 种几何外形 × 11 种眼神 × 7 种配饰**的动态 SVG 头像（也支持自定义图片头像），并支持置顶与未读角标提醒。
+  - 所有 Bot 会话（含定时例程、主动发现与事件触发）均开放本地文件读写、终端命令与 `web_search` 联网检索能力，并自动接入 `skills/bots/` 与 `skills/general/` 技能库。
   - 每个 Bot 独立绑定人设（`persona.md`）、默认模型、Thinking 深度、默认关联工作区，并支持按需开启**跨模型子任务委派**（例如主对话用轻量模型，遇到复杂推理自动调用指定强模型）。
 - **三种群聊协作模式 + 共享产物区（Group Artifacts）**
   - **接力模式（`relay`）**：成员按角色分工自动接力推进，支持 `@成员` 高亮与精准点名。
@@ -97,9 +105,9 @@
 - **四层隔离记忆与自动上下文折叠交接**
   - 与代码区的「工程记忆（`pi-memory`）」严格双向硬隔离，每个 Bot 独立维护四层记忆：**人设（`persona.md`）+ 长期记忆（`memories.json`）+ 每日日志（`journal.jsonl`）+ 共享用户画像（`user-profile.md`）**。
   - 当会话上下文接近阈值（默认 75%）自动折叠换窗时，会生成交接摘要（`handoffSummary`）平滑注入新会话，保持长期连续性。
-- **定时例程（Routine）与主动发现（Muse）**
-  - 支持配置 **`routine`（定时必执行）**（如每日简报、定时巡检）与 **`proactive`（Muse 主动发现）**（附评分阈值、冷却时间与每日推送上限），并支持**勿扰时段（Quiet Hours）**与高紧急度穿透。
-  - 产出结果可触发桌面通知，开启 `forwardToFeishu` 后在「摸鱼模式」下会自动同步推送到飞书。
+- **定时例程（Routine）、主动发现（Muse）与事件触发器（Event Triggers）**
+  - 支持配置 **`routine`（定时必执行）**（如每日简报、定时巡检）、**`proactive`（Muse 主动发现）**（附评分阈值、冷却时间与每日推送上限）以及 **本地文件/事件触发器（Event Triggers）**，并支持**勿扰时段（Quiet Hours）**与高紧急度穿透。
+  - 产出结果可触发桌面通知、向主管或指定会话跨聊投递，开启 `forwardToFeishu` 后在「摸鱼模式」下会自动同步推送到飞书。
 
 ---
 
@@ -184,20 +192,21 @@ flowchart LR
 
 ```text
 Pi-App/
-├── build/                    # 应用图标资源 (icon.ico / icon.png)
-├── docs/assets/              # README 界面展示截图
+├── build/                    # 应用图标资源 (icon.ico / icon.png) 与 NSIS 安装脚本 (installer.nsh)
+├── docs/assets/              # README 界面展示截图（全部来自纯前端 Mock 数据）
 ├── frontend/                 # React 19 渲染进程前端
 │   └── src/
-│       ├── components/       # 聊天流、输入框、右侧工作台、设置弹窗、通用组件
+│       ├── components/       # 聊天流、划词引用、右键菜单、输入框、右侧工作台、设置弹窗
 │       ├── mock/             # 纯前端 Mock 预览数据（用于无 Electron 调试与界面演示）
 │       ├── plugins/          # 前端双端插件（pi-bot / pi-memory / pi-subagent / pi-im / pi-image-gen / pi-web-search）
 │       ├── services/         # Desktop IPC 客户端、斜杠命令、会话运行时
 │       └── stores/           # Zustand 状态管理
+├── skills/                   # 分域 Skills 目录（code-agent / bots / general，内置 writing-for-agents）
 ├── src/
-│   ├── main/                 # Electron 主进程（窗口、托盘、自动更新、IPC、Git、终端、文件预览）
+│   ├── main/                 # Electron 主进程（窗口、托盘、剪贴板、自动更新、IPC、Git、终端、文件预览）
 │   ├── preload/              # 安全隔离的 contextBridge API
 │   ├── shared/               # 主进程 / Worker / 前端共享类型与模型预设表
-│   └── worker/               # 独立 UtilityProcess（Pi SDK 适配、供应商管理、后端插件宿主）
+│   └── worker/               # 独立 UtilityProcess（Pi SDK 适配、路径隔离与迁移、供应商管理、后端插件宿主）
 ├── electron-builder.yml      # Windows NSIS 打包与 GitHub Releases 发布配置
 ├── electron.vite.config.ts   # electron-vite 多入口构建配置
 └── package.json
@@ -262,9 +271,9 @@ pnpm dist:win
 
 ## 版本发布与自动更新流程
 
-1. 更新 `package.json` 中的 `version`（例如 `0.1.2`）。
+1. 更新 `package.json` 中的 `version`（例如 `0.1.5`）。
 2. 执行 `pnpm dist:win`，在 `releases/` 目录生成：
    - `Pi-Desktop-Setup-<version>.exe`
    - `Pi-Desktop-Setup-<version>.exe.blockmap`
    - `latest.yml`
-3. 在 GitHub 仓库创建对应 Tag（如 `v0.1.2`）的 Release 并上传上述 3 个文件，已安装的客户端即可通过「检查更新」自动拉取更新。
+3. 在 GitHub 仓库创建对应 Tag（如 `v0.1.5`）的 Release 并上传上述 3 个文件，已安装的客户端即可通过「检查更新」自动拉取更新。

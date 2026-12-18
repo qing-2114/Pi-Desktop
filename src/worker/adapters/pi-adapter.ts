@@ -490,6 +490,16 @@ export function reconstructMessagesFromEntries(
   const messages: ChatMessage[] = []
   let activeAssistant: AssistantMessage | null = null
   const toolBlocksById = new Map<string, ToolCallBlock>()
+  const omittedEntryIds = new Set<string>()
+  for (const entry of entries) {
+    if (entry.type === 'context_edit') {
+      if (entry.replacement === null) {
+        omittedEntryIds.add(entry.targetId)
+      } else {
+        omittedEntryIds.delete(entry.targetId)
+      }
+    }
+  }
 
   const flushAssistant = () => {
     if (activeAssistant) {
@@ -536,6 +546,13 @@ export function reconstructMessagesFromEntries(
     if (entry.type !== 'message') continue
     const msg = entry.message as unknown as Record<string, unknown>
     const role = msg.role
+    if (
+      role === 'assistant' &&
+      msg.stopReason === 'error' &&
+      omittedEntryIds.has(entry.id)
+    ) {
+      continue
+    }
     const ts =
       typeof msg.timestamp === 'number'
         ? msg.timestamp
@@ -749,6 +766,7 @@ export class PiSessionHandle {
   >()
   private toolBlockIds = new Map<string, string>()
   private hadError = false
+  private pendingErrorMessage: string | null = null
   private wasAborted = false
   private pendingSteers: PendingQueueEntry[] = []
   private pendingFollowUps: PendingQueueEntry[] = []
@@ -1064,6 +1082,7 @@ export class PiSessionHandle {
 
   async abort(): Promise<void> {
     this.wasAborted = true
+    this.pendingErrorMessage = null
     this.clearQueue()
     await this.session.abort()
   }
@@ -1530,6 +1549,7 @@ export class PiSessionHandle {
       switch (event.type) {
         case 'agent_start': {
           this.hadError = false
+          this.pendingErrorMessage = null
           this.wasAborted = false
           this.hasAssistantContentInActiveMessage = false
           this.blockIdsByIndex.clear()
@@ -1718,14 +1738,12 @@ export class PiSessionHandle {
           } else if (ev.type === 'error') {
             if (ev.reason === 'aborted') {
               this.wasAborted = true
+              this.pendingErrorMessage = null
             } else {
-              this.hadError = true
-              const errMsg = ev.error?.errorMessage || '模型响应出错'
-              this.callbacks.onEvent({
-                type: 'session.error',
-                sessionId: this.id,
-                message: errMsg
-              })
+              // Buffer error until agent_end confirms no auto-retry will run,
+              // so a transient failure recovered by auto-retry doesn't leave a stale error card.
+              this.pendingErrorMessage =
+                ev.error?.errorMessage || this.pendingErrorMessage || '模型响应出错'
             }
           }
           break
@@ -1805,18 +1823,15 @@ export class PiSessionHandle {
           if (msg.role === 'assistant') {
             if (msg.stopReason === 'aborted') {
               this.wasAborted = true
+              this.pendingErrorMessage = null
             } else if (
               msg.stopReason === 'error' &&
               typeof msg.errorMessage === 'string' &&
-              msg.errorMessage &&
-              !this.hadError
+              msg.errorMessage
             ) {
-              this.hadError = true
-              this.callbacks.onEvent({
-                type: 'session.error',
-                sessionId: this.id,
-                message: msg.errorMessage
-              })
+              this.pendingErrorMessage = msg.errorMessage
+            } else if (msg.stopReason !== 'error') {
+              this.pendingErrorMessage = null
             }
             this.callbacks.onEvent({
               type: 'session.usage',
@@ -1835,10 +1850,19 @@ export class PiSessionHandle {
             sessionId: this.id,
             usage: this.getUsage()
           })
-          // If Pi SDK scheduled an auto-retry, keep the turn alive until retry settles
+          // If Pi SDK scheduled an auto-retry, keep the turn alive and suppress the transient error card
           if (event.willRetry) {
             break
           }
+          if (this.pendingErrorMessage && !this.wasAborted && !this.hadError) {
+            this.hadError = true
+            this.callbacks.onEvent({
+              type: 'session.error',
+              sessionId: this.id,
+              message: this.pendingErrorMessage
+            })
+          }
+          this.pendingErrorMessage = null
           if (this.activeMessageId) {
             this.callbacks.onEvent({
               type: 'turn.end',
@@ -1859,6 +1883,20 @@ export class PiSessionHandle {
         }
 
         case 'agent_settled': {
+          if (
+            this.pendingErrorMessage &&
+            !this.hadError &&
+            !this.wasAborted &&
+            !event.aborted
+          ) {
+            this.hadError = true
+            this.callbacks.onEvent({
+              type: 'session.error',
+              sessionId: this.id,
+              message: this.pendingErrorMessage
+            })
+          }
+          this.pendingErrorMessage = null
           if (this.activeMessageId) {
             this.callbacks.onEvent({
               type: 'turn.end',
@@ -1936,6 +1974,7 @@ export class PiSessionHandle {
 
         case 'auto_retry_start': {
           this.hadError = false
+          this.pendingErrorMessage = null
           const retrySec = Math.max(1, Math.round((event.delayMs ?? 1000) / 1000))
           this.callbacks.onEvent({
             type: 'session.status',
@@ -1951,23 +1990,19 @@ export class PiSessionHandle {
         }
 
         case 'auto_retry_end': {
-          if (!event.success) {
-            const finalErr = event.finalError || '模型请求重试失败'
-            if (!this.hadError) {
-              this.hadError = true
-              this.callbacks.onEvent({
-                type: 'session.error',
-                sessionId: this.id,
-                message: finalErr
-              })
-            }
-            this.callbacks.onNotify(`自动重试失败：${finalErr}`, 'error')
+          if (event.success) {
+            this.hadError = false
+            this.pendingErrorMessage = null
+            break
+          }
+          this.pendingErrorMessage = null
+          if (this.wasAborted) {
             if (this.activeMessageId) {
               this.callbacks.onEvent({
                 type: 'turn.end',
                 sessionId: this.id,
                 messageId: this.activeMessageId,
-                reason: 'error'
+                reason: 'aborted'
               })
               this.activeMessageId = null
               this.hasAssistantContentInActiveMessage = false
@@ -1976,9 +2011,36 @@ export class PiSessionHandle {
               type: 'session.status',
               sessionId: this.id,
               status: 'idle',
-              statusText: 'Ready'
+              statusText: '已中止本次生成'
+            })
+            break
+          }
+          const finalErr = event.finalError || '模型请求重试失败'
+          if (!this.hadError) {
+            this.hadError = true
+            this.callbacks.onEvent({
+              type: 'session.error',
+              sessionId: this.id,
+              message: finalErr
             })
           }
+          this.callbacks.onNotify(`自动重试失败：${finalErr}`, 'error')
+          if (this.activeMessageId) {
+            this.callbacks.onEvent({
+              type: 'turn.end',
+              sessionId: this.id,
+              messageId: this.activeMessageId,
+              reason: 'error'
+            })
+            this.activeMessageId = null
+            this.hasAssistantContentInActiveMessage = false
+          }
+          this.callbacks.onEvent({
+            type: 'session.status',
+            sessionId: this.id,
+            status: 'idle',
+            statusText: 'Ready'
+          })
           break
         }
 

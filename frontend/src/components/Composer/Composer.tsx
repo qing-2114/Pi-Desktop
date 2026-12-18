@@ -61,6 +61,10 @@ import {
   getSupportedThinkingStops,
   ModelThinkingControl
 } from './ModelThinkingControl'
+import {
+  openImageContextMenu,
+  openImageLightbox
+} from '@/components/common/ImageLightbox'
 import { BackgroundTasksDock } from './BackgroundTasksDock'
 import { QueuedMessagesDock } from './QueuedMessagesDock'
 
@@ -121,6 +125,7 @@ export function Composer({
     composerDraft: storeComposerDraft,
     composerAutoSubmitNonce,
     composerQuotesBySession,
+    composerAttachmentsBySession,
     composerFocusNonce,
     inlinePickerMode,
     inlinePickerQuery,
@@ -130,6 +135,9 @@ export function Composer({
     setComposerDraft: setStoreComposerDraft,
     removeComposerQuote,
     clearComposerQuotes,
+    addComposerAttachments,
+    removeComposerAttachment,
+    clearComposerAttachments,
     setSessionModel,
     setSessionThinking,
     pushToast
@@ -154,7 +162,6 @@ export function Composer({
     },
     [isOverride, effectiveSessionId, setStoreComposerDraft]
   )
-  const [attachments, setAttachments] = useState<Attachment[]>([])
   const [isDragOver, setIsDragOver] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [pickerIndex, setPickerIndex] = useState(0)
@@ -175,11 +182,15 @@ export function Composer({
 
   const quoteSessionKey = effectiveSessionId || '__default__'
   const quotedItems = composerQuotesBySession[quoteSessionKey] ?? []
+  const attachments = composerAttachmentsBySession[quoteSessionKey] ?? []
 
-  const appendAttachments = useCallback((items: Attachment[]) => {
-    if (!items.length) return
-    setAttachments((prev) => [...prev, ...items])
-  }, [])
+  const appendAttachments = useCallback(
+    (items: Attachment[]) => {
+      if (!items.length) return
+      addComposerAttachments(items, { sessionId: quoteSessionKey, focus: false })
+    },
+    [addComposerAttachments, quoteSessionKey]
+  )
 
   // Register this composer card for global right-click Paste (text / image / files)
   useEffect(() => {
@@ -189,18 +200,18 @@ export function Composer({
     })
   }, [appendAttachments])
 
-  // Focus textarea when a new quote is added for this session
+  // Focus textarea when a new quote or attachment is added for this session
   const lastFocusNonceRef = useRef(composerFocusNonce)
   useEffect(() => {
     if (composerFocusNonce !== lastFocusNonceRef.current) {
       lastFocusNonceRef.current = composerFocusNonce
-      if (quotedItems.length > 0) {
+      if (quotedItems.length > 0 || attachments.length > 0) {
         window.requestAnimationFrame(() => {
           textareaRef.current?.focus()
         })
       }
     }
-  }, [composerFocusNonce, quotedItems.length])
+  }, [composerFocusNonce, quotedItems.length, attachments.length])
 
   const activeModelInfo = useMemo(() => {
     if (!session?.model) return undefined
@@ -663,7 +674,9 @@ export function Composer({
     const finalText = formatQuotedPrompt(quotedItems, raw)
     const promptText = finalText || '请查看我发送的附件'
     setComposerDraft('')
-    setAttachments([])
+    if (currentAttachments.length > 0) {
+      clearComposerAttachments(quoteSessionKey)
+    }
     if (quotedItems.length > 0) {
       clearComposerQuotes(quoteSessionKey)
     }
@@ -1155,35 +1168,71 @@ export function Composer({
           {/* Attachments Strip */}
           {attachments.length > 0 && (
             <div className="flex flex-wrap gap-2 border-b border-[var(--border-subtle)] px-3.5 pt-3 pb-2.5">
-              {attachments.map((att) => (
-                <div
-                  key={att.id}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs text-[var(--text-primary)]"
-                >
-                  {att.kind === 'image' && att.dataUrl ? (
-                    <img
-                      src={att.dataUrl}
-                      alt={att.name}
-                      className="h-5 w-5 rounded object-cover"
-                    />
-                  ) : att.kind === 'image' ? (
-                    <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  ) : (
-                    <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  )}
-                  <span className="max-w-[150px] truncate">{att.name}</span>
-                  <button
-                    type="button"
-                    aria-label={`移除附件 ${att.name}`}
-                    onClick={() =>
-                      setAttachments((prev) => prev.filter((a) => a.id !== att.id))
+              {attachments.map((att) => {
+                const isImagePreviewable = att.kind === 'image' && Boolean(att.dataUrl)
+                const imageItem = isImagePreviewable
+                  ? {
+                      src: att.dataUrl!,
+                      title: att.name,
+                      filePath: att.path,
+                      baseDir: session?.cwd,
+                      mimeType: att.mimeType,
+                      sizeBytes: att.sizeBytes,
+                      sessionId: quoteSessionKey
                     }
-                    className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                  : null
+                return (
+                  <div
+                    key={att.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-1 text-xs text-[var(--text-primary)]"
                   >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
-              ))}
+                    {imageItem ? (
+                      <button
+                        type="button"
+                        onClick={() => openImageLightbox(imageItem)}
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          openImageContextMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            image: imageItem
+                          })
+                        }}
+                        title="点击查看大图，右键更多操作"
+                        className="inline-flex items-center gap-1.5 text-left"
+                      >
+                        <img
+                          src={att.dataUrl}
+                          alt={att.name}
+                          draggable={false}
+                          className="h-6 w-6 rounded object-cover"
+                        />
+                        <span className="max-w-[150px] truncate">{att.name}</span>
+                      </button>
+                    ) : (
+                      <>
+                        {att.kind === 'image' ? (
+                          <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        ) : (
+                          <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        )}
+                        <span className="max-w-[150px] truncate">{att.name}</span>
+                      </>
+                    )}
+                    <button
+                      type="button"
+                      aria-label={`移除附件 ${att.name}`}
+                      onClick={() =>
+                        removeComposerAttachment(quoteSessionKey, att.id)
+                      }
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
+                )
+              })}
             </div>
           )}
 

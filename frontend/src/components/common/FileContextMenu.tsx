@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink, FolderOpen, PanelRight } from 'lucide-react'
+import { closeImageContextMenu } from '@/components/common/ImageLightbox'
 import { closeWorkspaceContextMenu } from '@/components/common/WorkspaceContextMenu'
 import { getDesktopAPI } from '@/services/desktop-client'
 import { useAppStore } from '@/stores/app-store'
@@ -19,6 +20,7 @@ const listeners = new Set<MenuListener>()
 
 export function openFileContextMenu(req: FileContextMenuRequest): void {
   closeWorkspaceContextMenu()
+  closeImageContextMenu()
   for (const listener of listeners) {
     listener(req)
   }

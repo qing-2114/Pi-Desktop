@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
-import { existsSync, statSync } from 'node:fs'
-import { basename } from 'node:path'
+import { existsSync, statSync, writeFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type {
   AppSettings,
@@ -16,6 +16,7 @@ import type {
   DesktopNotificationPayload,
   EditUserMessageRequest,
   FetchModelsRequest,
+  ImageActionPayload,
   NavigateTreeRequest,
   SendPromptRequest
 } from '../shared/protocol'
@@ -29,13 +30,16 @@ import { terminalService } from './terminal-service'
 import { updaterService } from './updater-service'
 import {
   readClipboardPayload,
+  writeClipboardImage,
   writeClipboardText
 } from './clipboard-service'
 import {
   listDirectoryEntries,
   listWorkspaceTree,
+  materializeImageToTempFile,
   readFileAsAttachment,
   readFileForPreview,
+  resolveImagePayloadBytes,
   resolveLocalTargetPath
 } from './workspace-fs'
 import type { WorkerHost } from './worker-host'
@@ -525,6 +529,69 @@ export function registerIpcHandlers(
       readFileAsAttachment(targetPath, baseDir)
   )
 
+  ipcMain.handle(
+    'pi-desktop:fs:saveImageCopy',
+    async (_e, payload: ImageActionPayload) => {
+      const { buffer, ext, suggestedName } = await resolveImagePayloadBytes(payload)
+      const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+      let defaultDir = ''
+      try {
+        defaultDir = app.getPath('downloads')
+      } catch {
+        defaultDir = app.getPath('desktop')
+      }
+      const defaultPath = defaultDir ? join(defaultDir, suggestedName) : suggestedName
+      const opts = {
+        title: '下载图像副本',
+        defaultPath,
+        filters: [
+          {
+            name: '图像文件',
+            extensions: Array.from(
+              new Set([ext, 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp', 'svg'])
+            )
+          },
+          { name: '所有文件', extensions: ['*'] }
+        ]
+      }
+      const result = win
+        ? await dialog.showSaveDialog(win, opts)
+        : await dialog.showSaveDialog(opts)
+      if (result.canceled || !result.filePath) {
+        return { saved: false }
+      }
+      writeFileSync(result.filePath, buffer)
+      return { saved: true, filePath: result.filePath }
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:fs:revealImageInExplorer',
+    async (_e, payload: ImageActionPayload) => {
+      const targetPath = await materializeImageToTempFile(
+        payload,
+        app.getPath('temp')
+      )
+      shell.showItemInFolder(targetPath)
+      return { filePath: targetPath }
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:fs:openImageExternal',
+    async (_e, payload: ImageActionPayload) => {
+      const targetPath = await materializeImageToTempFile(
+        payload,
+        app.getPath('temp')
+      )
+      const err = await shell.openPath(targetPath)
+      if (err) {
+        throw new Error(err)
+      }
+      return { filePath: targetPath }
+    }
+  )
+
   // ============================================================================
   // clipboard.* (System Clipboard Text / Image / Explorer Files)
   // ============================================================================
@@ -532,6 +599,11 @@ export function registerIpcHandlers(
 
   ipcMain.handle('pi-desktop:clipboard:writeText', (_e, text: string) =>
     writeClipboardText(text ?? '')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:clipboard:writeImage',
+    (_e, payload: ImageActionPayload) => writeClipboardImage(payload)
   )
 
   // ============================================================================

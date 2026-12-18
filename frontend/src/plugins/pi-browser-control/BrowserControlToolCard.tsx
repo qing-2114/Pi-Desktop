@@ -21,7 +21,10 @@ import type {
 } from '@shared/pi-browser-control-types'
 import type { ToolCardProps } from '@/types/plugin'
 import { getDesktopAPI } from '@/services/desktop-client'
-import { useRightPanelStore } from '@/stores/right-panel-store'
+import {
+  openImageContextMenu,
+  openImageLightbox
+} from '@/components/common/ImageLightbox'
 import { formatDuration } from '@/utils/format'
 
 const TOOL_META: Record<
@@ -225,7 +228,7 @@ export function BrowserControlToolCard({ block }: ToolCardProps) {
               <button
                 type="button"
                 onClick={() =>
-                  useRightPanelStore.getState().openImagePreview({
+                  openImageLightbox({
                     title: details.title
                       ? `${details.title}.jpg`
                       : 'browser-screenshot.jpg',
@@ -233,12 +236,28 @@ export function BrowserControlToolCard({ block }: ToolCardProps) {
                     filePath: details.screenshotPath
                   })
                 }
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  openImageContextMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    image: {
+                      title: details.title
+                        ? `${details.title}.jpg`
+                        : 'browser-screenshot.jpg',
+                      src: details.screenshotDataUrl!,
+                      filePath: details.screenshotPath
+                    }
+                  })
+                }}
                 className="group relative block w-full cursor-zoom-in overflow-hidden text-left"
-                title="点击在右侧预览大图"
+                title="点击查看大图，右键更多操作"
               >
                 <img
                   src={details.screenshotDataUrl}
                   alt={details.title || '浏览器截图'}
+                  draggable={false}
                   className="max-h-64 w-full object-contain bg-black/5"
                 />
               </button>

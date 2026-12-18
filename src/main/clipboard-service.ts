@@ -1,9 +1,13 @@
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { clipboard } from 'electron'
-import type { Attachment, ClipboardReadResult } from '../shared/protocol'
-import { readFileAsAttachment } from './workspace-fs'
+import { clipboard, ClipboardItem, nativeImage } from 'electron'
+import type {
+  Attachment,
+  ClipboardReadResult,
+  ImageActionPayload
+} from '../shared/protocol'
+import { readFileAsAttachment, resolveLocalTargetPath } from './workspace-fs'
 
 function parseFileUriList(raw: string): string[] {
   const paths: string[] = []
@@ -286,4 +290,58 @@ export async function readClipboardPayload(): Promise<ClipboardReadResult> {
 
 export async function writeClipboardText(text: string): Promise<void> {
   await clipboard.writeText(text)
+}
+
+async function writePngBufferToClipboard(pngBuf: Buffer): Promise<boolean> {
+  if (!pngBuf || pngBuf.byteLength === 0) return false
+  const blob = new Blob([new Uint8Array(pngBuf)], { type: 'image/png' })
+  await clipboard.write([new ClipboardItem({ 'image/png': blob })])
+  return true
+}
+
+export async function writeClipboardImage(
+  payload: ImageActionPayload
+): Promise<boolean> {
+  if (payload.dataUrl) {
+    try {
+      const fromDataUrl = nativeImage.createFromDataURL(payload.dataUrl)
+      if (!fromDataUrl.isEmpty()) {
+        return await writePngBufferToClipboard(fromDataUrl.toPNG())
+      }
+    } catch {
+      // fall through to buffer decode
+    }
+
+    const match = /^data:([^;]+);base64,(.+)$/i.exec(payload.dataUrl.trim())
+    if (match?.[2]) {
+      try {
+        const buf = Buffer.from(match[2], 'base64')
+        const fromBuf = nativeImage.createFromBuffer(buf)
+        if (!fromBuf.isEmpty()) {
+          return await writePngBufferToClipboard(fromBuf.toPNG())
+        }
+        if (match[1].toLowerCase() === 'image/png' && buf.byteLength > 0) {
+          return await writePngBufferToClipboard(buf)
+        }
+      } catch {
+        // fall through to file path
+      }
+    }
+  }
+
+  if (payload.filePath) {
+    const resolved = resolveLocalTargetPath(payload.filePath, payload.baseDir)
+    if (resolved && existsSync(resolved)) {
+      try {
+        const fromPath = nativeImage.createFromPath(resolved)
+        if (!fromPath.isEmpty()) {
+          return await writePngBufferToClipboard(fromPath.toPNG())
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  return false
 }

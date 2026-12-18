@@ -236,6 +236,7 @@ interface AppState {
   composerDraft: string
   composerAutoSubmitNonce: number
   composerQuotesBySession: Record<string, QuotedTextItem[]>
+  composerAttachmentsBySession: Record<string, Attachment[]>
   composerFocusNonce: number
   streamingDeliveryMode: 'steer' | 'follow_up'
   followUpQueue: Record<string, string[]>
@@ -290,6 +291,12 @@ interface AppState {
   ) => void
   removeComposerQuote: (sessionId: string, quoteId: string) => void
   clearComposerQuotes: (sessionId: string) => void
+  addComposerAttachments: (
+    items: Attachment[],
+    opts?: { sessionId?: string; focus?: boolean }
+  ) => void
+  removeComposerAttachment: (sessionId: string, attachmentId: string) => void
+  clearComposerAttachments: (sessionId: string) => void
   setStreamingDeliveryMode: (mode: 'steer' | 'follow_up') => void
 
   // Toasts
@@ -420,6 +427,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   composerDraft: '',
   composerAutoSubmitNonce: 0,
   composerQuotesBySession: {},
+  composerAttachmentsBySession: {},
   composerFocusNonce: 0,
   streamingDeliveryMode: initialSettings.defaultMessageSendMode,
   followUpQueue: {},
@@ -1273,6 +1281,41 @@ export const useAppStore = create<AppState>((set, get) => ({
       const nextMap = { ...s.composerQuotesBySession }
       delete nextMap[sessionId]
       return { composerQuotesBySession: nextMap }
+    }),
+  addComposerAttachments: (items, opts) => {
+    if (!items.length) return
+    set((s) => {
+      const targetSessionId = opts?.sessionId || s.activeSessionId || '__default__'
+      const existing = s.composerAttachmentsBySession[targetSessionId] ?? []
+      return {
+        composerAttachmentsBySession: {
+          ...s.composerAttachmentsBySession,
+          [targetSessionId]: [...existing, ...items]
+        },
+        composerFocusNonce:
+          opts?.focus === false ? s.composerFocusNonce : s.composerFocusNonce + 1
+      }
+    })
+  },
+  removeComposerAttachment: (sessionId, attachmentId) =>
+    set((s) => {
+      const existing = s.composerAttachmentsBySession[sessionId]
+      if (!existing) return s
+      const next = existing.filter((a) => a.id !== attachmentId)
+      const nextMap = { ...s.composerAttachmentsBySession }
+      if (next.length === 0) {
+        delete nextMap[sessionId]
+      } else {
+        nextMap[sessionId] = next
+      }
+      return { composerAttachmentsBySession: nextMap }
+    }),
+  clearComposerAttachments: (sessionId) =>
+    set((s) => {
+      if (!s.composerAttachmentsBySession[sessionId]) return s
+      const nextMap = { ...s.composerAttachmentsBySession }
+      delete nextMap[sessionId]
+      return { composerAttachmentsBySession: nextMap }
     }),
   setStreamingDeliveryMode: (streamingDeliveryMode) =>
     set({ streamingDeliveryMode }),

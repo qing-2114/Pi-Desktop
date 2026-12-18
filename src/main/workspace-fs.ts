@@ -1,8 +1,20 @@
-import { existsSync, openSync, closeSync, readSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import {
+  existsSync,
+  mkdirSync,
+  openSync,
+  closeSync,
+  readSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { basename, extname, isAbsolute, join, normalize, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type {
   Attachment,
+  ImageActionPayload,
   PreviewFileKind,
   WorkspaceFileContent,
   WorkspaceFileEntry
@@ -444,4 +456,127 @@ export function readFileAsAttachment(
     mimeType: FILE_MIME_BY_EXT[ext] ?? 'application/octet-stream',
     sizeBytes: stat.size
   }
+}
+
+const EXT_BY_IMAGE_MIME: Record<string, string> = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+  'image/svg+xml': 'svg',
+  'image/bmp': 'bmp',
+  'image/x-icon': 'ico',
+  'image/vnd.microsoft.icon': 'ico',
+  'image/avif': 'avif'
+}
+
+function sanitizeImageFileName(raw: string | undefined, fallbackExt: string): string {
+  const safeExt = fallbackExt.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png'
+  const base = (raw ?? '')
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+
+  if (!base) {
+    const ts = new Date()
+      .toISOString()
+      .replace(/[-:T.Z]/g, '')
+      .slice(0, 14)
+    return `image-${ts}.${safeExt}`
+  }
+
+  const currentExt = extname(base).replace(/^\./, '').toLowerCase()
+  if (currentExt && IMAGE_MIME[currentExt]) {
+    return base
+  }
+  return `${base}.${safeExt}`
+}
+
+export async function resolveImagePayloadBytes(payload: ImageActionPayload): Promise<{
+  buffer: Buffer
+  ext: string
+  suggestedName: string
+  existingPath?: string
+}> {
+  if (payload.filePath) {
+    const resolved = resolveLocalTargetPath(payload.filePath, payload.baseDir)
+    if (resolved && existsSync(resolved)) {
+      const stat = statSync(resolved)
+      if (!stat.isDirectory()) {
+        const buffer = readFileSync(resolved)
+        const fileExt = extname(resolved).replace(/^\./, '').toLowerCase() || 'png'
+        const suggestedName = sanitizeImageFileName(
+          payload.name || basename(resolved),
+          fileExt
+        )
+        return { buffer, ext: fileExt, suggestedName, existingPath: resolved }
+      }
+    }
+  }
+
+  const rawDataUrl = (payload.dataUrl ?? '').trim()
+  if (rawDataUrl.startsWith('data:')) {
+    const match = /^data:([^;,]+)(?:;charset=[^;,]+)?(;base64)?,([\s\S]*)$/i.exec(rawDataUrl)
+    if (!match) {
+      throw new Error('无效的图片 Data URL')
+    }
+    const mime = match[1].toLowerCase()
+    const isBase64 = Boolean(match[2])
+    const body = match[3] ?? ''
+    const buffer = isBase64
+      ? Buffer.from(body, 'base64')
+      : Buffer.from(decodeURIComponent(body), 'utf-8')
+    const ext = EXT_BY_IMAGE_MIME[mime] || mime.split('/')[1]?.split('+')[0] || 'png'
+    const suggestedName = sanitizeImageFileName(payload.name, ext)
+    return { buffer, ext, suggestedName }
+  }
+
+  if (/^https?:\/\//i.test(rawDataUrl)) {
+    const res = await fetch(rawDataUrl)
+    if (!res.ok) {
+      throw new Error(`下载图片失败 (HTTP ${res.status})`)
+    }
+    const contentType = (res.headers.get('content-type') ?? '')
+      .split(';')[0]
+      .trim()
+      .toLowerCase()
+    const arrayBuf = await res.arrayBuffer()
+    const buffer = Buffer.from(arrayBuf)
+    const ext = EXT_BY_IMAGE_MIME[contentType] || 'png'
+    const suggestedName = sanitizeImageFileName(payload.name, ext)
+    return { buffer, ext, suggestedName }
+  }
+
+  throw new Error('没有可用的图片数据或本地文件路径')
+}
+
+export async function materializeImageToTempFile(
+  payload: ImageActionPayload,
+  tempRootDir: string
+): Promise<string> {
+  if (payload.filePath) {
+    const resolved = resolveLocalTargetPath(payload.filePath, payload.baseDir)
+    if (resolved && existsSync(resolved) && !statSync(resolved).isDirectory()) {
+      return resolved
+    }
+  }
+
+  const { buffer, ext, suggestedName } = await resolveImagePayloadBytes(payload)
+  const dir = join(tempRootDir, 'pi-desktop-images')
+  mkdirSync(dir, { recursive: true })
+
+  const hash = createHash('sha256').update(buffer).digest('hex').slice(0, 10)
+  const rawStem = basename(suggestedName, extname(suggestedName))
+    .replace(/[^a-zA-Z0-9\u4e00-\u9fa5._-]+/g, '_')
+    .slice(0, 48)
+  const stem = rawStem || 'image'
+  const safeExt = ext.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'png'
+  const outPath = join(dir, `${stem}-${hash}.${safeExt}`)
+
+  if (!existsSync(outPath)) {
+    writeFileSync(outPath, buffer)
+  }
+
+  return outPath
 }

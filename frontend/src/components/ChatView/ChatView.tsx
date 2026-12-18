@@ -26,6 +26,11 @@ import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { editUserMessage } from '@/services/session-runtime'
 import { PiLogo } from '@/components/common/PiLogo'
+import {
+  openImageContextMenu,
+  openImageLightbox,
+  type ImageLightboxItem
+} from '@/components/common/ImageLightbox'
 import { MarkdownRenderer } from './MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from './ProcessGroup'
 import { SelectionQuoteBar } from './SelectionQuoteBar'
@@ -59,6 +64,7 @@ async function copyTextToClipboard(text: string): Promise<boolean> {
 const UserMessageView = memo(function UserMessageView({
   msg,
   userMessageIndex,
+  sessionId,
   cwd,
   canEdit,
   isEditing,
@@ -68,6 +74,7 @@ const UserMessageView = memo(function UserMessageView({
 }: {
   msg: UserMessage
   userMessageIndex: number
+  sessionId: string
   cwd: string
   canEdit: boolean
   isEditing: boolean
@@ -301,33 +308,54 @@ const UserMessageView = memo(function UserMessageView({
               </pre>
               {msg.attachments && msg.attachments.length > 0 && (
                 <div className="mt-2 flex flex-wrap gap-2">
-                  {msg.attachments.map((att) => (
-                    <button
-                      key={att.id}
-                      type="button"
-                      onClick={() => {
-                        if (att.kind === 'image' && att.dataUrl) {
-                          useRightPanelStore.getState().openImagePreview({
-                            title: att.name,
+                  {msg.attachments.map((att) => {
+                    const imgItem: ImageLightboxItem | null =
+                      att.kind === 'image' && att.dataUrl
+                        ? {
                             src: att.dataUrl,
-                            filePath: att.path
+                            title: att.name,
+                            filePath: att.path,
+                            baseDir: cwd,
+                            mimeType: att.mimeType,
+                            sizeBytes: att.sizeBytes,
+                            sessionId
+                          }
+                        : null
+                    return (
+                      <button
+                        key={att.id}
+                        type="button"
+                        onClick={() => {
+                          if (imgItem) {
+                            openImageLightbox(imgItem)
+                          }
+                        }}
+                        onContextMenu={(e) => {
+                          if (!imgItem) return
+                          e.preventDefault()
+                          e.stopPropagation()
+                          openImageContextMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            image: imgItem
                           })
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                    >
-                      {att.kind === 'image' && att.dataUrl ? (
-                        <img
-                          src={att.dataUrl}
-                          alt={att.name}
-                          className="h-5 w-5 rounded object-cover"
-                        />
-                      ) : (
-                        <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                      )}
-                      <span className="max-w-[160px] truncate">{att.name}</span>
-                    </button>
-                  ))}
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      >
+                        {att.kind === 'image' && att.dataUrl ? (
+                          <img
+                            src={att.dataUrl}
+                            alt={att.name}
+                            draggable={false}
+                            className="h-5 w-5 rounded object-cover"
+                          />
+                        ) : (
+                          <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                        )}
+                        <span className="max-w-[160px] truncate">{att.name}</span>
+                      </button>
+                    )
+                  })}
                 </div>
               )}
             </div>
@@ -337,9 +365,28 @@ const UserMessageView = memo(function UserMessageView({
     )
   }
 
+  const allAttachments = msg.attachments ?? []
+  const imageAttachments = allAttachments.filter(
+    (att): att is Attachment & { dataUrl: string } =>
+      att.kind === 'image' && Boolean(att.dataUrl)
+  )
+  const otherAttachments = allAttachments.filter(
+    (att) => !(att.kind === 'image' && Boolean(att.dataUrl))
+  )
+  const imageLightboxItems: ImageLightboxItem[] = imageAttachments.map((att) => ({
+    src: att.dataUrl,
+    title: att.name,
+    filePath: att.path,
+    baseDir: cwd,
+    mimeType: att.mimeType,
+    sizeBytes: att.sizeBytes,
+    sessionId
+  }))
+  const hasText = msg.content.trim().length > 0
+
   return (
     <div className="group flex flex-col items-end">
-      <div className="max-w-[82%] space-y-2">
+      <div className="flex max-w-[82%] flex-col items-end gap-2">
         {msg.deliveryMode && msg.deliveryMode !== 'normal' && (
           <div className="flex justify-end">
             <span
@@ -353,55 +400,78 @@ const UserMessageView = memo(function UserMessageView({
             </span>
           </div>
         )}
-        <div className="rounded-2xl rounded-tr-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[var(--text-primary)] shadow-xs">
-          <div
-            className="whitespace-pre-wrap break-words"
-            style={{
-              fontSize: 'var(--chat-font-size, 14.5px)',
-              lineHeight: 'var(--chat-line-height, 1.65)'
-            }}
-          >
-            {msg.content}
+
+        {imageAttachments.length > 0 && (
+          <div className="flex flex-wrap justify-end gap-2">
+            {imageAttachments.map((att, idx) => (
+              <button
+                key={att.id}
+                type="button"
+                onClick={() => openImageLightbox(imageLightboxItems, idx)}
+                onContextMenu={(e) => {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  openImageContextMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    image: imageLightboxItems[idx]
+                  })
+                }}
+                title={`${att.name}（点击查看大图，右键更多操作）`}
+                className="group/thumb relative h-[88px] w-[88px] cursor-zoom-in overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:brightness-105"
+              >
+                <img
+                  src={att.dataUrl}
+                  alt={att.name}
+                  draggable={false}
+                  className="h-full w-full object-cover"
+                />
+              </button>
+            ))}
           </div>
-          {msg.attachments && msg.attachments.length > 0 && (
-            <div className="mt-2.5 flex flex-wrap gap-2">
-              {msg.attachments.map((att) => (
-                <button
-                  key={att.id}
-                  type="button"
-                  onClick={() => {
-                    if (att.kind === 'image' && att.dataUrl) {
-                      useRightPanelStore.getState().openImagePreview({
-                        title: att.name,
-                        src: att.dataUrl,
-                        filePath: att.path
-                      })
-                    } else if (att.path) {
-                      void useRightPanelStore
-                        .getState()
-                        .openFilePreview(att.path, { baseDir: cwd })
-                    }
-                  }}
-                  title="点击在右侧边栏预览"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                >
-                  {att.kind === 'image' && att.dataUrl ? (
-                    <img
-                      src={att.dataUrl}
-                      alt={att.name}
-                      className="h-5 w-5 rounded object-cover"
-                    />
-                  ) : att.kind === 'image' ? (
-                    <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  ) : (
-                    <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
-                  )}
-                  <span className="max-w-[160px] truncate">{att.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        )}
+
+        {(hasText || otherAttachments.length > 0) && (
+          <div className="w-fit max-w-full rounded-[22px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-2.5 text-[var(--text-primary)] shadow-xs">
+            {hasText && (
+              <div
+                className="whitespace-pre-wrap break-words"
+                style={{
+                  fontSize: 'var(--chat-font-size, 14.5px)',
+                  lineHeight: 'var(--chat-line-height, 1.65)'
+                }}
+              >
+                {msg.content}
+              </div>
+            )}
+            {otherAttachments.length > 0 && (
+              <div className={`${hasText ? 'mt-2.5' : ''} flex flex-wrap gap-2`}>
+                {otherAttachments.map((att) => (
+                  <button
+                    key={att.id}
+                    type="button"
+                    onClick={() => {
+                      if (att.path) {
+                        void useRightPanelStore
+                          .getState()
+                          .openFilePreview(att.path, { baseDir: cwd })
+                      }
+                    }}
+                    title="点击在右侧边栏预览"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  >
+                    {att.kind === 'image' ? (
+                      <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    ) : (
+                      <FileCode className="h-3.5 w-3.5 text-[var(--accent)]" />
+                    )}
+                    <span className="max-w-[160px] truncate">{att.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Hover action bar: timestamp + copy + edit */}
@@ -705,6 +775,7 @@ const MessageItem = memo(function MessageItem({
       <UserMessageView
         msg={msg}
         userMessageIndex={userMessageIndex}
+        sessionId={sessionId}
         cwd={cwd}
         canEdit={canEdit}
         isEditing={isEditing}

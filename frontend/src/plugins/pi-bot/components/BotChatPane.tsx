@@ -38,6 +38,11 @@ import { useAppStore } from '@/stores/app-store'
 import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
 import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
 import {
+  openImageContextMenu,
+  openImageLightbox,
+  type ImageLightboxItem
+} from '@/components/common/ImageLightbox'
+import {
   extractDroppedAttachments,
   filesToAttachments,
   handleComposerPaste,
@@ -388,9 +393,6 @@ export function BotChatPane({
   const [draft, setDraft] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [isDragOver, setIsDragOver] = useState(false)
-  const [previewImage, setPreviewImage] = useState<{ title: string; src: string } | null>(
-    null
-  )
   const [mentionMenuOpen, setMentionMenuOpen] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [rotating, setRotating] = useState(false)
@@ -516,16 +518,6 @@ export function BotChatPane({
     el.style.height = `${Math.min(el.scrollHeight, 196)}px`
   }, [draft, activeChatId])
 
-  // Close image preview lightbox on Escape
-  useEffect(() => {
-    if (!previewImage) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPreviewImage(null)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [previewImage])
-
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' })
   }, [activeChatId, messages.length])
@@ -630,7 +622,17 @@ export function BotChatPane({
 
   const handleOpenAttachment = (att: Attachment) => {
     if (att.kind === 'image' && att.dataUrl) {
-      setPreviewImage({ title: att.name, src: att.dataUrl })
+      openImageLightbox({
+        src: att.dataUrl,
+        title: att.name,
+        filePath: att.path,
+        mimeType: att.mimeType,
+        sizeBytes: att.sizeBytes,
+        onAddToChat: (nextAtt) => {
+          appendAttachments([nextAtt])
+          window.requestAnimationFrame(() => textareaRef.current?.focus())
+        }
+      })
       return
     }
     if (att.path) {
@@ -939,51 +941,99 @@ export function BotChatPane({
                 const segments = splitTextByMentions(msg.content, mentionRegex)
                 const hasText = msg.content.trim().length > 0
                 const msgAttachments = msg.attachments ?? []
+                const imageAttachments = msgAttachments.filter(
+                  (att): att is Attachment & { dataUrl: string } =>
+                    att.kind === 'image' && Boolean(att.dataUrl)
+                )
+                const otherAttachments = msgAttachments.filter(
+                  (att) => !(att.kind === 'image' && Boolean(att.dataUrl))
+                )
+                const lightboxItems: ImageLightboxItem[] = imageAttachments.map(
+                  (att) => ({
+                    src: att.dataUrl,
+                    title: att.name,
+                    filePath: att.path,
+                    mimeType: att.mimeType,
+                    sizeBytes: att.sizeBytes,
+                    onAddToChat: (nextAtt) => {
+                      appendAttachments([nextAtt])
+                      window.requestAnimationFrame(() => textareaRef.current?.focus())
+                    }
+                  })
+                )
                 return (
                   <div key={msg.id} className="flex flex-col items-end">
                     <div className="mb-1 text-[10.5px] tabular-nums text-[var(--text-muted)]">
                       我 · {formatTimeHHMM(msg.createdAt)}
                     </div>
-                    <div className="max-w-[82%] rounded-2xl rounded-tr-md bg-[var(--accent)] px-3.5 py-2 text-[13.5px] leading-relaxed text-[var(--accent-foreground)]">
-                      {hasText && (
-                        <div className="whitespace-pre-wrap break-words">
-                          {segments.map((seg, idx) =>
-                            seg.isMention ? (
-                              <span key={idx} className="pi-mention-on-accent">
-                                {seg.text}
-                              </span>
-                            ) : (
-                              seg.text
-                            )
-                          )}
-                        </div>
-                      )}
-                      {msgAttachments.length > 0 && (
-                        <div
-                          className={`${hasText ? 'mt-2' : ''} flex flex-wrap gap-1.5`}
-                        >
-                          {msgAttachments.map((att) => (
+                    <div className="flex max-w-[82%] flex-col items-end gap-2">
+                      {imageAttachments.length > 0 && (
+                        <div className="flex flex-wrap justify-end gap-2">
+                          {imageAttachments.map((att, idx) => (
                             <button
                               key={att.id}
                               type="button"
-                              onClick={() => handleOpenAttachment(att)}
-                              title={att.path || att.name}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-black/15 px-2 py-1 text-xs text-[var(--accent-foreground)] transition-colors hover:bg-black/25"
+                              onClick={() => openImageLightbox(lightboxItems, idx)}
+                              onContextMenu={(e) => {
+                                e.preventDefault()
+                                e.stopPropagation()
+                                openImageContextMenu({
+                                  x: e.clientX,
+                                  y: e.clientY,
+                                  image: lightboxItems[idx]
+                                })
+                              }}
+                              title={`${att.name}（点击查看大图，右键更多操作）`}
+                              className="h-[88px] w-[88px] cursor-zoom-in overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:brightness-105"
                             >
-                              {att.kind === 'image' && att.dataUrl ? (
-                                <img
-                                  src={att.dataUrl}
-                                  alt={att.name}
-                                  className="h-5 w-5 rounded object-cover"
-                                />
-                              ) : att.kind === 'image' ? (
-                                <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-90" />
-                              ) : (
-                                <FileCode className="h-3.5 w-3.5 shrink-0 opacity-90" />
-                              )}
-                              <span className="max-w-[160px] truncate">{att.name}</span>
+                              <img
+                                src={att.dataUrl}
+                                alt={att.name}
+                                draggable={false}
+                                className="h-full w-full object-cover"
+                              />
                             </button>
                           ))}
+                        </div>
+                      )}
+
+                      {(hasText || otherAttachments.length > 0) && (
+                        <div className="w-fit max-w-full rounded-[22px] bg-[var(--accent)] px-3.5 py-2 text-[13.5px] leading-relaxed text-[var(--accent-foreground)]">
+                          {hasText && (
+                            <div className="whitespace-pre-wrap break-words">
+                              {segments.map((seg, idx) =>
+                                seg.isMention ? (
+                                  <span key={idx} className="pi-mention-on-accent">
+                                    {seg.text}
+                                  </span>
+                                ) : (
+                                  seg.text
+                                )
+                              )}
+                            </div>
+                          )}
+                          {otherAttachments.length > 0 && (
+                            <div
+                              className={`${hasText ? 'mt-2' : ''} flex flex-wrap gap-1.5`}
+                            >
+                              {otherAttachments.map((att) => (
+                                <button
+                                  key={att.id}
+                                  type="button"
+                                  onClick={() => handleOpenAttachment(att)}
+                                  title={att.path || att.name}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-black/15 px-2 py-1 text-xs text-[var(--accent-foreground)] transition-colors hover:bg-black/25"
+                                >
+                                  {att.kind === 'image' ? (
+                                    <ImageIcon className="h-3.5 w-3.5 shrink-0 opacity-90" />
+                                  ) : (
+                                    <FileCode className="h-3.5 w-3.5 shrink-0 opacity-90" />
+                                  )}
+                                  <span className="max-w-[160px] truncate">{att.name}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
                         </div>
                       )}
                     </div>
@@ -1251,43 +1301,6 @@ export function BotChatPane({
           </div>
         </div>
       </div>
-
-      {/* Lightweight Image Preview Lightbox */}
-      {previewImage && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={previewImage.title}
-          onClick={() => setPreviewImage(null)}
-          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/75 p-6 backdrop-blur-xs"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative flex max-h-[90vh] max-w-[90vw] flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] shadow-2xl"
-          >
-            <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] px-4 py-2.5">
-              <span className="truncate text-xs font-medium text-[var(--text-primary)]">
-                {previewImage.title}
-              </span>
-              <button
-                type="button"
-                aria-label="关闭预览"
-                onClick={() => setPreviewImage(null)}
-                className="rounded-lg p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="flex items-center justify-center overflow-auto bg-black/20 p-3">
-              <img
-                src={previewImage.src}
-                alt={previewImage.title}
-                className="max-h-[78vh] max-w-[84vw] rounded-lg object-contain"
-              />
-            </div>
-          </div>
-        </div>
-      )}
     </section>
   )
 }

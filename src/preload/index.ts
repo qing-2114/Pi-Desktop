@@ -166,6 +166,12 @@ const api: PiDesktopAPI = {
       ipcRenderer.invoke('pi-desktop:fs:readPreview', targetPath, baseDir),
     readAsAttachment: (targetPath, baseDir) =>
       ipcRenderer.invoke('pi-desktop:fs:readAsAttachment', targetPath, baseDir),
+    saveImageCopy: (payload) =>
+      ipcRenderer.invoke('pi-desktop:fs:saveImageCopy', payload),
+    revealImageInExplorer: (payload) =>
+      ipcRenderer.invoke('pi-desktop:fs:revealImageInExplorer', payload),
+    openImageExternal: (payload) =>
+      ipcRenderer.invoke('pi-desktop:fs:openImageExternal', payload),
     getPathForFile: (file) => {
       try {
         return webUtils.getPathForFile(file) || ''
@@ -178,7 +184,9 @@ const api: PiDesktopAPI = {
   clipboard: {
     read: () => ipcRenderer.invoke('pi-desktop:clipboard:read'),
     writeText: (text) =>
-      ipcRenderer.invoke('pi-desktop:clipboard:writeText', text)
+      ipcRenderer.invoke('pi-desktop:clipboard:writeText', text),
+    writeImage: (payload) =>
+      ipcRenderer.invoke('pi-desktop:clipboard:writeImage', payload)
   },
 
   git: {

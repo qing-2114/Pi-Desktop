@@ -15,6 +15,11 @@ import {
   openExternalLink,
   openFileContextMenu
 } from '@/components/common/FileContextMenu'
+import {
+  openImageContextMenu,
+  openImageLightbox,
+  type ImageLightboxItem
+} from '@/components/common/ImageLightbox'
 
 let highlighterPromise: Promise<Highlighter> | null = null
 
@@ -283,25 +288,36 @@ function MarkdownImage({
     }
   }, [targetSrc, isRemoteOrData, cwd])
 
+  const displaySrc = resolvedSrc || targetSrc
+  const lightboxItem: ImageLightboxItem | null = displaySrc
+    ? {
+        src: displaySrc,
+        title: alt || (isRemoteOrData ? '图像预览' : targetSrc.split(/[\\/]/).pop()),
+        filePath: isRemoteOrData ? undefined : targetSrc,
+        baseDir: cwd
+      }
+    : null
+
   return (
     <img
-      src={resolvedSrc || targetSrc}
+      src={displaySrc}
       alt={alt ?? ''}
       onClick={(e) => {
         onClick?.(e)
-        if (e.defaultPrevented || !targetSrc) return
-        if (isRemoteOrData) {
-          useRightPanelStore.getState().openImagePreview({
-            title: alt || '图片预览',
-            src: targetSrc
-          })
-        } else {
-          void useRightPanelStore
-            .getState()
-            .openFilePreview(targetSrc, { baseDir: cwd })
-        }
+        if (e.defaultPrevented || !lightboxItem) return
+        openImageLightbox(lightboxItem)
       }}
-      title="点击在右侧边栏放大预览"
+      onContextMenu={(e) => {
+        if (!lightboxItem) return
+        e.preventDefault()
+        e.stopPropagation()
+        openImageContextMenu({
+          x: e.clientX,
+          y: e.clientY,
+          image: lightboxItem
+        })
+      }}
+      title="点击查看大图，右键更多操作"
       className={`my-2 max-w-full cursor-zoom-in rounded-lg border border-[var(--border-subtle)] ${className ?? ''}`}
       {...props}
     />

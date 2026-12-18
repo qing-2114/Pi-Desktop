@@ -13,6 +13,7 @@ import { SessionTreeModal } from '@/components/SessionTree/SessionTreeModal'
 import { ToastStack } from '@/components/ExtensionUI/ToastStack'
 import { SettingsModal } from '@/components/Settings/SettingsModal'
 import { FileContextMenuHost } from '@/components/common/FileContextMenu'
+import { ImageLightboxHost } from '@/components/common/ImageLightbox'
 import { WorkspaceContextMenuHost } from '@/components/common/WorkspaceContextMenu'
 import { hasDraggableFiles } from '@/utils/clipboard'
 import { useRightPanelStore } from '@/stores/right-panel-store'
@@ -234,6 +235,7 @@ export function App() {
       <AddWorkspaceModal />
       <FileContextMenuHost />
       <WorkspaceContextMenuHost />
+      <ImageLightboxHost />
       <ToastStack />
     </div>
   )

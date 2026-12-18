@@ -38,6 +38,11 @@ import {
 } from '@/services/session-runtime'
 import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from '@/components/ChatView/ProcessGroup'
+import {
+  openImageContextMenu,
+  openImageLightbox,
+  type ImageLightboxItem
+} from '@/components/common/ImageLightbox'
 import { SelectionQuoteBar } from '@/components/ChatView/SelectionQuoteBar'
 import { BackgroundTasksDock } from '@/components/Composer/BackgroundTasksDock'
 import { ModelThinkingControl } from '@/components/Composer/ModelThinkingControl'
@@ -83,53 +88,98 @@ function groupBlocks(blocks: AssistantMessage['blocks']): Segment[] {
 function CompactMessage({
   msg,
   sessionId,
-  cwd
+  cwd,
+  onAddImageToChat
 }: {
   msg: ChatMessage
   sessionId: string
   cwd: string
+  onAddImageToChat?: (attachment: Attachment) => void
 }) {
   if (msg.role === 'user') {
+    const allAttachments = msg.attachments ?? []
+    const imageAttachments = allAttachments.filter(
+      (att): att is Attachment & { dataUrl: string } =>
+        att.kind === 'image' && Boolean(att.dataUrl)
+    )
+    const otherAttachments = allAttachments.filter(
+      (att) => !(att.kind === 'image' && Boolean(att.dataUrl))
+    )
+    const lightboxItems: ImageLightboxItem[] = imageAttachments.map((att) => ({
+      src: att.dataUrl,
+      title: att.name,
+      filePath: att.path,
+      baseDir: cwd,
+      mimeType: att.mimeType,
+      sizeBytes: att.sizeBytes,
+      onAddToChat: onAddImageToChat
+    }))
+    const hasText = msg.content.trim().length > 0
+
     return (
-      <div className="flex justify-end">
-        <div className="max-w-[88%] rounded-2xl rounded-tr-sm border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)]">
-          <div className="whitespace-pre-wrap break-words">{msg.content}</div>
-          {msg.attachments && msg.attachments.length > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {msg.attachments.map((att) => (
+      <div className="flex flex-col items-end">
+        <div className="flex max-w-[88%] flex-col items-end gap-1.5">
+          {imageAttachments.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {imageAttachments.map((att, idx) => (
                 <button
                   key={att.id}
                   type="button"
-                  onClick={() => {
-                    if (att.kind === 'image' && att.dataUrl) {
-                      useRightPanelStore.getState().openImagePreview({
-                        title: att.name,
-                        src: att.dataUrl,
-                        filePath: att.path
-                      })
-                    } else if (att.path) {
-                      void useRightPanelStore
-                        .getState()
-                        .openFilePreview(att.path, { baseDir: cwd })
-                    }
+                  onClick={() => openImageLightbox(lightboxItems, idx)}
+                  onContextMenu={(e) => {
+                    e.preventDefault()
+                    e.stopPropagation()
+                    openImageContextMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      image: lightboxItems[idx]
+                    })
                   }}
-                  title="点击预览附件"
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                  title={`${att.name}（点击查看大图，右键更多操作）`}
+                  className="h-20 w-20 cursor-zoom-in overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs transition-all hover:border-[var(--border-strong)] hover:brightness-105"
                 >
-                  {att.kind === 'image' && att.dataUrl ? (
-                    <img
-                      src={att.dataUrl}
-                      alt={att.name}
-                      className="h-4 w-4 rounded object-cover"
-                    />
-                  ) : att.kind === 'image' ? (
-                    <ImageIcon className="h-3 w-3 text-[var(--accent)]" />
-                  ) : (
-                    <FileCode className="h-3 w-3 text-[var(--accent)]" />
-                  )}
-                  <span className="max-w-[130px] truncate">{att.name}</span>
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name}
+                    draggable={false}
+                    className="h-full w-full object-cover"
+                  />
                 </button>
               ))}
+            </div>
+          )}
+
+          {(hasText || otherAttachments.length > 0) && (
+            <div className="w-fit max-w-full rounded-[20px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[13px] leading-relaxed text-[var(--text-primary)]">
+              {hasText && (
+                <div className="whitespace-pre-wrap break-words">{msg.content}</div>
+              )}
+              {otherAttachments.length > 0 && (
+                <div className={`${hasText ? 'mt-2' : ''} flex flex-wrap gap-1.5`}>
+                  {otherAttachments.map((att) => (
+                    <button
+                      key={att.id}
+                      type="button"
+                      onClick={() => {
+                        if (att.path) {
+                          void useRightPanelStore
+                            .getState()
+                            .openFilePreview(att.path, { baseDir: cwd })
+                        }
+                      }}
+                      title="点击预览附件"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                      {att.kind === 'image' ? (
+                        <ImageIcon className="h-3 w-3 text-[var(--accent)]" />
+                      ) : (
+                        <FileCode className="h-3 w-3 text-[var(--accent)]" />
+                      )}
+                      <span className="max-w-[130px] truncate">{att.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -512,6 +562,10 @@ export function SideSessionPanel() {
                 msg={m}
                 sessionId={sideSession.id}
                 cwd={sideSession.cwd}
+                onAddImageToChat={(att) => {
+                  appendAttachments([att])
+                  window.requestAnimationFrame(() => textareaRef.current?.focus())
+                }}
               />
             ))}
             <div ref={bottomRef} />

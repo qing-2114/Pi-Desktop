@@ -291,6 +291,19 @@
   animation: stream-fade-in 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes lightbox-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-lightbox-fade {
+  animation: lightbox-fade-in 150ms ease-out both;
+}
+
 @keyframes fade-pulse {
   0%,
   100% {

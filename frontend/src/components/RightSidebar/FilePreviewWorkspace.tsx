@@ -22,6 +22,7 @@ import {
 } from 'lucide-react'
 import type { Highlighter } from 'shiki'
 import type { GitChangeStatus, GitDiffResult } from '@shared/protocol'
+import { openImageContextMenu } from '@/components/common/ImageLightbox'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore, type PreviewTab } from '@/stores/right-panel-store'
 import { getDesktopAPI } from '@/services/desktop-client'
@@ -340,9 +341,26 @@ function ImageDocumentViewer({ tab }: { tab: PreviewTab }) {
         <img
           src={tab.dataUrl}
           alt={tab.title}
+          draggable={false}
           onLoad={(e) => {
             const el = e.currentTarget
             setDims({ w: el.naturalWidth, h: el.naturalHeight })
+          }}
+          onContextMenu={(e) => {
+            if (!tab.dataUrl) return
+            e.preventDefault()
+            e.stopPropagation()
+            openImageContextMenu({
+              x: e.clientX,
+              y: e.clientY,
+              image: {
+                src: tab.dataUrl,
+                title: tab.title,
+                filePath: tab.filePath,
+                baseDir: tab.baseDir,
+                sizeBytes: tab.sizeBytes
+              }
+            })
           }}
           style={
             zoom === 'fit'

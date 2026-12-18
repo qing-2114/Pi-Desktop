@@ -12,6 +12,10 @@ import {
 import type { PiImageGenToolDetails } from '@shared/pi-image-gen-types'
 import type { ToolCardProps } from '@/types/plugin'
 import { getDesktopAPI } from '@/services/desktop-client'
+import {
+  openImageContextMenu,
+  openImageLightbox
+} from '@/components/common/ImageLightbox'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { formatDuration } from '@/utils/format'
 
@@ -137,13 +141,35 @@ export function ImageGenToolCard({ block, cwd }: ToolCardProps) {
                     {src ? (
                       <button
                         type="button"
-                        onClick={() => openPreview(img.filePath)}
-                        className="block w-full overflow-hidden bg-black/10 text-left"
-                        title="点击在右侧预览大图"
+                        onClick={() =>
+                          openImageLightbox({
+                            src,
+                            title: img.fileName,
+                            filePath: img.filePath,
+                            baseDir: cwd
+                          })
+                        }
+                        onContextMenu={(e) => {
+                          e.preventDefault()
+                          e.stopPropagation()
+                          openImageContextMenu({
+                            x: e.clientX,
+                            y: e.clientY,
+                            image: {
+                              src,
+                              title: img.fileName,
+                              filePath: img.filePath,
+                              baseDir: cwd
+                            }
+                          })
+                        }}
+                        className="block w-full cursor-zoom-in overflow-hidden bg-black/10 text-left"
+                        title="点击查看大图，右键更多操作"
                       >
                         <img
                           src={src}
                           alt={img.fileName}
+                          draggable={false}
                           className="max-h-64 w-full object-contain transition-transform hover:scale-[1.01]"
                         />
                       </button>

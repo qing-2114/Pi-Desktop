@@ -11,6 +11,7 @@ import {
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { closeFileContextMenu } from '@/components/common/FileContextMenu'
+import { closeImageContextMenu } from '@/components/common/ImageLightbox'
 import {
   findComposerPasteTarget,
   readSystemClipboard,
@@ -102,7 +103,10 @@ export function WorkspaceContextMenuHost() {
 
       const target = e.target as HTMLElement | null
       if (!target) return
-      if (target.closest('[data-workspace-context-menu]')) {
+      if (
+        target.closest('[data-workspace-context-menu]') ||
+        target.closest('[data-image-context-menu]')
+      ) {
         e.preventDefault()
         return
       }
@@ -127,6 +131,7 @@ export function WorkspaceContextMenuHost() {
       if (editableEl) {
         e.preventDefault()
         closeFileContextMenu()
+        closeImageContextMenu()
         window.dispatchEvent(new CustomEvent('pi:context-menu-open'))
 
         const value = editableEl.value
@@ -167,6 +172,7 @@ export function WorkspaceContextMenuHost() {
 
       e.preventDefault()
       closeFileContextMenu()
+      closeImageContextMenu()
       window.dispatchEvent(new CustomEvent('pi:context-menu-open'))
 
       const quoteEl =

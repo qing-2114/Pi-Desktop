@@ -398,6 +398,22 @@ export interface ClipboardReadResult {
   attachments?: Attachment[]
 }
 
+export interface ImageActionPayload {
+  dataUrl?: string
+  filePath?: string
+  baseDir?: string
+  name?: string
+}
+
+export interface SaveImageCopyResult {
+  saved: boolean
+  filePath?: string
+}
+
+export interface RevealImageResult {
+  filePath: string
+}
+
 // ============================================================================
 // 3. Preload 暴露给 Renderer 的总契约（window.piDesktop）
 // ============================================================================
@@ -508,12 +524,16 @@ export interface PiDesktopAPI {
     listDir(dirPath: string, rootDir?: string): Promise<WorkspaceFileEntry[]>
     readPreview(targetPath: string, baseDir?: string): Promise<WorkspaceFileContent>
     readAsAttachment(targetPath: string, baseDir?: string): Promise<Attachment | null>
+    saveImageCopy(payload: ImageActionPayload): Promise<SaveImageCopyResult>
+    revealImageInExplorer(payload: ImageActionPayload): Promise<RevealImageResult>
+    openImageExternal(payload: ImageActionPayload): Promise<RevealImageResult>
     getPathForFile(file: File): string
   }
 
   clipboard: {
     read(): Promise<ClipboardReadResult>
     writeText(text: string): Promise<void>
+    writeImage(payload: ImageActionPayload): Promise<boolean>
   }
 
   git: {

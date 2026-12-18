@@ -9,6 +9,11 @@ import {
   Zap
 } from 'lucide-react'
 import type { QueuedMessage } from '@/types/models'
+import {
+  openImageContextMenu,
+  openImageLightbox,
+  type ImageLightboxItem
+} from '@/components/common/ImageLightbox'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 
 interface QueuedMessagesDockProps {
@@ -105,40 +110,60 @@ export function QueuedMessagesDock({
 
                 {item.attachments && item.attachments.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
-                    {item.attachments.map((att) => (
-                      <button
-                        key={att.id}
-                        type="button"
-                        onClick={() => {
-                          if (att.kind === 'image' && att.dataUrl) {
-                            useRightPanelStore.getState().openImagePreview({
-                              title: att.name,
+                    {item.attachments.map((att) => {
+                      const imgItem: ImageLightboxItem | null =
+                        att.kind === 'image' && att.dataUrl
+                          ? {
                               src: att.dataUrl,
-                              filePath: att.path
+                              title: att.name,
+                              filePath: att.path,
+                              baseDir: cwd,
+                              mimeType: att.mimeType,
+                              sizeBytes: att.sizeBytes
+                            }
+                          : null
+                      return (
+                        <button
+                          key={att.id}
+                          type="button"
+                          onClick={() => {
+                            if (imgItem) {
+                              openImageLightbox(imgItem)
+                            } else if (att.path) {
+                              void useRightPanelStore
+                                .getState()
+                                .openFilePreview(att.path, { baseDir: cwd })
+                            }
+                          }}
+                          onContextMenu={(e) => {
+                            if (!imgItem) return
+                            e.preventDefault()
+                            e.stopPropagation()
+                            openImageContextMenu({
+                              x: e.clientX,
+                              y: e.clientY,
+                              image: imgItem
                             })
-                          } else if (att.path) {
-                            void useRightPanelStore
-                              .getState()
-                              .openFilePreview(att.path, { baseDir: cwd })
-                          }
-                        }}
-                        title="点击在右侧边栏预览"
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-                      >
-                        {att.kind === 'image' && att.dataUrl ? (
-                          <img
-                            src={att.dataUrl}
-                            alt={att.name}
-                            className="h-4 w-4 rounded object-cover"
-                          />
-                        ) : att.kind === 'image' ? (
-                          <ImageIcon className="h-3 w-3 text-[var(--accent)]" />
-                        ) : (
-                          <FileCode className="h-3 w-3 text-[var(--accent)]" />
-                        )}
-                        <span className="max-w-[140px] truncate">{att.name}</span>
-                      </button>
-                    ))}
+                          }}
+                          title={imgItem ? '点击查看大图，右键更多操作' : '点击在右侧边栏预览'}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                        >
+                          {att.kind === 'image' && att.dataUrl ? (
+                            <img
+                              src={att.dataUrl}
+                              alt={att.name}
+                              draggable={false}
+                              className="h-4 w-4 rounded object-cover"
+                            />
+                          ) : att.kind === 'image' ? (
+                            <ImageIcon className="h-3 w-3 text-[var(--accent)]" />
+                          ) : (
+                            <FileCode className="h-3 w-3 text-[var(--accent)]" />
+                          )}
+                          <span className="max-w-[140px] truncate">{att.name}</span>
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
               </div>

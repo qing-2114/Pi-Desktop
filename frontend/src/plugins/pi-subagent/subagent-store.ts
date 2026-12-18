@@ -18,7 +18,7 @@ import type {
   ThinkingLevel
 } from '@/types/models'
 import type { PendingDeltaItem } from '@/stores/app-store'
-import { useAppStore } from '@/stores/app-store'
+import { stripLiveCompactionNotices, useAppStore } from '@/stores/app-store'
 import { MOCK_SUBAGENT_FIXTURE } from '@/mock/seed'
 import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
 
@@ -513,7 +513,11 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         string,
         Map<string, Map<string, { blockType: 'thinking' | 'text'; text: string }>>
       >()
+      const sessionsWithNonEmptyDelta = new Set<string>()
       for (const d of deltas) {
+        if (d.delta.length > 0) {
+          sessionsWithNonEmptyDelta.add(d.sessionId)
+        }
         let msgMap = grouped.get(d.sessionId)
         if (!msgMap) {
           msgMap = new Map()
@@ -533,7 +537,10 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         const sess = nextSessions[sessionId]
         if (!sess) continue
         changed = true
-        const nextMessages = sess.messages.map((m) => {
+        const baseMessages = sessionsWithNonEmptyDelta.has(sessionId)
+          ? stripLiveCompactionNotices(sess.messages)
+          : sess.messages
+        const nextMessages = baseMessages.map((m) => {
           if (m.role !== 'assistant') return m
           const blkMap = msgMap.get(m.id)
           if (!blkMap) return m
@@ -561,7 +568,13 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
 
           return { ...m, blocks: nextBlocks }
         })
-        nextSessions[sessionId] = { ...sess, messages: nextMessages }
+        nextSessions[sessionId] = {
+          ...sess,
+          messages: nextMessages,
+          ...(baseMessages !== sess.messages
+            ? { messageCount: nextMessages.length }
+            : {})
+        }
       }
 
       return changed ? { sessionsById: nextSessions } : s
@@ -588,18 +601,28 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
     const updateAssistantBlock = (
       messageId: string,
       blockId: string,
-      fn: (b: AssistantBlock) => AssistantBlock
+      fn: (b: AssistantBlock) => AssistantBlock,
+      dismissCompactionNotice = false
     ) => {
-      updateSession((sess) => ({
-        ...sess,
-        messages: sess.messages.map((m) => {
+      updateSession((sess) => {
+        const baseMessages = dismissCompactionNotice
+          ? stripLiveCompactionNotices(sess.messages)
+          : sess.messages
+        const nextMessages = baseMessages.map((m) => {
           if (m.role !== 'assistant' || m.id !== messageId) return m
           return {
             ...m,
             blocks: m.blocks.map((b) => (b.blockId === blockId ? fn(b) : b))
           }
         })
-      }))
+        return {
+          ...sess,
+          messages: nextMessages,
+          ...(baseMessages !== sess.messages
+            ? { messageCount: nextMessages.length }
+            : {})
+        }
+      })
     }
 
     switch (event.type) {
@@ -681,9 +704,9 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         break
 
       case 'assistant.block.start':
-        updateSession((sess) => ({
-          ...sess,
-          messages: sess.messages.map((m) => {
+        updateSession((sess) => {
+          const baseMessages = stripLiveCompactionNotices(sess.messages)
+          const nextMessages = baseMessages.map((m) => {
             if (m.role !== 'assistant' || m.id !== event.messageId) return m
             return {
               ...m,
@@ -698,7 +721,14 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
               ]
             }
           })
-        }))
+          return {
+            ...sess,
+            messages: nextMessages,
+            ...(baseMessages !== sess.messages
+              ? { messageCount: nextMessages.length }
+              : {})
+          }
+        })
         break
 
       case 'assistant.block.end':
@@ -718,41 +748,53 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         break
 
       case 'tool.start':
-        updateSession((sess) => ({
-          ...sess,
-          messages: sess.messages.map((m) => {
+        updateSession((sess) => {
+          const baseMessages = stripLiveCompactionNotices(sess.messages)
+          const nextMessages = baseMessages.map((m) => {
             if (m.role !== 'assistant' || m.id !== event.messageId) return m
             return {
               ...m,
               blocks: [
                 ...m.blocks,
                 {
-                  type: 'tool_call',
+                  type: 'tool_call' as const,
                   blockId: event.blockId,
                   toolCallId: event.toolCallId,
                   toolName: event.toolName,
                   args: event.args,
-                  status: 'running',
+                  status: 'running' as const,
                   partialOutput: '',
                   startedAt: event.timestamp
                 }
               ]
             }
           })
-        }))
+          return {
+            ...sess,
+            messages: nextMessages,
+            ...(baseMessages !== sess.messages
+              ? { messageCount: nextMessages.length }
+              : {})
+          }
+        })
         break
 
       case 'tool.update':
-        updateAssistantBlock(event.messageId, event.blockId, (b) => {
-          if (b.type !== 'tool_call') return b
-          return {
-            ...b,
-            partialOutput:
-              event.mode === 'append'
-                ? `${b.partialOutput ?? ''}${event.partialOutput}`
-                : event.partialOutput
-          }
-        })
+        updateAssistantBlock(
+          event.messageId,
+          event.blockId,
+          (b) => {
+            if (b.type !== 'tool_call') return b
+            return {
+              ...b,
+              partialOutput:
+                event.mode === 'append'
+                  ? `${b.partialOutput ?? ''}${event.partialOutput}`
+                  : event.partialOutput
+            }
+          },
+          Boolean(event.partialOutput)
+        )
         break
 
       case 'tool.end':

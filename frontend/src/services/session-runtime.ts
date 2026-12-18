@@ -129,6 +129,7 @@ export function bootstrapDesktopRuntime(): () => void {
       event.type === 'tool.start' ||
       event.type === 'turn.end' ||
       event.type === 'message.user' ||
+      event.type === 'session.compaction' ||
       event.type === 'session.error' ||
       event.type === 'session.snapshot'
     ) {

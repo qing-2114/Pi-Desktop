@@ -43,6 +43,21 @@ import {
 } from '@/mock/seed'
 import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
 
+const LIVE_COMPACTION_NOTICE_PREFIX = 'msg-sys-cmp-'
+
+function isLiveCompactionNotice(msg: ChatMessage): boolean {
+  return (
+    msg.role === 'system' &&
+    msg.kind === 'compaction' &&
+    msg.id.startsWith(LIVE_COMPACTION_NOTICE_PREFIX)
+  )
+}
+
+export function stripLiveCompactionNotices(messages: ChatMessage[]): ChatMessage[] {
+  if (!messages.some(isLiveCompactionNotice)) return messages
+  return messages.filter((m) => !isLiveCompactionNotice(m))
+}
+
 const SETTINGS_STORAGE_KEY = 'pi-desktop-mvp-settings-v1'
 const PROVIDERS_STORAGE_KEY = 'pi-desktop-mvp-providers-v1'
 export const SIDEBAR_WIDTH_STORAGE_KEY = 'pi-desktop-sidebar-width-v1'
@@ -350,7 +365,8 @@ interface AppState {
     sessionId: string,
     messageId: string,
     blockId: string,
-    updater: (block: AssistantBlock) => AssistantBlock
+    updater: (block: AssistantBlock) => AssistantBlock,
+    dismissCompactionNotice?: boolean
   ) => void
   updateSessionUsage: (sessionId: string, patch: Partial<SessionUsage>) => void
   setSessionQueuedMessages: (sessionId: string, queue: QueuedMessage[]) => void
@@ -503,7 +519,11 @@ export const useAppStore = create<AppState>((set, get) => ({
         Map<string, Map<string, { blockType: 'thinking' | 'text'; text: string }>>
       >()
 
+      const sessionsWithNonEmptyDelta = new Set<string>()
       for (const d of deltas) {
+        if (d.delta.length > 0) {
+          sessionsWithNonEmptyDelta.add(d.sessionId)
+        }
         let msgMap = grouped.get(d.sessionId)
         if (!msgMap) {
           msgMap = new Map()
@@ -526,7 +546,10 @@ export const useAppStore = create<AppState>((set, get) => ({
         const sess = nextSessions[sessionId]
         if (!sess) continue
         sessionsChanged = true
-        const nextMessages = sess.messages.map((m) => {
+        const baseMessages = sessionsWithNonEmptyDelta.has(sessionId)
+          ? stripLiveCompactionNotices(sess.messages)
+          : sess.messages
+        const nextMessages = baseMessages.map((m) => {
           if (m.role !== 'assistant') return m
           const blkMap = msgMap.get(m.id)
           if (!blkMap) return m
@@ -557,7 +580,10 @@ export const useAppStore = create<AppState>((set, get) => ({
 
         nextSessions[sessionId] = {
           ...sess,
-          messages: nextMessages
+          messages: nextMessages,
+          ...(baseMessages !== sess.messages
+            ? { messageCount: nextMessages.length }
+            : {})
         }
       }
 
@@ -713,7 +739,8 @@ export const useAppStore = create<AppState>((set, get) => ({
                 ? `${b.partialOutput ?? ''}${event.partialOutput}`
                 : event.partialOutput
             return { ...b, partialOutput: nextOutput }
-          }
+          },
+          Boolean(event.partialOutput)
         )
         break
       }
@@ -747,7 +774,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       case 'session.compaction': {
         if (event.phase === 'end') {
           const notice: SystemNoticeMessage = {
-            id: `msg-sys-cmp-${event.timestamp}`,
+            id: `${LIVE_COMPACTION_NOTICE_PREFIX}${event.timestamp}`,
             role: 'system',
             kind: 'compaction',
             content: event.summary
@@ -2163,7 +2190,11 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
-      const nextMessages = sess.messages.map((m) =>
+      const baseMessages =
+        block.type === 'error'
+          ? sess.messages
+          : stripLiveCompactionNotices(sess.messages)
+      const nextMessages = baseMessages.map((m) =>
         m.id === messageId && m.role === 'assistant'
           ? { ...m, blocks: [...m.blocks, block] }
           : m
@@ -2173,17 +2204,29 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...s.sessions,
           [sessionId]: {
             ...sess,
-            messages: nextMessages
+            messages: nextMessages,
+            ...(baseMessages !== sess.messages
+              ? { messageCount: nextMessages.length }
+              : {})
           }
         }
       }
     }),
 
-  updateAssistantBlock: (sessionId, messageId, blockId, updater) =>
+  updateAssistantBlock: (
+    sessionId,
+    messageId,
+    blockId,
+    updater,
+    dismissCompactionNotice = false
+  ) =>
     set((s) => {
       const sess = s.sessions[sessionId]
       if (!sess) return s
-      const nextMessages = sess.messages.map((m) => {
+      const baseMessages = dismissCompactionNotice
+        ? stripLiveCompactionNotices(sess.messages)
+        : sess.messages
+      const nextMessages = baseMessages.map((m) => {
         if (m.id !== messageId || m.role !== 'assistant') return m
         return {
           ...m,
@@ -2195,7 +2238,10 @@ export const useAppStore = create<AppState>((set, get) => ({
           ...s.sessions,
           [sessionId]: {
             ...sess,
-            messages: nextMessages
+            messages: nextMessages,
+            ...(baseMessages !== sess.messages
+              ? { messageCount: nextMessages.length }
+              : {})
           }
         }
       }

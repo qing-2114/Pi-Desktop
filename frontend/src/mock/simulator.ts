@@ -631,7 +631,7 @@ export async function compactSession(sessionId: string) {
   })
 
   const notice: SystemNoticeMessage = {
-    id: `msg-sys-${Date.now()}`,
+    id: `msg-sys-cmp-${Date.now()}`,
     role: 'system',
     kind: 'compaction',
     content: `上下文压缩完成：已将占用从 ${currentUsed.toLocaleString()} tokens 压缩至 ${compactedUsed.toLocaleString()} tokens（释放 ${Math.max(0, currentUsed - compactedUsed).toLocaleString()} tokens）。`,

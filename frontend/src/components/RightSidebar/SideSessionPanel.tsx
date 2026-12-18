@@ -19,21 +19,29 @@ import type {
   AssistantMessage,
   Attachment,
   ChatMessage,
-  MessageSendMode
+  MessageSendMode,
+  QueuedMessage
 } from '@/types/models'
 import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getDesktopAPI } from '@/services/desktop-client'
 import {
   abortSession,
+  cancelBackgroundTask,
+  clearCompletedBackgroundTasks,
+  dismissBackgroundTask,
   followUpSession,
+  removeQueuedMessage,
   sendPrompt,
+  steerQueuedMessage,
   steerSession
 } from '@/services/session-runtime'
 import { MarkdownRenderer } from '@/components/ChatView/MarkdownRenderer'
 import { ProcessGroup, type ProcessStepBlock } from '@/components/ChatView/ProcessGroup'
 import { SelectionQuoteBar } from '@/components/ChatView/SelectionQuoteBar'
+import { BackgroundTasksDock } from '@/components/Composer/BackgroundTasksDock'
 import { ModelThinkingControl } from '@/components/Composer/ModelThinkingControl'
+import { QueuedMessagesDock } from '@/components/Composer/QueuedMessagesDock'
 import {
   extractDroppedAttachments,
   filesToAttachments,
@@ -324,9 +332,9 @@ export function SideSessionPanel() {
 
       if (isStreaming && target.id === sideSession?.id) {
         if (streamMode === 'follow_up') {
-          await followUpSession(target.id, promptText)
+          await followUpSession(target.id, promptText, currentAttachments)
         } else {
-          await steerSession(target.id, promptText)
+          await steerSession(target.id, promptText, currentAttachments)
         }
         return
       }
@@ -334,6 +342,30 @@ export function SideSessionPanel() {
     } finally {
       setSubmitting(false)
     }
+  }
+
+  const sideQueuedMessages = sideSession?.queuedMessages ?? []
+
+  const handleRestoreSideQueued = async (item: QueuedMessage) => {
+    if (!sideSession) return
+    const removed = await removeQueuedMessage(sideSession.id, item.id)
+    if (!removed) return
+    const existing = draft.trim()
+    setDraft(existing ? `${item.content}\n${existing}` : item.content)
+    if (item.attachments && item.attachments.length > 0) {
+      appendAttachments(item.attachments)
+    }
+    textareaRef.current?.focus()
+  }
+
+  const handleSteerSideQueuedNow = async (item: QueuedMessage) => {
+    if (!sideSession) return
+    await steerQueuedMessage(sideSession.id, item.id)
+  }
+
+  const handleRemoveSideQueued = async (item: QueuedMessage) => {
+    if (!sideSession) return
+    await removeQueuedMessage(sideSession.id, item.id)
   }
 
   const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
@@ -495,6 +527,30 @@ export function SideSessionPanel() {
 
       {/* Compact Composer */}
       <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-2.5">
+        <BackgroundTasksDock
+          compact
+          items={sideSession?.backgroundTasks ?? []}
+          onCancel={async (task) => {
+            if (!sideSession) return
+            await cancelBackgroundTask(sideSession.id, task.id)
+          }}
+          onDismiss={async (task) => {
+            if (!sideSession) return
+            await dismissBackgroundTask(sideSession.id, task.id)
+          }}
+          onClearCompleted={async () => {
+            if (!sideSession) return
+            await clearCompletedBackgroundTasks(sideSession.id)
+          }}
+        />
+        <QueuedMessagesDock
+          compact
+          items={sideQueuedMessages}
+          cwd={sideSession?.cwd ?? mainSession?.cwd}
+          onSteerNow={handleSteerSideQueuedNow}
+          onEdit={handleRestoreSideQueued}
+          onRemove={handleRemoveSideQueued}
+        />
         <div
           ref={composerCardRef}
           onDragEnter={handleDragEnter}

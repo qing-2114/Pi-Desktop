@@ -175,7 +175,7 @@ export interface UserMessage {
   content: string
   attachments?: Attachment[]
   createdAt: number
-  deliveryMode?: 'normal' | 'steer' | 'follow_up'
+  deliveryMode?: 'normal' | 'steer' | 'follow_up' | 'background_task'
 }
 
 export interface AssistantMessage {
@@ -251,10 +251,38 @@ export interface ToastNotice {
   createdAt: number
 }
 
+export interface QueuedMessage {
+  id: string
+  mode: 'follow_up'
+  content: string
+  attachments?: Attachment[]
+  createdAt: number
+}
+
+export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'aborted'
+
+export interface BackgroundTaskItem {
+  id: string
+  sessionId: string
+  toolName: string
+  label?: string
+  args: Record<string, unknown>
+  status: BackgroundTaskStatus
+  notifyOnComplete: boolean
+  startedAt: number
+  endedAt?: number
+  partialOutput?: string
+  resultText?: string
+  isError?: boolean
+  errorMessage?: string
+}
+
 export interface SessionDetail extends SessionSummary {
   messages: ChatMessage[]
   usage: SessionUsage
   pendingUIRequest?: UIRequest | null
+  queuedMessages?: QueuedMessage[]
+  backgroundTasks?: BackgroundTaskItem[]
   statusText?: string
 }
 

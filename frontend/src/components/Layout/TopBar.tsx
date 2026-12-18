@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import {
   Brain,
+  Cpu,
   GitBranch,
   Globe,
   MessageSquare,
@@ -52,6 +53,9 @@ export function TopBar() {
   }, [cwd, refreshGitStatus])
 
   const gitChangeCount = gitStatus?.isRepo ? gitStatus.changes.length : 0
+  const runningBgCount = (session?.backgroundTasks ?? []).filter(
+    (t) => t.status === 'running'
+  ).length
 
   return (
     <header
@@ -93,6 +97,15 @@ export function TopBar() {
                   : session.status === 'compacting'
                     ? '压缩中'
                     : '异常'}
+            </span>
+          )}
+          {runningBgCount > 0 && (
+            <span
+              title={`${runningBgCount} 个后台异步工具正在运行`}
+              className="ml-1 inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--accent-border)] bg-[var(--accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent)]"
+            >
+              <Cpu className="h-3 w-3 animate-pulse" />
+              <span>后台 {runningBgCount}</span>
             </span>
           )}
         </div>

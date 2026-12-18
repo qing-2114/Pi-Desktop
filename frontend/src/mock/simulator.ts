@@ -166,7 +166,8 @@ function addTokenUsage(sessionId: string, addIn: number, addOut: number) {
 export async function sendPrompt(
   sessionId: string,
   text: string,
-  attachments?: Attachment[]
+  attachments?: Attachment[],
+  deliveryMode: 'normal' | 'follow_up' = 'normal'
 ) {
   const store = useAppStore.getState()
   const sess = store.sessions[sessionId]
@@ -176,14 +177,14 @@ export async function sendPrompt(
   if (activeRuns.has(sessionId)) {
     const mode = store.settings.defaultMessageSendMode ?? store.streamingDeliveryMode
     if (mode === 'steer') {
-      steerSession(sessionId, text)
+      steerSession(sessionId, text, attachments)
     } else {
-      followUpSession(sessionId, text)
+      followUpSession(sessionId, text, attachments)
     }
     return
   }
 
-  store.appendMessage(sessionId, makeUserMessage(text, attachments, 'normal'))
+  store.appendMessage(sessionId, makeUserMessage(text, attachments, deliveryMode))
 
   const messageId = `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   let resolveSettled!: () => void
@@ -502,10 +503,18 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
 
     // Process queued follow-up if not aborted
     if (!wasAborted) {
-      const nextFollowUp = useAppStore.getState().shiftFollowUp(sessionId)
-      if (nextFollowUp) {
+      const currentQueue =
+        useAppStore.getState().sessions[sessionId]?.queuedMessages ?? []
+      if (currentQueue.length > 0) {
+        const [nextFollowUp, ...rest] = currentQueue
+        useAppStore.getState().setSessionQueuedMessages(sessionId, rest)
         window.setTimeout(() => {
-          void sendPrompt(sessionId, nextFollowUp)
+          void sendPrompt(
+            sessionId,
+            nextFollowUp.content,
+            nextFollowUp.attachments,
+            'follow_up'
+          )
         }, 250)
       }
     }
@@ -529,34 +538,70 @@ export async function editUserMessage(
   await sendPrompt(sessionId, text, attachments)
 }
 
-export function steerSession(sessionId: string, text: string) {
+export function steerSession(
+  sessionId: string,
+  text: string,
+  attachments?: Attachment[]
+) {
   const run = activeRuns.get(sessionId)
   if (!run) {
-    void sendPrompt(sessionId, text)
+    void sendPrompt(sessionId, text, attachments)
     return
   }
   run.steerMessages.push(text)
   useAppStore
     .getState()
-    .appendMessage(sessionId, makeUserMessage(text, undefined, 'steer'))
+    .appendMessage(sessionId, makeUserMessage(text, attachments, 'steer'))
   useAppStore
     .getState()
     .pushToast('已向运行中的 Agent 注入插话（Steer）', 'info')
 }
 
-export function followUpSession(sessionId: string, text: string) {
+export function followUpSession(
+  sessionId: string,
+  text: string,
+  attachments?: Attachment[]
+) {
   const run = activeRuns.get(sessionId)
   if (!run) {
-    void sendPrompt(sessionId, text)
+    void sendPrompt(sessionId, text, attachments)
     return
   }
-  useAppStore.getState().enqueueFollowUp(sessionId, text)
-  useAppStore
-    .getState()
-    .appendMessage(sessionId, makeUserMessage(text, undefined, 'follow_up'))
-  useAppStore
-    .getState()
-    .pushToast('已加入追问队列（Follow-up），当前轮次完成后自动执行', 'info')
+  const store = useAppStore.getState()
+  const existing = store.sessions[sessionId]?.queuedMessages ?? []
+  store.setSessionQueuedMessages(sessionId, [
+    ...existing,
+    {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      mode: 'follow_up',
+      content: text,
+      attachments: attachments?.length ? attachments : undefined,
+      createdAt: Date.now()
+    }
+  ])
+  store.pushToast('已加入排队，当前轮次结束后自动发送', 'info')
+}
+
+export function removeQueuedMessage(sessionId: string, queueId: string): boolean {
+  const store = useAppStore.getState()
+  const existing = store.sessions[sessionId]?.queuedMessages ?? []
+  const next = existing.filter((item) => item.id !== queueId)
+  if (next.length === existing.length) return false
+  store.setSessionQueuedMessages(sessionId, next)
+  return true
+}
+
+export function steerQueuedMessage(sessionId: string, queueId: string): boolean {
+  const store = useAppStore.getState()
+  const existing = store.sessions[sessionId]?.queuedMessages ?? []
+  const target = existing.find((item) => item.id === queueId)
+  if (!target) return false
+  store.setSessionQueuedMessages(
+    sessionId,
+    existing.filter((item) => item.id !== queueId)
+  )
+  steerSession(sessionId, target.content, target.attachments)
+  return true
 }
 
 export function abortSession(sessionId: string) {
@@ -564,6 +609,7 @@ export function abortSession(sessionId: string) {
   if (run) {
     run.aborted = true
   }
+  useAppStore.getState().setSessionQueuedMessages(sessionId, [])
   useAppStore.getState().cancelExtensionUI(sessionId, '已中止会话并取消挂起弹窗')
   useAppStore.getState().setSessionStatus(sessionId, 'idle', '已中止生成')
   useAppStore.getState().pushToast('已中止当前生成任务', 'warning')

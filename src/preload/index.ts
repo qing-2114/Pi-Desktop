@@ -71,10 +71,20 @@ const api: PiDesktopAPI = {
     clear: (sessionId) => ipcRenderer.invoke('pi-desktop:session:clear', sessionId),
     prompt: (req) => ipcRenderer.invoke('pi-desktop:session:prompt', req),
     editMessage: (req) => ipcRenderer.invoke('pi-desktop:session:editMessage', req),
-    steer: (sessionId, text) =>
-      ipcRenderer.invoke('pi-desktop:session:steer', sessionId, text),
-    followUp: (sessionId, text) =>
-      ipcRenderer.invoke('pi-desktop:session:followUp', sessionId, text),
+    steer: (sessionId, text, attachments) =>
+      ipcRenderer.invoke('pi-desktop:session:steer', sessionId, text, attachments),
+    followUp: (sessionId, text, attachments) =>
+      ipcRenderer.invoke('pi-desktop:session:followUp', sessionId, text, attachments),
+    removeQueuedMessage: (sessionId, queueId) =>
+      ipcRenderer.invoke('pi-desktop:session:removeQueuedMessage', sessionId, queueId),
+    steerQueuedMessage: (sessionId, queueId) =>
+      ipcRenderer.invoke('pi-desktop:session:steerQueuedMessage', sessionId, queueId),
+    cancelBackgroundTask: (sessionId, taskId) =>
+      ipcRenderer.invoke('pi-desktop:session:cancelBackgroundTask', sessionId, taskId),
+    dismissBackgroundTask: (sessionId, taskId) =>
+      ipcRenderer.invoke('pi-desktop:session:dismissBackgroundTask', sessionId, taskId),
+    clearCompletedBackgroundTasks: (sessionId) =>
+      ipcRenderer.invoke('pi-desktop:session:clearCompletedBackgroundTasks', sessionId),
     abort: (sessionId) => ipcRenderer.invoke('pi-desktop:session:abort', sessionId),
     setModel: (sessionId, provider, modelId) =>
       ipcRenderer.invoke('pi-desktop:session:setModel', sessionId, provider, modelId),

@@ -618,6 +618,13 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         }))
         break
 
+      case 'session.queue':
+        updateSession((sess) => ({
+          ...sess,
+          queuedMessages: event.queue
+        }))
+        break
+
       case 'message.user':
         updateSession((sess) => ({
           ...sess,

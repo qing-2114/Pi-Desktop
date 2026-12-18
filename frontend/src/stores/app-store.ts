@@ -11,11 +11,13 @@ import type {
   AssistantBlock,
   AssistantMessage,
   Attachment,
+  BackgroundTaskItem,
   ChatMessage,
   ModelInfo,
   ModelProvider,
   ProviderApiFormat,
   ProviderModelConfig,
+  QueuedMessage,
   QuotedTextItem,
   RuntimeInfo,
   SessionDetail,
@@ -344,6 +346,8 @@ interface AppState {
     updater: (block: AssistantBlock) => AssistantBlock
   ) => void
   updateSessionUsage: (sessionId: string, patch: Partial<SessionUsage>) => void
+  setSessionQueuedMessages: (sessionId: string, queue: QueuedMessage[]) => void
+  setSessionBackgroundTasks: (sessionId: string, tasks: BackgroundTaskItem[]) => void
   enqueueFollowUp: (sessionId: string, text: string) => void
   shiftFollowUp: (sessionId: string) => string | undefined
 
@@ -610,6 +614,16 @@ export const useAppStore = create<AppState>((set, get) => ({
             followUpQueue: nextFollowUp
           }
         })
+        break
+      }
+
+      case 'session.queue': {
+        state.setSessionQueuedMessages(event.sessionId, event.queue)
+        break
+      }
+
+      case 'session.backgroundTasks': {
+        state.setSessionBackgroundTasks(event.sessionId, event.tasks)
         break
       }
 
@@ -1883,6 +1897,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             title: '新会话',
             status: 'idle',
             pendingUIRequest: null,
+            queuedMessages: [],
             usage: {
               ...sess.usage,
               inputTokens: 0,
@@ -1990,6 +2005,7 @@ export const useAppStore = create<AppState>((set, get) => ({
             status: 'idle',
             statusText: 'Ready',
             pendingUIRequest: null,
+            queuedMessages: [],
             updatedAt: Date.now()
           }
         },
@@ -2212,6 +2228,36 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ providers, models })
     return models
   },
+
+  setSessionQueuedMessages: (sessionId, queue) =>
+    set((s) => {
+      const sess = s.sessions[sessionId]
+      if (!sess) return s
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: {
+            ...sess,
+            queuedMessages: queue
+          }
+        }
+      }
+    }),
+
+  setSessionBackgroundTasks: (sessionId, tasks) =>
+    set((s) => {
+      const sess = s.sessions[sessionId]
+      if (!sess) return s
+      return {
+        sessions: {
+          ...s.sessions,
+          [sessionId]: {
+            ...sess,
+            backgroundTasks: tasks
+          }
+        }
+      }
+    }),
 
   enqueueFollowUp: (sessionId, text) =>
     set((s) => ({

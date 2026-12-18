@@ -13,8 +13,10 @@ import {
 } from 'lucide-react'
 import type {
   Attachment,
+  BackgroundTaskItem,
   MessageSendMode,
   ModelInfo,
+  QueuedMessage,
   SessionDetail,
   ThinkingLevel
 } from '@/types/models'
@@ -22,9 +24,14 @@ import type { SlashCommandDefinition } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
 import {
   abortSession,
+  cancelBackgroundTask,
+  clearCompletedBackgroundTasks,
   compactSession,
+  dismissBackgroundTask,
   followUpSession,
+  removeQueuedMessage,
   sendPrompt,
+  steerQueuedMessage,
   steerSession
 } from '@/services/session-runtime'
 import { getPluginSlashCommands } from '@/plugins/registry'
@@ -54,6 +61,8 @@ import {
   getSupportedThinkingStops,
   ModelThinkingControl
 } from './ModelThinkingControl'
+import { BackgroundTasksDock } from './BackgroundTasksDock'
+import { QueuedMessagesDock } from './QueuedMessagesDock'
 
 const RECENT_MODELS_KEY = 'pi-desktop-recent-models-v1'
 
@@ -652,6 +661,7 @@ export function Composer({
 
     const currentAttachments = [...attachments]
     const finalText = formatQuotedPrompt(quotedItems, raw)
+    const promptText = finalText || '请查看我发送的附件'
     setComposerDraft('')
     setAttachments([])
     if (quotedItems.length > 0) {
@@ -661,18 +671,54 @@ export function Composer({
 
     if (isStreaming) {
       if (streamMode === 'follow_up') {
-        followUpSession(session.id, finalText)
+        void followUpSession(session.id, promptText, currentAttachments)
       } else {
-        steerSession(session.id, finalText)
+        void steerSession(session.id, promptText, currentAttachments)
       }
       return
     }
 
-    void sendPrompt(
-      session.id,
-      finalText || '请查看我发送的附件',
-      currentAttachments
-    )
+    void sendPrompt(session.id, promptText, currentAttachments)
+  }
+
+  const queuedMessages = session?.queuedMessages ?? []
+  const backgroundTasks = session?.backgroundTasks ?? []
+
+  const handleCancelBackgroundTask = async (task: BackgroundTaskItem) => {
+    if (!session) return
+    await cancelBackgroundTask(session.id, task.id)
+  }
+
+  const handleDismissBackgroundTask = async (task: BackgroundTaskItem) => {
+    if (!session) return
+    await dismissBackgroundTask(session.id, task.id)
+  }
+
+  const handleClearCompletedBackgroundTasks = async () => {
+    if (!session) return
+    await clearCompletedBackgroundTasks(session.id)
+  }
+
+  const handleRestoreQueued = async (item: QueuedMessage) => {
+    if (!session) return
+    const removed = await removeQueuedMessage(session.id, item.id)
+    if (!removed) return
+    const existing = composerDraft.trim()
+    setComposerDraft(existing ? `${item.content}\n${existing}` : item.content)
+    if (item.attachments && item.attachments.length > 0) {
+      appendAttachments(item.attachments)
+    }
+    textareaRef.current?.focus()
+  }
+
+  const handleSteerQueuedNow = async (item: QueuedMessage) => {
+    if (!session) return
+    await steerQueuedMessage(session.id, item.id)
+  }
+
+  const handleRemoveQueued = async (item: QueuedMessage) => {
+    if (!session) return
+    await removeQueuedMessage(session.id, item.id)
   }
 
   // Handle plugin autoSubmit request (main session only)
@@ -1031,6 +1077,23 @@ export function Composer({
             </div>
           </div>
         )}
+
+        {/* Background Async Tools Dock */}
+        <BackgroundTasksDock
+          items={backgroundTasks}
+          onCancel={handleCancelBackgroundTask}
+          onDismiss={handleDismissBackgroundTask}
+          onClearCompleted={handleClearCompletedBackgroundTasks}
+        />
+
+        {/* Pending Queued Messages Dock */}
+        <QueuedMessagesDock
+          items={queuedMessages}
+          cwd={session?.cwd}
+          onSteerNow={handleSteerQueuedNow}
+          onEdit={handleRestoreQueued}
+          onRemove={handleRemoveQueued}
+        />
 
         {/* Composer Card */}
         <div

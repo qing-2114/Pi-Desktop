@@ -137,7 +137,7 @@ export interface WorkerPluginHostAPI {
     attachments?: Attachment[]
   ): Promise<RunSessionPromptResult>
   followUp(sessionId: string, text: string, attachments?: Attachment[]): Promise<void>
-  steer(sessionId: string, text: string): Promise<void>
+  steer(sessionId: string, text: string, attachments?: Attachment[]): Promise<void>
   abort(sessionId: string): Promise<void>
   emitSystemNotice(
     sessionId: string,

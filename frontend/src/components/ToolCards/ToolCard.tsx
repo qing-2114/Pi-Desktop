@@ -4,11 +4,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Clock,
+  Cpu,
   FileCode2,
   FileDiff,
   FilePenLine,
   Loader2,
   PanelRight,
+  Square,
   Terminal,
   Wrench,
   XCircle
@@ -56,6 +59,48 @@ function getToolMeta(block: ToolCallBlock) {
         summary: cmdStr || '执行命令',
         detailBadge: undefined
       }
+    case 'run_tool_async': {
+      const targetTool = typeof block.args.tool === 'string' ? block.args.tool : ''
+      const taskLabel = typeof block.args.label === 'string' ? block.args.label : ''
+      const taskId = typeof block.meta?.taskId === 'string' ? block.meta.taskId : undefined
+      return {
+        icon: Cpu,
+        label: 'async',
+        summary: taskLabel
+          ? `${targetTool ? `${targetTool} · ` : ''}${taskLabel}`
+          : targetTool || '启动后台工具',
+        detailBadge: taskId || '后台'
+      }
+    }
+    case 'background_task_status': {
+      const taskId = typeof block.args.taskId === 'string' ? block.args.taskId : ''
+      return {
+        icon: Cpu,
+        label: 'bg_status',
+        summary: taskId ? `查看任务 ${taskId}` : '查看所有后台任务',
+        detailBadge: undefined
+      }
+    }
+    case 'background_task_wait': {
+      const ids = Array.isArray(block.args.taskIds)
+        ? block.args.taskIds.map(String).filter(Boolean)
+        : []
+      return {
+        icon: Clock,
+        label: 'bg_wait',
+        summary: ids.length > 0 ? `等待 ${ids.join(', ')}` : '等待运行中的后台任务',
+        detailBadge: undefined
+      }
+    }
+    case 'background_task_cancel': {
+      const taskId = typeof block.args.taskId === 'string' ? block.args.taskId : ''
+      return {
+        icon: Square,
+        label: 'bg_cancel',
+        summary: taskId ? `取消任务 ${taskId}` : '取消后台任务',
+        detailBadge: undefined
+      }
+    }
     default:
       return {
         icon: Wrench,

@@ -128,6 +128,7 @@ export function bootstrapDesktopRuntime(): () => void {
       event.type === 'assistant.block.end' ||
       event.type === 'tool.start' ||
       event.type === 'turn.end' ||
+      event.type === 'message.user' ||
       event.type === 'session.error' ||
       event.type === 'session.snapshot'
     ) {
@@ -307,7 +308,8 @@ export function bootstrapDesktopRuntime(): () => void {
 function simulateMockSubagentMessage(
   sessionId: string,
   text: string,
-  deliveryMode: 'normal' | 'steer' | 'follow_up'
+  deliveryMode: 'normal' | 'steer' | 'follow_up',
+  attachments?: Attachment[]
 ): void {
   const store = useSubagentStore.getState()
   const run = store.runsById[sessionId]
@@ -322,6 +324,7 @@ function simulateMockSubagentMessage(
       id: `msg-sub-u-${now}`,
       role: 'user',
       content: text,
+      attachments: attachments?.length ? attachments : undefined,
       createdAt: now,
       deliveryMode
     }
@@ -419,7 +422,7 @@ export async function sendPrompt(
   const api = getDesktopAPI()
   if (!api) {
     if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
-      simulateMockSubagentMessage(sessionId, text, 'normal')
+      simulateMockSubagentMessage(sessionId, text, 'normal', attachments)
       return
     }
     await mockSimulator.sendPrompt(sessionId, text, attachments)
@@ -458,18 +461,22 @@ export async function editUserMessage(
   }
 }
 
-export async function steerSession(sessionId: string, text: string): Promise<void> {
+export async function steerSession(
+  sessionId: string,
+  text: string,
+  attachments?: Attachment[]
+): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
     if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
-      simulateMockSubagentMessage(sessionId, text, 'steer')
+      simulateMockSubagentMessage(sessionId, text, 'steer', attachments)
       return
     }
-    mockSimulator.steerSession(sessionId, text)
+    mockSimulator.steerSession(sessionId, text, attachments)
     return
   }
   try {
-    await api.session.steer(sessionId, text)
+    await api.session.steer(sessionId, text, attachments)
   } catch (err) {
     useAppStore
       .getState()
@@ -480,18 +487,22 @@ export async function steerSession(sessionId: string, text: string): Promise<voi
   }
 }
 
-export async function followUpSession(sessionId: string, text: string): Promise<void> {
+export async function followUpSession(
+  sessionId: string,
+  text: string,
+  attachments?: Attachment[]
+): Promise<void> {
   const api = getDesktopAPI()
   if (!api) {
     if (useSubagentStore.getState().hasSubagentSessionId(sessionId)) {
-      simulateMockSubagentMessage(sessionId, text, 'follow_up')
+      simulateMockSubagentMessage(sessionId, text, 'follow_up', attachments)
       return
     }
-    mockSimulator.followUpSession(sessionId, text)
+    mockSimulator.followUpSession(sessionId, text, attachments)
     return
   }
   try {
-    await api.session.followUp(sessionId, text)
+    await api.session.followUp(sessionId, text, attachments)
   } catch (err) {
     useAppStore
       .getState()
@@ -499,6 +510,104 @@ export async function followUpSession(sessionId: string, text: string): Promise<
         `追问入队失败：${err instanceof Error ? err.message : String(err)}`,
         'error'
       )
+  }
+}
+
+export async function removeQueuedMessage(
+  sessionId: string,
+  queueId: string
+): Promise<boolean> {
+  const api = getDesktopAPI()
+  if (!api) {
+    return mockSimulator.removeQueuedMessage(sessionId, queueId)
+  }
+  try {
+    return await api.session.removeQueuedMessage(sessionId, queueId)
+  } catch (err) {
+    useAppStore
+      .getState()
+      .pushToast(
+        `移除排队消息失败：${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      )
+    return false
+  }
+}
+
+export async function steerQueuedMessage(
+  sessionId: string,
+  queueId: string
+): Promise<boolean> {
+  const api = getDesktopAPI()
+  if (!api) {
+    return mockSimulator.steerQueuedMessage(sessionId, queueId)
+  }
+  try {
+    return await api.session.steerQueuedMessage(sessionId, queueId)
+  } catch (err) {
+    useAppStore
+      .getState()
+      .pushToast(
+        `切换为插话发送失败：${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      )
+    return false
+  }
+}
+
+export async function cancelBackgroundTask(
+  sessionId: string,
+  taskId: string
+): Promise<boolean> {
+  const api = getDesktopAPI()
+  if (!api) return false
+  try {
+    return await api.session.cancelBackgroundTask(sessionId, taskId)
+  } catch (err) {
+    useAppStore
+      .getState()
+      .pushToast(
+        `取消后台任务失败：${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      )
+    return false
+  }
+}
+
+export async function dismissBackgroundTask(
+  sessionId: string,
+  taskId: string
+): Promise<boolean> {
+  const api = getDesktopAPI()
+  if (!api) return false
+  try {
+    return await api.session.dismissBackgroundTask(sessionId, taskId)
+  } catch (err) {
+    useAppStore
+      .getState()
+      .pushToast(
+        `移除后台任务记录失败：${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      )
+    return false
+  }
+}
+
+export async function clearCompletedBackgroundTasks(
+  sessionId: string
+): Promise<number> {
+  const api = getDesktopAPI()
+  if (!api) return 0
+  try {
+    return await api.session.clearCompletedBackgroundTasks(sessionId)
+  } catch (err) {
+    useAppStore
+      .getState()
+      .pushToast(
+        `清理已完成后台任务失败：${err instanceof Error ? err.message : String(err)}`,
+        'error'
+      )
+    return 0
   }
 }
 

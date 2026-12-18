@@ -805,6 +805,20 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
         }))
         break
 
+      case 'session.queue':
+        updateSession((sess) => ({
+          ...sess,
+          queuedMessages: event.queue
+        }))
+        break
+
+      case 'session.backgroundTasks':
+        updateSession((sess) => ({
+          ...sess,
+          backgroundTasks: event.tasks
+        }))
+        break
+
       case 'message.user':
         updateSession((sess) => ({
           ...sess,

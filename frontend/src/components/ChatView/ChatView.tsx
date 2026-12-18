@@ -82,6 +82,7 @@ const UserMessageView = memo(function UserMessageView({
 }) {
   const sendShortcut = useAppStore((s) => s.settings.sendShortcut)
   const [copied, setCopied] = useState(false)
+  const [bgExpanded, setBgExpanded] = useState(false)
   const [draft, setDraft] = useState(msg.content)
   const [draftAttachments, setDraftAttachments] = useState<Attachment[]>(
     msg.attachments ?? []
@@ -258,6 +259,83 @@ const UserMessageView = memo(function UserMessageView({
   }
 
   const timeLabel = formatMessageTime(msg.createdAt)
+
+  if (msg.deliveryMode === 'background_task') {
+    const firstLine =
+      msg.content
+        .split('\n')
+        .map((line) => line.trim())
+        .find(Boolean) || '后台异步工具执行完成'
+    return (
+      <div className="flex justify-center">
+        <div className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/75 text-xs text-[var(--text-secondary)]">
+          <button
+            type="button"
+            onClick={() => setBgExpanded((prev) => !prev)}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:text-[var(--text-primary)]"
+          >
+            <span className="flex min-w-0 items-center gap-2">
+              {bgExpanded ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+              )}
+              <span className="shrink-0 rounded-full bg-[var(--accent-soft)] px-2 py-0.5 text-[10px] font-semibold text-[var(--accent)]">
+                后台回调
+              </span>
+              <span className="truncate font-medium text-[var(--text-primary)]">
+                {firstLine}
+              </span>
+            </span>
+            {timeLabel && (
+              <span className="shrink-0 tabular-nums text-[11px] text-[var(--text-muted)]">
+                {timeLabel}
+              </span>
+            )}
+          </button>
+
+          {bgExpanded && (
+            <div className="border-t border-[var(--border-subtle)] px-3 py-2.5">
+              <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                {msg.content}
+              </pre>
+              {msg.attachments && msg.attachments.length > 0 && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {msg.attachments.map((att) => (
+                    <button
+                      key={att.id}
+                      type="button"
+                      onClick={() => {
+                        if (att.kind === 'image' && att.dataUrl) {
+                          useRightPanelStore.getState().openImagePreview({
+                            title: att.name,
+                            src: att.dataUrl,
+                            filePath: att.path
+                          })
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                      {att.kind === 'image' && att.dataUrl ? (
+                        <img
+                          src={att.dataUrl}
+                          alt={att.name}
+                          className="h-5 w-5 rounded object-cover"
+                        />
+                      ) : (
+                        <ImageIcon className="h-3.5 w-3.5 text-[var(--accent)]" />
+                      )}
+                      <span className="max-w-[160px] truncate">{att.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="group flex flex-col items-end">

@@ -56,6 +56,11 @@ import {
   PiSessionHandle,
   readPiChangelog
 } from './adapters/pi-adapter'
+import {
+  BackgroundTaskManager,
+  buildBackgroundCallbackPayload,
+  type BackgroundTaskSnapshot
+} from './background-task-manager'
 import { resolveSessionSkillPaths, type IsolatedAppPaths } from './paths'
 import type {
   CreateSubagentSessionRequest,
@@ -99,6 +104,10 @@ export class SessionHub {
   private pendingUI = new Map<string, PendingUIRecord>()
   private customSystemPrompts = new Map<string, string>()
   private sessionToolFilters = new Map<string, { tools?: string[]; excludeTools?: string[] }>()
+  private backgroundTasks: BackgroundTaskManager
+  private pendingBgCallbacks = new Map<string, BackgroundTaskSnapshot[]>()
+  private bgCallbackTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private bgDeliveryChains = new Map<string, Promise<void>>()
 
   constructor(
     private readonly paths: IsolatedAppPaths,
@@ -107,7 +116,39 @@ export class SessionHub {
     private readonly providerService: ProviderService,
     private readonly pluginHost: WorkerPluginHost,
     private readonly emitEvent: (event: AppEvent) => void
-  ) {}
+  ) {
+    this.backgroundTasks = new BackgroundTaskManager({
+      validateTool: (sessionId, toolName, args) => {
+        const runtime = this.activeSessions.get(sessionId)
+        if (!runtime) {
+          return { ok: false, error: `会话 "${sessionId}" 尚未初始化运行时。` }
+        }
+        return runtime.handle.validateToolForDirectExecution(toolName, args)
+      },
+      getCallableToolNames: (sessionId) =>
+        this.activeSessions.get(sessionId)?.handle.getCallableToolNames() ?? [],
+      executeToolDirect: async (sessionId, toolName, args, opts) => {
+        const runtime = this.activeSessions.get(sessionId)
+        if (!runtime) {
+          return {
+            text: `会话 "${sessionId}" 运行时已关闭，无法执行工具 "${toolName}"。`,
+            isError: true
+          }
+        }
+        return runtime.handle.executeToolDirect(toolName, args, opts)
+      },
+      onTasksChanged: (sessionId, tasks) => {
+        this.emit({
+          type: 'session.backgroundTasks',
+          sessionId,
+          tasks
+        })
+      },
+      onTaskSettled: (sessionId, task) => {
+        this.enqueueBackgroundTaskCallback(sessionId, task)
+      }
+    })
+  }
 
   emit(payload: AppEventPayload): void {
     const fullEvent: AppEvent = {
@@ -184,7 +225,11 @@ export class SessionHub {
   async disposeIdleSessions(): Promise<void> {
     const idleIds: string[] = []
     for (const [sid, runtime] of this.activeSessions.entries()) {
-      if (runtime.status === 'idle' && !this.ephemeralMetas.has(sid)) {
+      if (
+        runtime.status === 'idle' &&
+        !this.ephemeralMetas.has(sid) &&
+        !this.backgroundTasks.hasRunningTasks(sid)
+      ) {
         idleIds.push(sid)
       }
     }
@@ -234,7 +279,7 @@ export class SessionHub {
     // Dispose idle active runtimes so their next turn reloads the updated AGENTS.md immediately
     const idleSessionIds: string[] = []
     for (const [sid, runtime] of this.activeSessions.entries()) {
-      if (runtime.status === 'idle') {
+      if (runtime.status === 'idle' && !this.backgroundTasks.hasRunningTasks(sid)) {
         idleSessionIds.push(sid)
       }
     }
@@ -1063,16 +1108,21 @@ export class SessionHub {
     })
   }
 
-  async steer(sessionId: string, text: string): Promise<void> {
+  async steer(
+    sessionId: string,
+    text: string,
+    attachments?: Attachment[]
+  ): Promise<void> {
     const runtime = await this.ensureSessionRuntime(sessionId)
     if (!runtime.handle.isStreaming) {
-      await this.prompt({ sessionId, text })
+      await this.prompt({ sessionId, text, attachments })
       return
     }
     const userMsg: UserMessage = {
       id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
       content: text,
+      attachments: attachments?.length ? attachments : undefined,
       createdAt: Date.now(),
       deliveryMode: 'steer'
     }
@@ -1081,7 +1131,7 @@ export class SessionHub {
       sessionId,
       message: userMsg
     })
-    await runtime.handle.steer(text)
+    await runtime.handle.steer(text, attachments)
     this.emit({
       type: 'ui.notify',
       sessionId,
@@ -1100,26 +1150,187 @@ export class SessionHub {
       await this.prompt({ sessionId, text, attachments })
       return
     }
-    const userMsg: UserMessage = {
-      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: 'user',
-      content: text,
-      attachments: attachments?.length ? attachments : undefined,
-      createdAt: Date.now(),
-      deliveryMode: 'follow_up'
-    }
-    this.emit({
-      type: 'message.user',
-      sessionId,
-      message: userMsg
-    })
     await runtime.handle.followUp(text, attachments)
     this.emit({
       type: 'ui.notify',
       sessionId,
       level: 'info',
-      message: '已加入追问队列（Follow-up），当前轮次结束后自动执行'
+      message: '已加入排队，当前轮次结束后自动发送'
     })
+  }
+
+  async removeQueuedMessage(sessionId: string, queueId: string): Promise<boolean> {
+    const runtime = this.activeSessions.get(sessionId)
+    if (!runtime) return false
+    const removed = await runtime.handle.removeQueuedMessage(queueId)
+    return Boolean(removed)
+  }
+
+  async steerQueuedMessage(sessionId: string, queueId: string): Promise<boolean> {
+    const runtime = this.activeSessions.get(sessionId)
+    if (!runtime) return false
+    const removed = await runtime.handle.removeQueuedMessage(queueId)
+    if (!removed) return false
+    await this.steer(sessionId, removed.content, removed.attachments)
+    return true
+  }
+
+  cancelBackgroundTask(sessionId: string, taskId: string): boolean {
+    return this.backgroundTasks.cancelTask(sessionId, taskId)
+  }
+
+  dismissBackgroundTask(sessionId: string, taskId: string): boolean {
+    return this.backgroundTasks.dismissTask(sessionId, taskId)
+  }
+
+  clearCompletedBackgroundTasks(sessionId: string): number {
+    return this.backgroundTasks.clearCompletedTasks(sessionId)
+  }
+
+  private clearPendingBgCallbacks(sessionId: string): void {
+    const timer = this.bgCallbackTimers.get(sessionId)
+    if (timer) {
+      clearTimeout(timer)
+      this.bgCallbackTimers.delete(sessionId)
+    }
+    this.pendingBgCallbacks.delete(sessionId)
+  }
+
+  private enqueueBackgroundTaskCallback(
+    sessionId: string,
+    task: BackgroundTaskSnapshot
+  ): void {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta || meta.archived) return
+
+    const summaryLabel =
+      task.label && task.label !== task.toolName
+        ? `${task.toolName} · ${task.label}`
+        : task.toolName
+    this.emit({
+      type: 'ui.notify',
+      sessionId,
+      level: task.status === 'failed' ? 'warning' : 'info',
+      title: task.status === 'failed' ? '后台工具执行失败' : '后台工具执行完成',
+      message: `${summaryLabel} (${task.id})，正在自动回传会话`
+    })
+
+    const queue = this.pendingBgCallbacks.get(sessionId) ?? []
+    queue.push(task)
+    this.pendingBgCallbacks.set(sessionId, queue)
+
+    if (!this.bgCallbackTimers.has(sessionId)) {
+      const timer = setTimeout(() => {
+        this.bgCallbackTimers.delete(sessionId)
+        const batch = this.pendingBgCallbacks.get(sessionId)
+        this.pendingBgCallbacks.delete(sessionId)
+        if (!batch || batch.length === 0) return
+
+        const prev = this.bgDeliveryChains.get(sessionId) ?? Promise.resolve()
+        const next = prev
+          .then(() => this.deliverBackgroundTaskCallbacks(sessionId, batch))
+          .catch((err) => {
+            console.error(
+              `[session-hub] Failed to deliver background task callback for ${sessionId}:`,
+              err
+            )
+          })
+        this.bgDeliveryChains.set(sessionId, next)
+      }, 200)
+      this.bgCallbackTimers.set(sessionId, timer)
+    }
+  }
+
+  private async deliverBackgroundTaskCallbacks(
+    sessionId: string,
+    tasks: BackgroundTaskSnapshot[]
+  ): Promise<void> {
+    const meta = this.getSessionMetaAny(sessionId)
+    if (!meta || meta.archived) return
+    const ephemeral = this.ephemeralMetas.get(sessionId)
+
+    const resolvedModel = this.resolveTargetModel(meta, Boolean(ephemeral))
+    if (!resolvedModel) return
+
+    const runtime = await this.ensureSessionRuntime(sessionId)
+    const { payload, displayText, attachments } = buildBackgroundCallbackPayload(tasks)
+    const normalizedAttachments = attachments.length > 0 ? attachments : undefined
+
+    const callbackMsg: UserMessage = {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      role: 'user',
+      content: displayText,
+      attachments: normalizedAttachments,
+      createdAt: Date.now(),
+      deliveryMode: 'background_task'
+    }
+    this.emit({
+      type: 'message.user',
+      sessionId,
+      message: callbackMsg
+    })
+
+    if (runtime.handle.isStreaming) {
+      await runtime.handle.steer(payload, normalizedAttachments)
+      // Guard against the turn settling right before steer() reached the agent queue
+      if (!runtime.handle.isStreaming) {
+        void runtime.handle.continueIfQueued().catch((err) => {
+          console.error('[session-hub] continueIfQueued failed:', err)
+        })
+      }
+      return
+    }
+
+    const current = runtime.handle.currentModel
+    if (
+      !current ||
+      current.id !== resolvedModel.modelId ||
+      this.providerService.resolveProviderId(current.provider) !==
+        resolvedModel.providerId
+    ) {
+      await runtime.handle.setModel(
+        this.modelRuntime,
+        resolvedModel.providerId,
+        resolvedModel.modelId
+      )
+    }
+
+    void runtime.handle
+      .prompt(payload, normalizedAttachments)
+      .then(() => {
+        if (!ephemeral) {
+          this.syncSessionFileMeta(sessionId, runtime.handle)
+        }
+      })
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : String(err)
+        this.emit({
+          type: 'session.error',
+          sessionId,
+          message
+        })
+        runtime.status = 'idle'
+        runtime.statusText = 'Ready'
+        this.emit({
+          type: 'session.status',
+          sessionId,
+          status: 'idle',
+          statusText: 'Ready',
+          error: message
+        })
+      })
+      .finally(() => {
+        if (!runtime.handle.isStreaming && runtime.status === 'streaming') {
+          runtime.status = 'idle'
+          runtime.statusText = 'Ready'
+          this.emit({
+            type: 'session.status',
+            sessionId,
+            status: 'idle',
+            statusText: 'Ready'
+          })
+        }
+      })
   }
 
   async abort(sessionId: string): Promise<void> {
@@ -1601,6 +1812,12 @@ export class SessionHub {
   }
 
   async disposeAll(): Promise<void> {
+    for (const timer of this.bgCallbackTimers.values()) {
+      clearTimeout(timer)
+    }
+    this.bgCallbackTimers.clear()
+    this.pendingBgCallbacks.clear()
+    this.backgroundTasks.disposeAll()
     await this.pluginHost.deactivateAll().catch(() => {})
     for (const sessionId of Array.from(this.activeSessions.keys())) {
       await this.disposeSessionRuntime(sessionId)
@@ -1849,7 +2066,8 @@ export class SessionHub {
       isEphemeral
     }
     const systemPromptAdditions = [
-      ...this.pluginHost.getSystemPromptSections(cwd, sessionMetaForPlugin)
+      ...this.pluginHost.getSystemPromptSections(cwd, sessionMetaForPlugin),
+      ...(!isSubagent ? [this.backgroundTasks.getSystemPromptSection()] : [])
     ]
     let baseSystemPrompt: string | undefined
 
@@ -1922,6 +2140,13 @@ export class SessionHub {
       cwd
     })
 
+    const pluginTools = this.pluginHost.getActiveTools(sessionMetaForPlugin)
+    const asyncTools = isSubagent ? [] : this.backgroundTasks.createTools()
+    const excludedToolSet = new Set(resolvedExcludeTools ?? [])
+    const combinedCustomTools = [...pluginTools, ...asyncTools].filter(
+      (tool) => !excludedToolSet.has(tool.name)
+    )
+
     const handle = await PiSessionHandle.create({
       sessionId,
       cwd,
@@ -1934,7 +2159,7 @@ export class SessionHub {
       thinkingLevel: meta.thinkingLevel,
       tools: resolvedTools,
       excludeTools: resolvedExcludeTools,
-      customTools: this.pluginHost.getActiveTools(sessionMetaForPlugin),
+      customTools: combinedCustomTools,
       skillPaths,
       systemPrompt: baseSystemPrompt,
       systemPromptAdditions,
@@ -2102,6 +2327,8 @@ export class SessionHub {
   }
 
   private async disposeSessionRuntime(sessionId: string): Promise<void> {
+    this.clearPendingBgCallbacks(sessionId)
+    this.backgroundTasks.cancelSessionTasks(sessionId, true)
     this.cancelPendingUIForSession(sessionId, 'disposed')
     const runtime = this.activeSessions.get(sessionId)
     if (!runtime) return
@@ -2214,6 +2441,8 @@ export class SessionHub {
       messages,
       usage,
       pendingUIRequest: active?.pendingUIRequest ?? null,
+      queuedMessages: active?.handle.getQueuedMessages() ?? [],
+      backgroundTasks: this.backgroundTasks.listTasks(meta.id),
       statusText: active?.statusText ?? 'Ready'
     }
   }

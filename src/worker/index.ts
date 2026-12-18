@@ -1,5 +1,6 @@
 import type {
   AppSettings,
+  Attachment,
   ModelProviderInput,
   ThinkingLevel,
   UIResponse
@@ -123,7 +124,7 @@ async function bootstrap(): Promise<void> {
       runSessionPromptAndWait: (sessionId, text, signal, attachments) =>
         hub.runSessionPromptAndWait(sessionId, text, signal, attachments),
       followUp: (sessionId, text, attachments) => hub.followUp(sessionId, text, attachments),
-      steer: (sessionId, text) => hub.steer(sessionId, text),
+      steer: (sessionId, text, attachments) => hub.steer(sessionId, text, attachments),
       abort: (sessionId) => hub.abort(sessionId),
       emitSystemNotice: (sessionId, notice) => hub.emitSystemNotice(sessionId, notice),
       notifyDesktop: (payload) => hub.notifyDesktop(payload),
@@ -207,11 +208,41 @@ async function bootstrap(): Promise<void> {
         await hub.editUserMessage(p as unknown as EditUserMessageRequest)
         return { ok: true }
       case 'session.steer':
-        await hub.steer(String(p.sessionId ?? ''), String(p.text ?? ''))
+        await hub.steer(
+          String(p.sessionId ?? ''),
+          String(p.text ?? ''),
+          Array.isArray(p.attachments) ? (p.attachments as Attachment[]) : undefined
+        )
         return { ok: true }
       case 'session.followUp':
-        await hub.followUp(String(p.sessionId ?? ''), String(p.text ?? ''))
+        await hub.followUp(
+          String(p.sessionId ?? ''),
+          String(p.text ?? ''),
+          Array.isArray(p.attachments) ? (p.attachments as Attachment[]) : undefined
+        )
         return { ok: true }
+      case 'session.removeQueuedMessage':
+        return hub.removeQueuedMessage(
+          String(p.sessionId ?? ''),
+          String(p.queueId ?? '')
+        )
+      case 'session.steerQueuedMessage':
+        return hub.steerQueuedMessage(
+          String(p.sessionId ?? ''),
+          String(p.queueId ?? '')
+        )
+      case 'session.cancelBackgroundTask':
+        return hub.cancelBackgroundTask(
+          String(p.sessionId ?? ''),
+          String(p.taskId ?? '')
+        )
+      case 'session.dismissBackgroundTask':
+        return hub.dismissBackgroundTask(
+          String(p.sessionId ?? ''),
+          String(p.taskId ?? '')
+        )
+      case 'session.clearCompletedBackgroundTasks':
+        return hub.clearCompletedBackgroundTasks(String(p.sessionId ?? ''))
       case 'session.abort':
         await hub.abort(String(p.sessionId ?? ''))
         return { ok: true }

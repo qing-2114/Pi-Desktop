@@ -5,6 +5,7 @@ import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 import type {
   AppSettings,
   AppTheme,
+  Attachment,
   ModelProviderInput,
   RuntimeInfo,
   ThinkingLevel,
@@ -264,14 +265,44 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     'pi-desktop:session:steer',
-    (_e, sessionId: string, text: string) =>
-      workerHost.call('session.steer', { sessionId, text })
+    (_e, sessionId: string, text: string, attachments?: Attachment[]) =>
+      workerHost.call('session.steer', { sessionId, text, attachments })
   )
 
   ipcMain.handle(
     'pi-desktop:session:followUp',
-    (_e, sessionId: string, text: string) =>
-      workerHost.call('session.followUp', { sessionId, text })
+    (_e, sessionId: string, text: string, attachments?: Attachment[]) =>
+      workerHost.call('session.followUp', { sessionId, text, attachments })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:removeQueuedMessage',
+    (_e, sessionId: string, queueId: string) =>
+      workerHost.call('session.removeQueuedMessage', { sessionId, queueId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:steerQueuedMessage',
+    (_e, sessionId: string, queueId: string) =>
+      workerHost.call('session.steerQueuedMessage', { sessionId, queueId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:cancelBackgroundTask',
+    (_e, sessionId: string, taskId: string) =>
+      workerHost.call('session.cancelBackgroundTask', { sessionId, taskId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:dismissBackgroundTask',
+    (_e, sessionId: string, taskId: string) =>
+      workerHost.call('session.dismissBackgroundTask', { sessionId, taskId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:session:clearCompletedBackgroundTasks',
+    (_e, sessionId: string) =>
+      workerHost.call('session.clearCompletedBackgroundTasks', { sessionId })
   )
 
   ipcMain.handle('pi-desktop:session:abort', (_e, sessionId: string) =>

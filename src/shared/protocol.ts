@@ -1,11 +1,14 @@
 import type {
   AppSettings,
   Attachment,
+  BackgroundTaskItem,
+  BackgroundTaskStatus,
   ModelInfo,
   ModelProvider,
   ModelProviderInput,
   ProviderApiFormat,
   ProviderModelConfig,
+  QueuedMessage,
   RuntimeInfo,
   SessionDetail,
   SessionSource,
@@ -35,6 +38,8 @@ export type SessionEventPayload =
   | { type: 'session.status'; sessionId: string; status: SessionStatus; statusText?: string; error?: string }
   | { type: 'session.title'; sessionId: string; title: string }
   | { type: 'session.snapshot'; sessionId: string; session: SessionDetail }
+  | { type: 'session.queue'; sessionId: string; queue: QueuedMessage[] }
+  | { type: 'session.backgroundTasks'; sessionId: string; tasks: BackgroundTaskItem[] }
   | { type: 'message.user'; sessionId: string; message: UserMessage }
   | { type: 'message.system'; sessionId: string; message: SystemNoticeMessage }
   | {
@@ -435,8 +440,13 @@ export interface PiDesktopAPI {
     clear(sessionId: string): Promise<SessionDetail>
     prompt(req: SendPromptRequest): Promise<void>
     editMessage(req: EditUserMessageRequest): Promise<void>
-    steer(sessionId: string, text: string): Promise<void>
-    followUp(sessionId: string, text: string): Promise<void>
+    steer(sessionId: string, text: string, attachments?: Attachment[]): Promise<void>
+    followUp(sessionId: string, text: string, attachments?: Attachment[]): Promise<void>
+    removeQueuedMessage(sessionId: string, queueId: string): Promise<boolean>
+    steerQueuedMessage(sessionId: string, queueId: string): Promise<boolean>
+    cancelBackgroundTask(sessionId: string, taskId: string): Promise<boolean>
+    dismissBackgroundTask(sessionId: string, taskId: string): Promise<boolean>
+    clearCompletedBackgroundTasks(sessionId: string): Promise<number>
     abort(sessionId: string): Promise<void>
     setModel(sessionId: string, provider: string, modelId: string): Promise<void>
     setThinking(sessionId: string, level: ThinkingLevel): Promise<void>
@@ -581,11 +591,14 @@ export type WorkerInboundMessage = WorkerRpcRequest | WorkerMainRpcResponse
 export type {
   AppSettings,
   Attachment,
+  BackgroundTaskItem,
+  BackgroundTaskStatus,
   ModelInfo,
   ModelProvider,
   ModelProviderInput,
   ProviderApiFormat,
   ProviderModelConfig,
+  QueuedMessage,
   RuntimeInfo,
   SessionDetail,
   SessionSource,

@@ -21,6 +21,7 @@ import type {
   AssistantMessage,
   Attachment,
   ChatMessage,
+  QueuedMessage,
   SessionUsage,
   SystemNoticeMessage,
   ThinkingLevel,
@@ -227,6 +228,32 @@ export interface CreatePiSessionParams {
   noContextFiles?: boolean
   getGlobalAgentsFile?: () => { path: string; content: string }
   callbacks: PiSessionCallbacks
+}
+
+export interface DirectToolExecutionResult {
+  text: string
+  images?: Array<{ data: string; mimeType: string }>
+  details?: unknown
+  isError: boolean
+}
+
+function extractImagesFromContent(
+  content: unknown
+): Array<{ data: string; mimeType: string }> {
+  if (!Array.isArray(content)) return []
+  const images: Array<{ data: string; mimeType: string }> = []
+  for (const item of content) {
+    if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>
+      if (rec.type === 'image' && typeof rec.data === 'string' && rec.data) {
+        images.push({
+          data: rec.data,
+          mimeType: typeof rec.mimeType === 'string' ? rec.mimeType : 'image/png'
+        })
+      }
+    }
+  }
+  return images
 }
 
 function extractTextFromContent(content: unknown): string {
@@ -545,9 +572,16 @@ export function reconstructMessagesFromEntries(
         }
         text = textParts.join('\n')
       }
-      const cleanText = text
-        .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
-        .trimStart()
+      const trimmedStart = text.trimStart()
+      const isBgCallback = trimmedStart.startsWith('<background_task_callback>')
+      const cleanText = isBgCallback
+        ? trimmedStart
+            .replace(/^<background_task_callback>\s*/u, '')
+            .replace(/\s*<\/background_task_callback>\s*$/u, '')
+            .trim()
+        : text
+            .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+            .trimStart()
       const userMsg: UserMessage = {
         id: `msg-u-${entry.id}`,
         entryId: entry.id,
@@ -555,7 +589,7 @@ export function reconstructMessagesFromEntries(
         content: cleanText || text,
         attachments: attachments.length > 0 ? attachments : undefined,
         createdAt: ts,
-        deliveryMode: 'normal'
+        deliveryMode: isBgCallback ? 'background_task' : 'normal'
       }
       messages.push(userMsg)
       continue
@@ -696,6 +730,15 @@ export function loadPersistedSessionSnapshot(
   }
 }
 
+interface PendingQueueEntry {
+  id: string
+  mode: 'steer' | 'follow_up'
+  content: string
+  fullText: string
+  attachments?: Attachment[]
+  createdAt: number
+}
+
 export class PiSessionHandle {
   private unsubscribe?: () => void
   private activeMessageId: string | null = null
@@ -707,6 +750,12 @@ export class PiSessionHandle {
   private toolBlockIds = new Map<string, string>()
   private hadError = false
   private wasAborted = false
+  private pendingSteers: PendingQueueEntry[] = []
+  private pendingFollowUps: PendingQueueEntry[] = []
+  private deliveringFollowUps: PendingQueueEntry[] = []
+  private lastSdkSteeringCount = 0
+  private lastSdkFollowUpCount = 0
+  private isUpdatingQueue = false
 
   private constructor(
     private readonly id: string,
@@ -872,6 +921,28 @@ export class PiSessionHandle {
     }
   }
 
+  private toQueuedMessage(entry: PendingQueueEntry): QueuedMessage {
+    return {
+      id: entry.id,
+      mode: 'follow_up',
+      content: entry.content,
+      attachments: entry.attachments?.length ? entry.attachments : undefined,
+      createdAt: entry.createdAt
+    }
+  }
+
+  getQueuedMessages(): QueuedMessage[] {
+    return this.pendingFollowUps.map((entry) => this.toQueuedMessage(entry))
+  }
+
+  private emitQueueState(): void {
+    this.callbacks.onEvent({
+      type: 'session.queue',
+      sessionId: this.id,
+      queue: this.getQueuedMessages()
+    })
+  }
+
   async prompt(text: string, attachments?: Attachment[]): Promise<void> {
     const { images, fileNotes } = parseAttachments(attachments)
     const fullText =
@@ -882,28 +953,134 @@ export class PiSessionHandle {
     })
   }
 
-  async steer(text: string): Promise<void> {
-    await this.session.steer(text, undefined, { source: 'rpc' })
-  }
-
-  async followUp(text: string, attachments?: Attachment[]): Promise<void> {
+  async steer(text: string, attachments?: Attachment[]): Promise<void> {
     const { images, fileNotes } = parseAttachments(attachments)
     const fullText =
       fileNotes.length > 0 ? `${text}\n\n${fileNotes.join('\n')}` : text
-    await this.session.followUp(
+    const entry: PendingQueueEntry = {
+      id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      mode: 'steer',
+      content: text,
       fullText,
-      images.length > 0 ? images : undefined,
-      { source: 'rpc' }
-    )
+      attachments: attachments?.length ? attachments : undefined,
+      createdAt: Date.now()
+    }
+    this.pendingSteers.push(entry)
+    try {
+      const disposition = await this.session.steer(
+        fullText,
+        images.length > 0 ? images : undefined,
+        { source: 'rpc' }
+      )
+      if (disposition !== 'queued') {
+        const idx = this.pendingSteers.findIndex((item) => item.id === entry.id)
+        if (idx !== -1) this.pendingSteers.splice(idx, 1)
+      }
+    } catch (err) {
+      const idx = this.pendingSteers.findIndex((item) => item.id === entry.id)
+      if (idx !== -1) this.pendingSteers.splice(idx, 1)
+      throw err
+    }
+  }
+
+  async followUp(
+    text: string,
+    attachments?: Attachment[]
+  ): Promise<QueuedMessage | null> {
+    const { images, fileNotes } = parseAttachments(attachments)
+    const fullText =
+      fileNotes.length > 0 ? `${text}\n\n${fileNotes.join('\n')}` : text
+    const cleanDisplay = text
+      .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+      .trimStart()
+    const entry: PendingQueueEntry = {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      mode: 'follow_up',
+      content: cleanDisplay || text,
+      fullText,
+      attachments: attachments?.length ? attachments : undefined,
+      createdAt: Date.now()
+    }
+    this.pendingFollowUps.push(entry)
+    try {
+      const disposition = await this.session.followUp(
+        fullText,
+        images.length > 0 ? images : undefined,
+        { source: 'rpc' }
+      )
+      if (disposition !== 'queued') {
+        const idx = this.pendingFollowUps.findIndex((item) => item.id === entry.id)
+        if (idx !== -1) this.pendingFollowUps.splice(idx, 1)
+        this.emitQueueState()
+        return null
+      }
+      this.emitQueueState()
+      return this.toQueuedMessage(entry)
+    } catch (err) {
+      const idx = this.pendingFollowUps.findIndex((item) => item.id === entry.id)
+      if (idx !== -1) this.pendingFollowUps.splice(idx, 1)
+      this.emitQueueState()
+      throw err
+    }
+  }
+
+  async removeQueuedMessage(queueId: string): Promise<QueuedMessage | null> {
+    const idx = this.pendingFollowUps.findIndex((item) => item.id === queueId)
+    if (idx === -1) return null
+    const [removed] = this.pendingFollowUps.splice(idx, 1)
+    await this.rebuildSdkQueues()
+    this.emitQueueState()
+    return this.toQueuedMessage(removed)
+  }
+
+  private async rebuildSdkQueues(): Promise<void> {
+    this.isUpdatingQueue = true
+    try {
+      this.session.clearQueue()
+      this.lastSdkSteeringCount = 0
+      this.lastSdkFollowUpCount = 0
+      for (const s of this.pendingSteers) {
+        const { images } = parseAttachments(s.attachments)
+        await this.session.steer(
+          s.fullText,
+          images.length > 0 ? images : undefined,
+          { source: 'rpc' }
+        )
+      }
+      for (const f of this.pendingFollowUps) {
+        const { images } = parseAttachments(f.attachments)
+        await this.session.followUp(
+          f.fullText,
+          images.length > 0 ? images : undefined,
+          { source: 'rpc' }
+        )
+      }
+      this.lastSdkSteeringCount = this.session.getSteeringMessages().length
+      this.lastSdkFollowUpCount = this.session.getFollowUpMessages().length
+    } finally {
+      this.isUpdatingQueue = false
+    }
   }
 
   async abort(): Promise<void> {
     this.wasAborted = true
+    this.clearQueue()
     await this.session.abort()
   }
 
   clearQueue(): void {
-    this.session.clearQueue()
+    this.isUpdatingQueue = true
+    try {
+      this.session.clearQueue()
+      this.pendingSteers = []
+      this.pendingFollowUps = []
+      this.deliveringFollowUps = []
+      this.lastSdkSteeringCount = 0
+      this.lastSdkFollowUpCount = 0
+    } finally {
+      this.isUpdatingQueue = false
+    }
+    this.emitQueueState()
   }
 
   findUserMessageEntry(opts: {
@@ -1221,6 +1398,113 @@ export class PiSessionHandle {
     await this.session.reload()
   }
 
+  getCallableToolNames(): string[] {
+    return this.session.agent.state.tools.map((tool) => tool.name)
+  }
+
+  validateToolForDirectExecution(
+    toolName: string,
+    rawArgs: Record<string, unknown>
+  ): { ok: true; preparedArgs: Record<string, unknown> } | { ok: false; error: string } {
+    const tool = this.session.agent.state.tools.find((t) => t.name === toolName)
+    if (!tool) {
+      return {
+        ok: false,
+        error: `未找到名为 "${toolName}" 的可用工具。当前可用工具：${this.getCallableToolNames().join(', ') || '(无)'}`
+      }
+    }
+    let prepared: unknown = rawArgs
+    if (typeof tool.prepareArguments === 'function') {
+      try {
+        prepared = tool.prepareArguments(rawArgs)
+      } catch (err) {
+        return {
+          ok: false,
+          error: `工具 "${toolName}" 参数预处理失败：${err instanceof Error ? err.message : String(err)}`
+        }
+      }
+    }
+    if (!prepared || typeof prepared !== 'object' || Array.isArray(prepared)) {
+      return {
+        ok: false,
+        error: `工具 "${toolName}" 的 args 必须是 JSON 对象。`
+      }
+    }
+    const preparedObj = prepared as Record<string, unknown>
+    const schema = tool.parameters as
+      | { required?: string[]; properties?: Record<string, unknown> }
+      | undefined
+    if (Array.isArray(schema?.required)) {
+      const missing = schema.required.filter(
+        (key) => preparedObj[key] === undefined || preparedObj[key] === null
+      )
+      if (missing.length > 0) {
+        return {
+          ok: false,
+          error: `工具 "${toolName}" 缺少必填参数：${missing.join(', ')}`
+        }
+      }
+    }
+    return { ok: true, preparedArgs: preparedObj }
+  }
+
+  async executeToolDirect(
+    toolName: string,
+    rawArgs: Record<string, unknown>,
+    opts: {
+      toolCallId: string
+      signal?: AbortSignal
+      onProgress?: (text: string) => void
+    }
+  ): Promise<DirectToolExecutionResult> {
+    const validation = this.validateToolForDirectExecution(toolName, rawArgs)
+    if (!validation.ok) {
+      return {
+        text: validation.error,
+        isError: true
+      }
+    }
+    const tool = this.session.agent.state.tools.find((t) => t.name === toolName)
+    if (!tool) {
+      return {
+        text: `未找到名为 "${toolName}" 的可用工具。`,
+        isError: true
+      }
+    }
+
+    try {
+      const result = await tool.execute(
+        opts.toolCallId,
+        validation.preparedArgs,
+        opts.signal,
+        (partialResult) => {
+          if (!opts.onProgress) return
+          const { text } = extractToolResultText(partialResult)
+          opts.onProgress(text)
+        }
+      )
+      const { text } = extractToolResultText(result)
+      const images = extractImagesFromContent(result?.content)
+      return {
+        text,
+        images: images.length > 0 ? images : undefined,
+        details: result?.details,
+        isError: result?.isError === true
+      }
+    } catch (err) {
+      return {
+        text: err instanceof Error ? err.message : String(err),
+        isError: true
+      }
+    }
+  }
+
+  async continueIfQueued(): Promise<void> {
+    if (!this.session.isStreaming && this.session.agent.hasQueuedMessages()) {
+      await this.session.agent.continue()
+    }
+  }
+
   dispose(): void {
     this.unsubscribe?.()
     this.unsubscribe = undefined
@@ -1260,23 +1544,68 @@ export class PiSessionHandle {
           break
         }
 
+        case 'queue_update': {
+          if (this.isUpdatingQueue) {
+            break
+          }
+          const nextSteerCount = event.steering.length
+          const nextFollowUpCount = event.followUp.length
+
+          const steerDequeued = this.lastSdkSteeringCount - nextSteerCount
+          if (steerDequeued > 0) {
+            this.pendingSteers.splice(
+              0,
+              Math.min(steerDequeued, this.pendingSteers.length)
+            )
+          }
+
+          const followUpDequeued = this.lastSdkFollowUpCount - nextFollowUpCount
+          if (followUpDequeued > 0) {
+            const moved = this.pendingFollowUps.splice(
+              0,
+              Math.min(followUpDequeued, this.pendingFollowUps.length)
+            )
+            this.deliveringFollowUps.push(...moved)
+          }
+
+          this.lastSdkSteeringCount = nextSteerCount
+          this.lastSdkFollowUpCount = nextFollowUpCount
+          break
+        }
+
         case 'message_start': {
           const msg = event.message as unknown as Record<string, unknown>
-          if (
-            msg.role === 'user' &&
-            this.activeMessageId &&
-            this.hasAssistantContentInActiveMessage
-          ) {
-            this.callbacks.onEvent({
-              type: 'turn.end',
-              sessionId: this.id,
-              messageId: this.activeMessageId,
-              reason: 'done'
-            })
-            this.activeMessageId = null
-            this.hasAssistantContentInActiveMessage = false
-            this.blockIdsByIndex.clear()
-            this.toolBlockIds.clear()
+          if (msg.role === 'user') {
+            if (this.activeMessageId && this.hasAssistantContentInActiveMessage) {
+              this.callbacks.onEvent({
+                type: 'turn.end',
+                sessionId: this.id,
+                messageId: this.activeMessageId,
+                reason: 'done'
+              })
+              this.activeMessageId = null
+              this.hasAssistantContentInActiveMessage = false
+              this.blockIdsByIndex.clear()
+              this.toolBlockIds.clear()
+            }
+            if (this.deliveringFollowUps.length > 0) {
+              const delivered = this.deliveringFollowUps.shift()!
+              this.emitQueueState()
+              this.callbacks.onEvent({
+                type: 'message.user',
+                sessionId: this.id,
+                message: {
+                  id: delivered.id,
+                  role: 'user',
+                  content: delivered.content,
+                  attachments: delivered.attachments?.length
+                    ? delivered.attachments
+                    : undefined,
+                  createdAt: delivered.createdAt,
+                  deliveryMode: 'follow_up'
+                }
+              })
+            }
           } else if (msg.role === 'assistant') {
             this.blockIdsByIndex.clear()
             this.ensureActiveMessage()
@@ -1558,6 +1887,14 @@ export class PiSessionHandle {
             status: 'idle',
             statusText: event.aborted || this.wasAborted ? '已中止本次生成' : 'Ready'
           })
+          if (
+            this.pendingFollowUps.length > 0 ||
+            this.pendingSteers.length > 0 ||
+            this.deliveringFollowUps.length > 0 ||
+            this.session.pendingMessageCount > 0
+          ) {
+            this.clearQueue()
+          }
           break
         }
 

@@ -157,6 +157,17 @@ const api: PiDesktopAPI = {
     save: (content) => ipcRenderer.invoke('pi-desktop:instructions:save', content)
   },
 
+  scheduler: {
+    list: () => ipcRenderer.invoke('pi-desktop:scheduler:list'),
+    create: (input) => ipcRenderer.invoke('pi-desktop:scheduler:create', input),
+    update: (taskId, patch) =>
+      ipcRenderer.invoke('pi-desktop:scheduler:update', taskId, patch),
+    delete: (taskId) => ipcRenderer.invoke('pi-desktop:scheduler:delete', taskId),
+    toggle: (taskId, enabled) =>
+      ipcRenderer.invoke('pi-desktop:scheduler:toggle', taskId, enabled),
+    runNow: (taskId) => ipcRenderer.invoke('pi-desktop:scheduler:runNow', taskId)
+  },
+
   fs: {
     listTree: (rootDir, opts) =>
       ipcRenderer.invoke('pi-desktop:fs:listTree', rootDir, opts),

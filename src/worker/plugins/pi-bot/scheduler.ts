@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { matchesCronExpression } from '../../../shared/schedule-utils'
 import type { WorkerPluginContext } from '../../../shared/plugin-types'
 import {
   dmChatId,
@@ -12,58 +13,6 @@ import {
 import type { BotMemoryManager } from './memory-manager'
 import type { PiBotStorage } from './storage'
 import type { BotThreadRuntime } from './thread-runtime'
-
-/**
- * Lightweight 5-field cron matcher: `minute hour dayOfMonth month dayOfWeek`
- * Supports `*`, `* /n`, `a-b`, `a-b/n`, and comma-separated lists.
- */
-export function matchCronField(field: string, value: number, min: number, max: number): boolean {
-  const trimmed = field.trim()
-  if (!trimmed || trimmed === '*') return true
-
-  for (const part of trimmed.split(',')) {
-    const clean = part.trim()
-    if (!clean) continue
-    const [rangePart, stepPart] = clean.split('/')
-    const step = stepPart ? Math.max(1, Number.parseInt(stepPart, 10) || 1) : 1
-
-    if (rangePart === '*') {
-      if ((value - min) % step === 0) return true
-      continue
-    }
-
-    if (rangePart.includes('-')) {
-      const [sStr, eStr] = rangePart.split('-')
-      const start = Math.max(min, Number.parseInt(sStr, 10))
-      const end = Math.min(max, Number.parseInt(eStr, 10))
-      if (!Number.isNaN(start) && !Number.isNaN(end) && value >= start && value <= end) {
-        if ((value - start) % step === 0) return true
-      }
-      continue
-    }
-
-    const num = Number.parseInt(rangePart, 10)
-    if (!Number.isNaN(num) && num === value) return true
-  }
-
-  return false
-}
-
-export function matchesCronExpression(expr: string, date: Date): boolean {
-  const parts = expr.trim().split(/\s+/)
-  if (parts.length !== 5) return false
-  const [minF, hourF, domF, monF, dowF] = parts
-  const dow = date.getDay() // 0-6 (Sunday = 0)
-  const dowMatch =
-    matchCronField(dowF, dow, 0, 7) || (dow === 0 && matchCronField(dowF, 7, 0, 7))
-  return (
-    matchCronField(minF, date.getMinutes(), 0, 59) &&
-    matchCronField(hourF, date.getHours(), 0, 23) &&
-    matchCronField(domF, date.getDate(), 1, 31) &&
-    matchCronField(monF, date.getMonth() + 1, 1, 12) &&
-    dowMatch
-  )
-}
 
 function localDateKey(d = new Date()): string {
   const y = d.getFullYear()

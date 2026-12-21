@@ -29,6 +29,7 @@ export interface IsolatedAppPaths {
   agentDir: string
   appStatePath: string
   settingsPath: string
+  scheduledTasksPath: string
 }
 
 function isDirNonEmpty(dirPath: string): boolean {
@@ -305,7 +306,8 @@ export function resolveAppPaths(): IsolatedAppPaths {
     skillsGeneralDir,
     agentDir,
     appStatePath: join(sessionsDir, 'app-state.json'),
-    settingsPath: join(pluginsDir, 'app-settings.json')
+    settingsPath: join(pluginsDir, 'app-settings.json'),
+    scheduledTasksPath: join(sessionsDir, 'scheduled-tasks.json')
   }
 }
 

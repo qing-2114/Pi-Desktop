@@ -236,6 +236,8 @@ interface AppState {
 
   // Layout & UI State
   activeMainViewId: string | null
+  scheduledTasksOpen: boolean
+  scheduledTasksTab: 'workspace' | 'bots'
   sidebarOpen: boolean
   sidebarWidth: number
   rightDrawerOpen: boolean
@@ -285,6 +287,9 @@ interface AppState {
 
   // Layout actions
   setActiveMainViewId: (viewId: string | null) => void
+  setScheduledTasksOpen: (open: boolean, tab?: 'workspace' | 'bots') => void
+  toggleScheduledTasksOpen: (tab?: 'workspace' | 'bots') => void
+  setScheduledTasksTab: (tab: 'workspace' | 'bots') => void
   setSidebarOpen: (open: boolean) => void
   setSidebarWidth: (width: number) => void
   toggleSidebar: () => void
@@ -428,6 +433,8 @@ export const useAppStore = create<AppState>((set, get) => ({
   activeSessionId: isLive ? '' : MOCK_SESSIONS[0].id,
 
   activeMainViewId: null,
+  scheduledTasksOpen: false,
+  scheduledTasksTab: 'workspace',
   sidebarOpen: true,
   sidebarWidth: loadSharedSidebarWidth(),
   rightDrawerOpen: true,
@@ -1235,6 +1242,22 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return { activeMainViewId }
     }),
+  setScheduledTasksOpen: (open, tab) =>
+    set((s) => ({
+      scheduledTasksOpen: open,
+      scheduledTasksTab: tab ?? s.scheduledTasksTab
+    })),
+  toggleScheduledTasksOpen: (tab) =>
+    set((s) => {
+      if (s.scheduledTasksOpen && (!tab || s.scheduledTasksTab === tab)) {
+        return { scheduledTasksOpen: false }
+      }
+      return {
+        scheduledTasksOpen: true,
+        scheduledTasksTab: tab ?? s.scheduledTasksTab
+      }
+    }),
+  setScheduledTasksTab: (scheduledTasksTab) => set({ scheduledTasksTab }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setSidebarWidth: (rawWidth) => {
     const clamped = Math.min(
@@ -1368,7 +1391,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (!s.unreadSessions[sessionId]) {
         return {
           activeSessionId: sessionId,
-          activeWorkspaceId: session.workspaceId
+          activeWorkspaceId: session.workspaceId,
+          scheduledTasksOpen: false
         }
       }
       const nextUnread = { ...s.unreadSessions }
@@ -1376,7 +1400,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       return {
         activeSessionId: sessionId,
         activeWorkspaceId: session.workspaceId,
-        unreadSessions: nextUnread
+        unreadSessions: nextUnread,
+        scheduledTasksOpen: false
       }
     })
     state.ensureSessionLoaded(sessionId)
@@ -1635,7 +1660,8 @@ export const useAppStore = create<AppState>((set, get) => ({
             sessions: nextSessions,
             loadedSessionIds: nextLoaded,
             activeWorkspaceId: resolvedWsId,
-            activeSessionId: created.id
+            activeSessionId: created.id,
+            scheduledTasksOpen: false
           }
         })
         return created
@@ -1693,7 +1719,8 @@ export const useAppStore = create<AppState>((set, get) => ({
         sessions: nextSessions,
         loadedSessionIds: nextLoaded,
         activeWorkspaceId: resolvedWsId,
-        activeSessionId: newSess.id
+        activeSessionId: newSess.id,
+        scheduledTasksOpen: false
       }
     })
     return newSess
@@ -2091,6 +2118,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       let nextTitle = sess.title
       if (
         (sess.title === '新会话' || sess.messages.length === 0) &&
+        !sess.title.startsWith('[定时]') &&
         message.role === 'user'
       ) {
         const clean = message.content.replace(/\s+/g, ' ').trim()

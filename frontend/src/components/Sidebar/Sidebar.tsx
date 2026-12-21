@@ -27,6 +27,7 @@ import {
 import { createPluginContext } from '@/plugins/context'
 import { getMainViews, getSidebarTopSlots, isPluginEnabled } from '@/plugins/registry'
 import { MainViewSwitcher } from '@/components/Layout/MainViewSwitcher'
+import { ScheduledTasksSidebarEntry } from '@/components/ScheduledTasks/ScheduledTasksSidebarEntry'
 import { closeFileContextMenu } from '@/components/common/FileContextMenu'
 import { closeWorkspaceContextMenu } from '@/components/common/WorkspaceContextMenu'
 import { getDesktopAPI } from '@/services/desktop-client'
@@ -617,6 +618,9 @@ export function Sidebar() {
           <SlotComp ctx={createPluginContext(pluginId)} />
         </div>
       ))}
+
+      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
+      <ScheduledTasksSidebarEntry tab="workspace" />
 
       {/* Scrollable Feishu + Projects + Conversations */}
       <div className="flex-1 overflow-y-auto px-3 pb-3">

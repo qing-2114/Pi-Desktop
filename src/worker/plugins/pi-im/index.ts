@@ -32,6 +32,7 @@ import type {
   WorkerPluginContext
 } from '../../../shared/plugin-types'
 import type { AppEvent } from '../../../shared/protocol'
+import { isScheduledTaskSession } from '../../scheduled-session-registry'
 
 interface StoredPiImConfig {
   appId?: string
@@ -1966,6 +1967,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     reason: 'done' | 'aborted' | 'error'
   ): Promise<void> => {
     if (sessionId.startsWith('pibot-')) return
+    // Workspace scheduled task sessions handle their own Feishu forwarding based on task config
+    if (isScheduledTaskSession(sessionId)) return
 
     const pendingTurn = pendingFeishuTurns.get(sessionId)
     if (pendingTurn) {

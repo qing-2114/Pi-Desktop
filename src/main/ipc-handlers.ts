@@ -18,7 +18,8 @@ import type {
   FetchModelsRequest,
   ImageActionPayload,
   NavigateTreeRequest,
-  SendPromptRequest
+  SendPromptRequest,
+  SetBadgeCountPayload
 } from '../shared/protocol'
 import {
   checkoutGitBranch,
@@ -46,6 +47,8 @@ import type { WorkerHost } from './worker-host'
 
 export interface IpcHandlerCallbacks {
   onThemeChange?: (theme: AppTheme) => void
+  onSettingsChange?: (settings: AppSettings) => void
+  onBadgeCountChange?: (payload: SetBadgeCountPayload) => void
 }
 
 export function registerIpcHandlers(
@@ -72,9 +75,14 @@ export function registerIpcHandlers(
     }
   })
 
-  ipcMain.handle('pi-desktop:app:getSettings', () =>
-    workerHost.call('app.getSettings')
-  )
+  ipcMain.handle('pi-desktop:app:getSettings', async () => {
+    const settings = await workerHost.call<AppSettings>('app.getSettings')
+    if (settings) {
+      workerHost.applyAppSettings(settings)
+      callbacks?.onSettingsChange?.(settings)
+    }
+    return settings
+  })
 
   ipcMain.handle(
     'pi-desktop:app:updateSettings',
@@ -82,7 +90,14 @@ export function registerIpcHandlers(
       if (patch?.theme) {
         callbacks?.onThemeChange?.(patch.theme)
       }
-      return workerHost.call('app.updateSettings', { patch })
+      const updated = await workerHost.call<AppSettings>('app.updateSettings', {
+        patch
+      })
+      if (updated) {
+        workerHost.applyAppSettings(updated)
+        callbacks?.onSettingsChange?.(updated)
+      }
+      return updated
     }
   )
 
@@ -96,6 +111,13 @@ export function registerIpcHandlers(
     'pi-desktop:app:notifyDesktop',
     (_e, payload: DesktopNotificationPayload) => {
       workerHost.showDesktopNotification(payload)
+    }
+  )
+
+  ipcMain.handle(
+    'pi-desktop:app:setBadgeCount',
+    (_e, payload: SetBadgeCountPayload) => {
+      callbacks?.onBadgeCountChange?.(payload)
     }
   )
 

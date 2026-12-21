@@ -1,6 +1,9 @@
 import { Code2 } from 'lucide-react'
 import type { PluginMainViewDefinition } from '@/types/plugin'
-import { useAppStore } from '@/stores/app-store'
+import {
+  computeWorkbenchUnreadCount,
+  useAppStore
+} from '@/stores/app-store'
 
 function TopRightRedDot({ count }: { count: number }) {
   if (count <= 0) return null
@@ -65,20 +68,10 @@ export function MainViewSwitcher({
   const isWorkbench = activeMainViewId === null
 
   // Count unread coding workbench sessions + any session awaiting UI confirmation
-  const workbenchBadgeIds = new Set<string>()
-  for (const [sid, unread] of Object.entries(unreadSessions)) {
-    if (!unread) continue
-    const sess = sessions[sid]
-    if (sess && !sess.archived) {
-      workbenchBadgeIds.add(sid)
-    }
-  }
-  for (const sess of Object.values(sessions)) {
-    if (!sess.archived && sess.pendingUIRequest) {
-      workbenchBadgeIds.add(sess.id)
-    }
-  }
-  const workbenchUnreadCount = workbenchBadgeIds.size
+  const workbenchUnreadCount = computeWorkbenchUnreadCount(
+    unreadSessions,
+    sessions
+  )
 
   return (
     <div

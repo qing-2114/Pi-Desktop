@@ -131,6 +131,12 @@ export interface DesktopNotificationPayload {
   }
 }
 
+export interface SetBadgeCountPayload {
+  count: number
+  /** Pre-rendered 128x128 PNG data URL with top-right unread badge (win32) */
+  iconDataUrl?: string | null
+}
+
 export type GlobalEventPayload =
   | { type: 'session.created'; session: SessionDetail }
   | { type: 'workspace.removed'; workspaceId: string }
@@ -426,6 +432,7 @@ export interface PiDesktopAPI {
     restartWorker(): Promise<void>
     getChangelog(): Promise<ChangelogResult>
     notifyDesktop(payload: DesktopNotificationPayload): Promise<void>
+    setBadgeCount(payload: SetBadgeCountPayload): Promise<void>
     quit(): Promise<void>
     getUpdateState(): Promise<AppUpdateState>
     checkForUpdates(): Promise<AppUpdateState>

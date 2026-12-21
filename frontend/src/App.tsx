@@ -17,6 +17,7 @@ import { ImageLightboxHost } from '@/components/common/ImageLightbox'
 import { WorkspaceContextMenuHost } from '@/components/common/WorkspaceContextMenu'
 import { hasDraggableFiles } from '@/utils/clipboard'
 import { useRightPanelStore } from '@/stores/right-panel-store'
+import { useTaskbarBadgeSync } from '@/hooks/useTaskbarBadgeSync'
 import { getMainViews, isPluginEnabled } from '@/plugins/registry'
 import { createPluginContext } from '@/plugins/context'
 import { useSubagentStore } from '@/plugins/pi-subagent/subagent-store'
@@ -92,6 +93,9 @@ export function App() {
       : null
   const viewedSubagentSession =
     viewedSubagentRun ? (subagentSessionsById[viewedSubagentRun.id] ?? null) : null
+
+  // Keep OS taskbar badge / browser tab title in sync with unread notifications
+  useTaskbarBadgeSync()
 
   // Bootstrap Electron Pi SDK runtime (no-op in pure browser mock preview)
   useEffect(() => {

@@ -492,7 +492,9 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
     const wasAborted = run.aborted
     activeRuns.delete(sessionId)
     run.resolveSettled()
-    useAppStore.getState().completeAssistantTurn(sessionId, messageId)
+    useAppStore
+      .getState()
+      .completeAssistantTurn(sessionId, messageId, wasAborted ? 'aborted' : 'done')
     useAppStore
       .getState()
       .setSessionStatus(

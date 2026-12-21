@@ -528,7 +528,7 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
           : undefined,
       prompt: input.prompt.trim(),
       model: input.model ?? null,
-      thinkingLevel: input.thinkingLevel,
+      thinkingLevel: input.thinkingLevel ?? undefined,
       minScore:
         input.kind === 'proactive'
           ? Math.min(10, Math.max(1, input.minScore ?? config.defaultProactiveMinScore))
@@ -1085,7 +1085,10 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
           prompt: p.patch?.prompt !== undefined ? p.patch.prompt.trim() : cur.prompt,
           targetChatId: p.patch?.targetChatId ?? cur.targetChatId,
           model: p.patch?.model !== undefined ? p.patch.model : cur.model,
-          thinkingLevel: p.patch?.thinkingLevel ?? cur.thinkingLevel,
+          thinkingLevel:
+            p.patch?.thinkingLevel !== undefined
+              ? p.patch.thinkingLevel ?? undefined
+              : cur.thinkingLevel,
           minScore:
             p.patch?.minScore !== undefined
               ? Math.min(10, Math.max(1, p.patch.minScore))

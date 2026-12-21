@@ -11,6 +11,7 @@ import type {
 } from '../shared/scheduled-task-types'
 import type { WorkspaceScheduledTaskStore } from './scheduled-task-store'
 import {
+  isScheduledTaskSession,
   markScheduledTaskSession,
   unmarkScheduledTaskSession
 } from './scheduled-session-registry'
@@ -107,14 +108,14 @@ export class WorkspaceScheduler {
     const targetSessionId =
       sessionMode === 'reuse_session'
         ? patch.targetSessionId !== undefined
-          ? patch.targetSessionId
+          ? patch.targetSessionId?.trim() || undefined
           : cur.targetSessionId
         : undefined
     const model =
       patch.model !== undefined ? patch.model : cur.model ?? null
     const thinkingLevel =
       patch.thinkingLevel !== undefined
-        ? patch.thinkingLevel
+        ? patch.thinkingLevel ?? undefined
         : cur.thinkingLevel
 
     const merged: WorkspaceScheduledTaskInput = {
@@ -227,6 +228,15 @@ export class WorkspaceScheduler {
     ) {
       throw new Error('不支持的会话策略')
     }
+    if (input.sessionMode === 'reuse_session' && input.targetSessionId?.trim()) {
+      const targetSid = input.targetSessionId.trim()
+      if (
+        this.hub.hasSession(targetSid) &&
+        !this.hub.hasSession(targetSid, input.workspaceId.trim())
+      ) {
+        throw new Error('目标固定会话不属于当前所选工作区')
+      }
+    }
   }
 
   private broadcast(): void {
@@ -320,9 +330,12 @@ export class WorkspaceScheduler {
       if (
         task.sessionMode === 'reuse_session' &&
         task.targetSessionId &&
-        this.hub.hasSession(task.targetSessionId)
+        this.hub.hasSession(task.targetSessionId, task.workspaceId)
       ) {
-        if (this.hub.isSessionBusy(task.targetSessionId)) {
+        if (
+          this.hub.isSessionBusy(task.targetSessionId) ||
+          isScheduledTaskSession(task.targetSessionId)
+        ) {
           const summary = '目标会话正忙，本次执行已跳过'
           const updated = this.store.update(taskId, {
             lastRunAt: Date.now(),
@@ -330,7 +343,7 @@ export class WorkspaceScheduler {
             lastSummary: summary
           })
           this.broadcast()
-          if (manualTrigger) {
+          if (!manualTrigger) {
             this.hub.emit({
               type: 'ui.notify',
               level: 'warning',
@@ -341,6 +354,9 @@ export class WorkspaceScheduler {
           return { status: 'skipped', summary, sessionId: task.targetSessionId, task: updated }
         }
         sessionId = task.targetSessionId
+        // Claim synchronously before any await to prevent concurrent tasks sharing targetSessionId
+        scheduledSessionId = sessionId
+        markScheduledTaskSession(sessionId)
       } else {
         const created = await this.hub.createSession({
           workspaceId: task.workspaceId,
@@ -355,13 +371,12 @@ export class WorkspaceScheduler {
         })
         sessionId = created.id
         createdNew = true
+        scheduledSessionId = sessionId
+        markScheduledTaskSession(sessionId)
         if (task.sessionMode === 'reuse_session') {
           this.store.update(taskId, { targetSessionId: sessionId })
         }
       }
-
-      scheduledSessionId = sessionId
-      markScheduledTaskSession(sessionId)
 
       // 2. Apply per-task overrides on reused sessions
       if (!createdNew) {
@@ -413,7 +428,11 @@ export class WorkspaceScheduler {
         lastStatus: status,
         lastSummary: summary
       }
-      if (task.scheduleType === 'once' && status === 'ok') {
+      if (
+        task.scheduleType === 'once' &&
+        status === 'ok' &&
+        (!manualTrigger || (task.runAt !== undefined && finishedAt >= task.runAt))
+      ) {
         finishPatch.enabled = false
       }
       const updated = this.store.update(taskId, finishPatch)
@@ -445,21 +464,18 @@ export class WorkspaceScheduler {
       if (task.forwardToFeishu) {
         this.hub.emit({
           type: 'plugin.event',
-          pluginId: 'pi-bot',
-          event: 'bot.notification',
+          pluginId: 'scheduler',
+          event: 'workspace.notification',
+          sessionId,
           payload: {
             notificationId: `ws-sched-${task.id}-${finishedAt}`,
-            botId: task.id,
-            botName: `${ws.name} · 定时任务`,
-            chatId: `ws-sched:${task.id}`,
-            chatType: 'dm',
-            chatTitle: `${ws.name} · ${task.title}`,
-            kind: 'routine',
-            urgency: status === 'error' ? 'high' : 'normal',
-            title:
-              status === 'ok'
-                ? `定时任务完成 · ${task.title}`
-                : `定时任务异常 · ${task.title}`,
+            taskId: task.id,
+            taskTitle: task.title,
+            workspaceId: task.workspaceId,
+            workspaceName: ws.name,
+            cwd: ws.path,
+            sessionId,
+            status,
             summary,
             forwardToFeishu: true,
             timestamp: finishedAt

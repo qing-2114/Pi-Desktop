@@ -63,7 +63,7 @@ export function BotsWorkspace(_props: { ctx: RendererPluginContext }) {
       />
 
       {scheduledTasksOpen ? (
-        <ScheduledTasksView />
+        <ScheduledTasksView standaloneTopBar />
       ) : (
         <>
           <BotChatPane onEditBot={(bot) => void handleOpenEditBot(bot)} />

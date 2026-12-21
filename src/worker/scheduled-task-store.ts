@@ -103,7 +103,7 @@ export class WorkspaceScheduledTaskStore {
           ? input.targetSessionId?.trim() || undefined
           : undefined,
       model: input.model ? { ...input.model } : null,
-      thinkingLevel: input.thinkingLevel,
+      thinkingLevel: input.thinkingLevel ?? undefined,
       forwardToFeishu: input.forwardToFeishu ?? true,
       createdAt: now,
       updatedAt: now

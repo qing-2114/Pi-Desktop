@@ -310,7 +310,7 @@ export interface BotRoutineCreateInput {
   cronExpr?: string
   prompt: string
   model?: BotModelRef | null
-  thinkingLevel?: ThinkingLevel
+  thinkingLevel?: ThinkingLevel | null
   minScore?: number
   cooldownMinutes?: number
   dailyCap?: number

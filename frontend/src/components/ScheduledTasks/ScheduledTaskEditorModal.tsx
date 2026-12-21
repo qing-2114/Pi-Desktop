@@ -123,7 +123,7 @@ export function ScheduledTaskEditorModal({
   const [prompt, setPrompt] = useState('')
   const [scheduleType, setScheduleType] = useState<WorkspaceScheduleType>('cron')
   const [cronExpr, setCronExpr] = useState('0 9 * * *')
-  const [intervalMinutes, setIntervalMinutes] = useState(60)
+  const [intervalMinutesText, setIntervalMinutesText] = useState('60')
   const [runAtLocal, setRunAtLocal] = useState(() =>
     toDateTimeLocal(Date.now() + 3600_000)
   )
@@ -134,11 +134,22 @@ export function ScheduledTaskEditorModal({
   const [forwardToFeishu, setForwardToFeishu] = useState(true)
   const [botKind, setBotKind] = useState<RoutineKind>('routine')
   const [targetChatId, setTargetChatId] = useState(DEFAULT_CHAT)
-  const [minScore, setMinScore] = useState(7)
-  const [cooldownMinutes, setCooldownMinutes] = useState(120)
-  const [dailyCap, setDailyCap] = useState(4)
+  const [minScoreText, setMinScoreText] = useState('7')
+  const [cooldownMinutesText, setCooldownMinutesText] = useState('120')
+  const [dailyCapText, setDailyCapText] = useState('4')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!target) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) {
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [target, saving, onClose])
 
   useEffect(() => {
     if (!target) return
@@ -153,7 +164,7 @@ export function ScheduledTaskEditorModal({
       setPrompt(t.prompt)
       setScheduleType(t.scheduleType)
       setCronExpr(t.cronExpr ?? '0 9 * * *')
-      setIntervalMinutes(t.intervalMinutes ?? 60)
+      setIntervalMinutesText(String(t.intervalMinutes ?? 60))
       setRunAtLocal(toDateTimeLocal(t.runAt ?? Date.now() + 3600_000))
       setSessionMode(t.sessionMode)
       setTargetSessionId(t.targetSessionId ?? '')
@@ -185,16 +196,16 @@ export function ScheduledTaskEditorModal({
       const rSchedule: RoutineScheduleType = r.scheduleType === 'cron' ? 'cron' : 'interval'
       setScheduleType(rSchedule)
       setCronExpr(r.cronExpr ?? '0 9 * * *')
-      setIntervalMinutes(Math.max(5, r.intervalMinutes ?? 120))
+      setIntervalMinutesText(String(Math.max(5, r.intervalMinutes ?? 120)))
       setBotKind(r.kind)
       setTargetChatId(
         !r.targetChatId || r.targetChatId === dmChatId(r.botId)
           ? DEFAULT_CHAT
           : r.targetChatId
       )
-      setMinScore(r.minScore ?? 7)
-      setCooldownMinutes(r.cooldownMinutes ?? 120)
-      setDailyCap(r.dailyCap ?? 4)
+      setMinScoreText(String(r.minScore ?? 7))
+      setCooldownMinutesText(String(r.cooldownMinutes ?? 120))
+      setDailyCapText(String(r.dailyCap ?? 4))
       setForwardToFeishu(r.forwardToFeishu)
       setThinkingValue(r.thinkingLevel ?? DEFAULT_THINKING)
       const matchedModel = r.model
@@ -221,7 +232,7 @@ export function ScheduledTaskEditorModal({
     setPrompt('')
     setScheduleType('cron')
     setCronExpr('0 9 * * *')
-    setIntervalMinutes(target.scope === 'bot' ? 120 : 60)
+    setIntervalMinutesText(target.scope === 'bot' ? '120' : '60')
     setRunAtLocal(toDateTimeLocal(Date.now() + 3600_000))
     setSessionMode('new_session')
     setTargetSessionId('')
@@ -230,9 +241,9 @@ export function ScheduledTaskEditorModal({
     setForwardToFeishu(true)
     setBotKind('routine')
     setTargetChatId(DEFAULT_CHAT)
-    setMinScore(7)
-    setCooldownMinutes(120)
-    setDailyCap(4)
+    setMinScoreText('7')
+    setCooldownMinutesText('120')
+    setDailyCapText('4')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target])
 
@@ -314,6 +325,7 @@ export function ScheduledTaskEditorModal({
     effectiveScope === 'bot' ? ['cron', 'interval'] : ['cron', 'interval', 'once']
 
   const minIntervalMinutes = effectiveScope === 'bot' ? 5 : 1
+  const parsedIntervalMinutes = Number.parseInt(intervalMinutesText.trim(), 10)
 
   const schedulePreview = useMemo(() => {
     if (scheduleType === 'cron') {
@@ -323,16 +335,22 @@ export function ScheduledTaskEditorModal({
       return formatScheduleHumanReadable({ scheduleType: 'cron', cronExpr })
     }
     if (scheduleType === 'interval') {
+      if (
+        !Number.isFinite(parsedIntervalMinutes) ||
+        parsedIntervalMinutes < minIntervalMinutes
+      ) {
+        return `请输入不小于 ${minIntervalMinutes} 的整数分钟`
+      }
       return formatScheduleHumanReadable({
         scheduleType: 'interval',
-        intervalMinutes
+        intervalMinutes: parsedIntervalMinutes
       })
     }
     const ts = fromDateTimeLocal(runAtLocal)
     if (!ts) return '请选择单次触发时间'
     const next = ts > Date.now() ? formatRelativeScheduleTime(ts) : '已到期'
     return `${formatScheduleHumanReadable({ scheduleType: 'once', runAt: ts })}（${next}）`
-  }, [scheduleType, cronExpr, intervalMinutes, runAtLocal])
+  }, [scheduleType, cronExpr, parsedIntervalMinutes, minIntervalMinutes, runAtLocal])
 
   if (!target) return null
 
@@ -360,13 +378,31 @@ export function ScheduledTaskEditorModal({
     }
     if (scheduleType === 'interval') {
       if (
-        !Number.isFinite(intervalMinutes) ||
-        intervalMinutes < minIntervalMinutes
+        !Number.isFinite(parsedIntervalMinutes) ||
+        parsedIntervalMinutes < minIntervalMinutes
       ) {
         setError(`间隔时间需为不小于 ${minIntervalMinutes} 的整数分钟`)
         return
       }
     }
+    const resolvedIntervalMinutes = Math.max(
+      minIntervalMinutes,
+      Number.isFinite(parsedIntervalMinutes)
+        ? Math.round(parsedIntervalMinutes)
+        : minIntervalMinutes
+    )
+    const resolvedMinScore = Math.min(
+      10,
+      Math.max(1, Number.parseInt(minScoreText.trim(), 10) || 7)
+    )
+    const resolvedCooldownMinutes = Math.max(
+      5,
+      Number.parseInt(cooldownMinutesText.trim(), 10) || 120
+    )
+    const resolvedDailyCap = Math.max(
+      1,
+      Number.parseInt(dailyCapText.trim(), 10) || 4
+    )
     const runAtTs =
       scheduleType === 'once' ? fromDateTimeLocal(runAtLocal) : undefined
     if (scheduleType === 'once' && !runAtTs) {
@@ -380,9 +416,9 @@ export function ScheduledTaskEditorModal({
             (m) => encodeModelValue(m.providerId ?? m.provider, m.id) === modelValue
           )
         : undefined
-    const thinkingLevel =
+    const thinkingLevel: ThinkingLevel | null =
       thinkingValue === DEFAULT_THINKING
-        ? undefined
+        ? null
         : (thinkingValue as ThinkingLevel)
 
     setSaving(true)
@@ -400,11 +436,13 @@ export function ScheduledTaskEditorModal({
           scheduleType,
           cronExpr: scheduleType === 'cron' ? cronExpr.trim() : undefined,
           intervalMinutes:
-            scheduleType === 'interval' ? Math.round(intervalMinutes) : undefined,
+            scheduleType === 'interval' ? resolvedIntervalMinutes : undefined,
           runAt: scheduleType === 'once' ? runAtTs : undefined,
           sessionMode,
           targetSessionId:
-            sessionMode === 'reuse_session' ? targetSessionId.trim() || undefined : undefined,
+            sessionMode === 'reuse_session'
+              ? targetSessionId.trim() || null
+              : null,
           model: pickedModel
             ? {
                 provider: pickedModel.providerId ?? pickedModel.provider,
@@ -445,15 +483,16 @@ export function ScheduledTaskEditorModal({
         cronExpr: botScheduleType === 'cron' ? cronExpr.trim() : undefined,
         intervalMinutes:
           botScheduleType === 'interval'
-            ? Math.max(5, Math.round(intervalMinutes))
+            ? Math.max(5, resolvedIntervalMinutes)
             : undefined,
         prompt: prompt.trim(),
         targetChatId: chatId,
         model: botModel,
         thinkingLevel,
-        minScore: botKind === 'proactive' ? minScore : undefined,
-        cooldownMinutes: botKind === 'proactive' ? cooldownMinutes : undefined,
-        dailyCap: botKind === 'proactive' ? dailyCap : undefined,
+        minScore: botKind === 'proactive' ? resolvedMinScore : undefined,
+        cooldownMinutes:
+          botKind === 'proactive' ? resolvedCooldownMinutes : undefined,
+        dailyCap: botKind === 'proactive' ? resolvedDailyCap : undefined,
         forwardToFeishu
       }
       const result = editingRoutine
@@ -511,9 +550,6 @@ export function ScheduledTaskEditorModal({
                     type="button"
                     onClick={() => {
                       setScope('workspace')
-                      if (scheduleType === 'once' && scope === 'bot') {
-                        setScheduleType('interval')
-                      }
                     }}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
                       effectiveScope === 'workspace'
@@ -529,6 +565,10 @@ export function ScheduledTaskEditorModal({
                     onClick={() => {
                       setScope('bot')
                       if (scheduleType === 'once') setScheduleType('cron')
+                      const parsed = Number.parseInt(intervalMinutesText.trim(), 10)
+                      if (!Number.isFinite(parsed) || parsed < 5) {
+                        setIntervalMinutesText('5')
+                      }
                     }}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium transition-colors ${
                       effectiveScope === 'bot'
@@ -551,7 +591,10 @@ export function ScheduledTaskEditorModal({
                 <CustomSelect
                   value={workspaceId}
                   options={workspaceOptions}
-                  onChange={setWorkspaceId}
+                  onChange={(nextWorkspaceId) => {
+                    setWorkspaceId(nextWorkspaceId)
+                    setTargetSessionId('')
+                  }}
                   disabled={Boolean(editingTask)}
                   className="w-full"
                 />
@@ -622,12 +665,15 @@ export function ScheduledTaskEditorModal({
                         type="number"
                         min={1}
                         max={10}
-                        value={minScore}
-                        onChange={(e) =>
-                          setMinScore(
-                            Math.min(10, Math.max(1, Number(e.target.value) || 7))
+                        value={minScoreText}
+                        onChange={(e) => setMinScoreText(e.target.value)}
+                        onBlur={() => {
+                          const v = Math.min(
+                            10,
+                            Math.max(1, Number.parseInt(minScoreText.trim(), 10) || 7)
                           )
-                        }
+                          setMinScoreText(String(v))
+                        }}
                         className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs"
                       />
                     </div>
@@ -638,10 +684,15 @@ export function ScheduledTaskEditorModal({
                       <input
                         type="number"
                         min={5}
-                        value={cooldownMinutes}
-                        onChange={(e) =>
-                          setCooldownMinutes(Math.max(5, Number(e.target.value) || 120))
-                        }
+                        value={cooldownMinutesText}
+                        onChange={(e) => setCooldownMinutesText(e.target.value)}
+                        onBlur={() => {
+                          const v = Math.max(
+                            5,
+                            Number.parseInt(cooldownMinutesText.trim(), 10) || 120
+                          )
+                          setCooldownMinutesText(String(v))
+                        }}
                         className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs"
                       />
                     </div>
@@ -652,10 +703,15 @@ export function ScheduledTaskEditorModal({
                       <input
                         type="number"
                         min={1}
-                        value={dailyCap}
-                        onChange={(e) =>
-                          setDailyCap(Math.max(1, Number(e.target.value) || 4))
-                        }
+                        value={dailyCapText}
+                        onChange={(e) => setDailyCapText(e.target.value)}
+                        onBlur={() => {
+                          const v = Math.max(
+                            1,
+                            Number.parseInt(dailyCapText.trim(), 10) || 4
+                          )
+                          setDailyCapText(String(v))
+                        }}
                         className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1.5 text-xs"
                       />
                     </div>
@@ -696,7 +752,11 @@ export function ScheduledTaskEditorModal({
                   onClick={() => {
                     setScheduleType(st)
                     if (st === 'interval' && effectiveScope === 'bot') {
-                      setIntervalMinutes(Math.max(5, intervalMinutes))
+                      const next = Math.max(
+                        5,
+                        Number.isFinite(parsedIntervalMinutes) ? parsedIntervalMinutes : 5
+                      )
+                      setIntervalMinutesText(String(next))
                     }
                   }}
                   className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
@@ -769,9 +829,9 @@ export function ScheduledTaskEditorModal({
                     <button
                       key={preset.minutes}
                       type="button"
-                      onClick={() => setIntervalMinutes(preset.minutes)}
+                      onClick={() => setIntervalMinutesText(String(preset.minutes))}
                       className={`rounded-full border px-2.5 py-1 text-[10.5px] font-medium transition-colors ${
-                        intervalMinutes === preset.minutes
+                        parsedIntervalMinutes === preset.minutes
                           ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'
                           : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
                       }`}
@@ -786,12 +846,16 @@ export function ScheduledTaskEditorModal({
                     <input
                       type="number"
                       min={minIntervalMinutes}
-                      value={intervalMinutes}
-                      onChange={(e) =>
-                        setIntervalMinutes(
-                          Math.max(minIntervalMinutes, Number(e.target.value) || minIntervalMinutes)
+                      value={intervalMinutesText}
+                      onChange={(e) => setIntervalMinutesText(e.target.value)}
+                      onBlur={() => {
+                        const v = Math.max(
+                          minIntervalMinutes,
+                          Number.parseInt(intervalMinutesText.trim(), 10) ||
+                            minIntervalMinutes
                         )
-                      }
+                        setIntervalMinutesText(String(v))
+                      }}
                       className={`w-28 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2 text-xs text-[var(--text-primary)] focus:border-[var(--accent)] focus:outline-none`}
                     />
                     <span className="shrink-0 text-[11px] text-[var(--text-muted)]">

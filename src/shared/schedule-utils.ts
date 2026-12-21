@@ -13,9 +13,18 @@ export interface ScheduleSpec {
   lastRunAt?: number
 }
 
+const DIGITS_RE = /^\d+$/
+
+function parseStrictInt(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!DIGITS_RE.test(trimmed)) return null
+  const n = Number.parseInt(trimmed, 10)
+  return Number.isSafeInteger(n) ? n : null
+}
+
 /**
  * Lightweight 5-field cron matcher: `minute hour dayOfMonth month dayOfWeek`
- * Supports `*`, `* /n`, `a-b`, `a-b/n`, and comma-separated lists.
+ * Supports `*`, `* /n`, `a`, `a/n`, `a-b`, `a-b/n`, and comma-separated lists.
  */
 export function matchCronField(
   field: string,
@@ -29,8 +38,15 @@ export function matchCronField(
   for (const part of trimmed.split(',')) {
     const clean = part.trim()
     if (!clean) continue
-    const [rangePart, stepPart] = clean.split('/')
-    const step = stepPart ? Math.max(1, Number.parseInt(stepPart, 10) || 1) : 1
+    const segments = clean.split('/')
+    if (segments.length > 2) continue
+    const [rangePart, stepPart] = segments
+    let step = 1
+    if (stepPart !== undefined) {
+      const parsedStep = parseStrictInt(stepPart)
+      if (parsedStep === null || parsedStep < 1) continue
+      step = parsedStep
+    }
 
     if (rangePart === '*') {
       if ((value - min) % step === 0) return true
@@ -38,17 +54,26 @@ export function matchCronField(
     }
 
     if (rangePart.includes('-')) {
-      const [sStr, eStr] = rangePart.split('-')
-      const start = Math.max(min, Number.parseInt(sStr, 10))
-      const end = Math.min(max, Number.parseInt(eStr, 10))
-      if (!Number.isNaN(start) && !Number.isNaN(end) && value >= start && value <= end) {
+      const bounds = rangePart.split('-')
+      if (bounds.length !== 2) continue
+      const parsedStart = parseStrictInt(bounds[0])
+      const parsedEnd = parseStrictInt(bounds[1])
+      if (parsedStart === null || parsedEnd === null) continue
+      const start = Math.max(min, parsedStart)
+      const end = Math.min(max, parsedEnd)
+      if (start <= end && value >= start && value <= end) {
         if ((value - start) % step === 0) return true
       }
       continue
     }
 
-    const num = Number.parseInt(rangePart, 10)
-    if (!Number.isNaN(num) && num === value) return true
+    const num = parseStrictInt(rangePart)
+    if (num === null || num < min || num > max) continue
+    if (stepPart !== undefined) {
+      if (value >= num && value <= max && (value - num) % step === 0) return true
+    } else if (num === value) {
+      return true
+    }
   }
 
   return false
@@ -81,21 +106,21 @@ function isValidCronField(field: string, min: number, max: number): boolean {
     if (segments.length > 2) return false
     const [rangePart, stepPart] = segments
     if (stepPart !== undefined) {
-      const step = Number(stepPart)
-      if (!Number.isInteger(step) || step < 1) return false
+      const step = parseStrictInt(stepPart)
+      if (step === null || step < 1) return false
     }
     if (rangePart === '*') continue
     if (rangePart.includes('-')) {
       const bounds = rangePart.split('-')
       if (bounds.length !== 2) return false
-      const start = Number(bounds[0])
-      const end = Number(bounds[1])
-      if (!Number.isInteger(start) || !Number.isInteger(end)) return false
+      const start = parseStrictInt(bounds[0])
+      const end = parseStrictInt(bounds[1])
+      if (start === null || end === null) return false
       if (start < min || end > max || start > end) return false
       continue
     }
-    const value = Number(rangePart)
-    if (!Number.isInteger(value) || value < min || value > max) return false
+    const value = parseStrictInt(rangePart)
+    if (value === null || value < min || value > max) return false
   }
   return true
 }
@@ -117,9 +142,26 @@ export function isValidCronExpression(expr: string): boolean {
   return true
 }
 
+function buildFieldLookup(field: string, min: number, max: number): boolean[] {
+  const table = new Array<boolean>(max + 1).fill(false)
+  for (let v = min; v <= max; v++) {
+    if (matchCronField(field, v, min, max)) {
+      table[v] = true
+    }
+  }
+  return table
+}
+
+function findNextTrue(table: boolean[], from: number, max: number): number {
+  for (let v = from; v <= max; v++) {
+    if (table[v]) return v
+  }
+  return -1
+}
+
 /**
  * Compute the next scheduled run timestamp (ms) for a schedule spec.
- * Returns null when the schedule can never fire again (invalid cron / finished once task).
+ * Returns null when the schedule can never fire again (invalid cron / impossible date / finished once task).
  */
 export function computeNextRunAt(
   schedule: ScheduleSpec,
@@ -149,16 +191,78 @@ export function computeNextRunAt(
   const expr = schedule.cronExpr?.trim()
   if (!expr || !isValidCronExpression(expr)) return null
 
+  const [minF, hourF, domF, monF, dowF] = expr.split(/\s+/)
+  const minutes = buildFieldLookup(minF, 0, 59)
+  const hours = buildFieldLookup(hourF, 0, 23)
+  const doms = buildFieldLookup(domF, 1, 31)
+  const months = buildFieldLookup(monF, 1, 12)
+  const rawDows = buildFieldLookup(dowF, 0, 7)
+  const dows = new Array<boolean>(7).fill(false)
+  for (let d = 0; d <= 6; d++) {
+    dows[d] = rawDows[d] || (d === 0 && rawDows[7])
+  }
+
+  if (
+    findNextTrue(minutes, 0, 59) === -1 ||
+    findNextTrue(hours, 0, 23) === -1 ||
+    findNextTrue(doms, 1, 31) === -1 ||
+    findNextTrue(months, 1, 12) === -1 ||
+    findNextTrue(dows, 0, 6) === -1
+  ) {
+    return null
+  }
+
   const cursor = new Date(fromMs)
   cursor.setSeconds(0, 0)
   cursor.setMinutes(cursor.getMinutes() + 1)
-  const limit = fromMs + 400 * 24 * 60 * 60 * 1000
-  while (cursor.getTime() <= limit) {
-    if (matchesCronExpression(expr, cursor)) {
-      return cursor.getTime()
+
+  // Scan up to 8 years ahead so Feb 29 leap-day expressions resolve cleanly while
+  // skipping non-matching months/days/hours directly in O(1) time.
+  const maxYear = cursor.getFullYear() + 8
+  let safetySteps = 0
+
+  while (cursor.getFullYear() <= maxYear && ++safetySteps <= 20_000) {
+    const mon = cursor.getMonth() + 1
+    if (!months[mon]) {
+      cursor.setMonth(cursor.getMonth() + 1, 1)
+      cursor.setHours(0, 0, 0, 0)
+      continue
     }
-    cursor.setMinutes(cursor.getMinutes() + 1)
+
+    const dom = cursor.getDate()
+    const dow = cursor.getDay()
+    if (!doms[dom] || !dows[dow]) {
+      cursor.setDate(dom + 1)
+      cursor.setHours(0, 0, 0, 0)
+      continue
+    }
+
+    const hour = cursor.getHours()
+    if (!hours[hour]) {
+      const nextHour = findNextTrue(hours, hour + 1, 23)
+      if (nextHour !== -1) {
+        cursor.setHours(nextHour, 0, 0, 0)
+      } else {
+        cursor.setDate(dom + 1)
+        cursor.setHours(0, 0, 0, 0)
+      }
+      continue
+    }
+
+    const min = cursor.getMinutes()
+    if (!minutes[min]) {
+      const nextMin = findNextTrue(minutes, min + 1, 59)
+      if (nextMin !== -1) {
+        cursor.setMinutes(nextMin, 0, 0)
+      } else {
+        cursor.setHours(hour + 1, 0, 0, 0)
+      }
+      continue
+    }
+
+    return cursor.getTime()
   }
+
   return null
 }
 
@@ -198,28 +302,40 @@ function weekdayName(day: number): string {
 function describeDowField(dowF: string): string | null {
   const trimmed = dowF.trim()
   if (trimmed === '*') return null
+  if (trimmed.includes('/')) return null
   if (trimmed === '1-5') return '工作日'
-  if (trimmed === '0,6' || trimmed === '6,0') return '周末'
+  if (trimmed === '0,6' || trimmed === '6,0' || trimmed === '6,7' || trimmed === '7,6') {
+    return '周末'
+  }
   if (trimmed === '0' || trimmed === '7') return '每周日'
   if (trimmed.includes(',')) {
-    const days = trimmed.split(',').map((v) => Number.parseInt(v, 10))
-    if (days.some((d) => Number.isNaN(d))) return null
+    const rawParts = trimmed.split(',')
+    const days: number[] = []
+    for (const part of rawParts) {
+      const parsed = parseStrictInt(part)
+      if (parsed === null || parsed < 0 || parsed > 7) return null
+      days.push(parsed)
+    }
+    if (days.length === 0) return null
     if (days.every((d) => d === 0 || d === 6 || d === 7)) return '周末'
     return days.map((d) => weekdayName(d)).join('、')
   }
   if (trimmed.includes('-')) {
-    const [s, e] = trimmed.split('-').map((v) => Number.parseInt(v, 10))
-    if (Number.isNaN(s) || Number.isNaN(e)) return null
+    const bounds = trimmed.split('-')
+    if (bounds.length !== 2) return null
+    const s = parseStrictInt(bounds[0])
+    const e = parseStrictInt(bounds[1])
+    if (s === null || e === null || s < 0 || e > 7 || s > e) return null
     return `每${weekdayName(s)}至${weekdayName(e)}`
   }
-  const num = Number.parseInt(trimmed, 10)
-  if (Number.isNaN(num) || num < 0 || num > 7) return null
+  const num = parseStrictInt(trimmed)
+  if (num === null || num < 0 || num > 7) return null
   return `每${weekdayName(num)}`
 }
 
 /**
  * Human readable Chinese description for a schedule, e.g.
- * `每天 09:00`, `工作日 18:30`, `每 30 分钟`, `单次 2025-01-01 09:00`.
+ * `每天 09:00`, `工作日 18:30`, `每 30 分钟`, `单次 · 2025-01-01 09:00`.
  */
 export function formatScheduleHumanReadable(schedule: ScheduleSpec): string {
   if (schedule.scheduleType === 'once') {
@@ -248,15 +364,15 @@ export function formatScheduleHumanReadable(schedule: ScheduleSpec): string {
 
   // Step minutes (*/N * * * *)
   if (minF.startsWith('*/') && hourF === '*' && allDates && dowF === '*') {
-    const step = Number.parseInt(minF.slice(2), 10)
-    if (step >= 1) return `每 ${step} 分钟`
+    const step = parseStrictInt(minF.slice(2))
+    if (step !== null && step >= 1) return `每 ${step} 分钟`
   }
 
   // Step hours (M */N * * *)
   if (hourF.startsWith('*/') && allDates && dowF === '*') {
-    const step = Number.parseInt(hourF.slice(2), 10)
-    const m = Number.parseInt(minF, 10)
-    if (step >= 1 && !Number.isNaN(m)) {
+    const step = parseStrictInt(hourF.slice(2))
+    const m = parseStrictInt(minF)
+    if (step !== null && step >= 1 && m !== null) {
       return m === 0 ? `每 ${step} 小时整点` : `每 ${step} 小时第 ${m} 分`
     }
   }
@@ -264,13 +380,13 @@ export function formatScheduleHumanReadable(schedule: ScheduleSpec): string {
   // Hourly (M * * * *)
   if (hourF === '*' && allDates && dowF === '*') {
     if (minF === '*') return '每分钟'
-    const m = Number.parseInt(minF, 10)
-    if (!Number.isNaN(m)) return m === 0 ? '每小时整点' : `每小时第 ${m} 分`
+    const m = parseStrictInt(minF)
+    if (m !== null) return m === 0 ? '每小时整点' : `每小时第 ${m} 分`
   }
 
-  const minute = Number.parseInt(minF, 10)
-  const hour = Number.parseInt(hourF, 10)
-  if (Number.isNaN(minute) || Number.isNaN(hour)) return `自定义 Cron ${expr}`
+  const minute = parseStrictInt(minF)
+  const hour = parseStrictInt(hourF)
+  if (minute === null || hour === null) return `自定义 Cron ${expr}`
   const time = `${pad2(hour)}:${pad2(minute)}`
 
   // Daily / weekly
@@ -283,15 +399,15 @@ export function formatScheduleHumanReadable(schedule: ScheduleSpec): string {
 
   // Monthly (M H D * *)
   if (monF === '*' && dowF === '*') {
-    const dom = Number.parseInt(domF, 10)
-    if (!Number.isNaN(dom)) return `每月 ${dom} 日 ${time}`
+    const dom = parseStrictInt(domF)
+    if (dom !== null) return `每月 ${dom} 日 ${time}`
   }
 
   // Yearly (M H D Mon *)
   if (dowF === '*') {
-    const dom = Number.parseInt(domF, 10)
-    const mon = Number.parseInt(monF, 10)
-    if (!Number.isNaN(dom) && !Number.isNaN(mon)) {
+    const dom = parseStrictInt(domF)
+    const mon = parseStrictInt(monF)
+    if (dom !== null && mon !== null) {
       return `每年 ${mon} 月 ${dom} 日 ${time}`
     }
   }

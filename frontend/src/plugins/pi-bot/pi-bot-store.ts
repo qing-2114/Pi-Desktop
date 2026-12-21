@@ -1198,8 +1198,16 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
             : undefined,
         prompt: input.prompt.trim(),
         model: input.model ?? null,
-        thinkingLevel: input.thinkingLevel,
+        thinkingLevel: input.thinkingLevel ?? undefined,
         minScore: input.kind === 'proactive' ? input.minScore ?? 7 : undefined,
+        cooldownMinutes:
+          input.kind === 'proactive'
+            ? Math.max(5, Number(input.cooldownMinutes ?? 120) || 120)
+            : undefined,
+        dailyCap:
+          input.kind === 'proactive'
+            ? Math.max(1, Number(input.dailyCap ?? 4) || 4)
+            : undefined,
         forwardToFeishu: input.forwardToFeishu ?? true,
         createdAt: now,
         updatedAt: now
@@ -1261,8 +1269,19 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
         prompt: patch.prompt !== undefined ? patch.prompt.trim() : cur.prompt,
         targetChatId: patch.targetChatId ?? cur.targetChatId,
         model: patch.model !== undefined ? patch.model : cur.model,
-        thinkingLevel: patch.thinkingLevel ?? cur.thinkingLevel,
+        thinkingLevel:
+          patch.thinkingLevel !== undefined
+            ? patch.thinkingLevel ?? undefined
+            : cur.thinkingLevel,
         minScore: patch.minScore !== undefined ? patch.minScore : cur.minScore,
+        cooldownMinutes:
+          patch.cooldownMinutes !== undefined
+            ? Math.max(5, Number(patch.cooldownMinutes) || 120)
+            : cur.cooldownMinutes,
+        dailyCap:
+          patch.dailyCap !== undefined
+            ? Math.max(1, Number(patch.dailyCap) || 4)
+            : cur.dailyCap,
         forwardToFeishu: patch.forwardToFeishu ?? cur.forwardToFeishu,
         updatedAt: Date.now()
       }

@@ -14,6 +14,7 @@ import type { WorkspaceScheduledTask } from '@shared/scheduled-task-types'
 import { useAppStore } from '@/stores/app-store'
 import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
 import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
+import { isElectronRuntime } from '@/services/desktop-client'
 import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
 import { WorkspaceScheduledTaskList } from './WorkspaceScheduledTaskList'
 import { BotScheduledTaskList } from './BotScheduledTaskList'
@@ -24,7 +25,13 @@ import {
 
 const ALL = '__all__'
 
-export function ScheduledTasksView() {
+export function ScheduledTasksView({
+  standaloneTopBar = false
+}: {
+  /** True when rendered at the top of the window without TopBar (e.g. inside BotsWorkspace) */
+  standaloneTopBar?: boolean
+} = {}) {
+  const isElectron = isElectronRuntime()
   const tab = useAppStore((s) => s.scheduledTasksTab)
   const setTab = useAppStore((s) => s.setScheduledTasksTab)
   const closeView = useAppStore((s) => s.setScheduledTasksOpen)
@@ -149,8 +156,16 @@ export function ScheduledTasksView() {
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
       {/* Header */}
-      <header className="app-drag-region flex shrink-0 flex-col gap-3 border-b border-[var(--border-subtle)] px-5 pt-4 pb-4 select-none">
-        <div className="flex items-start justify-between gap-3">
+      <header
+        className={`flex shrink-0 flex-col gap-3 border-b border-[var(--border-subtle)] px-5 pt-4 pb-4 select-none ${
+          standaloneTopBar ? 'app-drag-region' : ''
+        }`}
+      >
+        <div
+          className={`flex items-start justify-between gap-3 ${
+            standaloneTopBar && isElectron ? 'pr-[144px]' : ''
+          }`}
+        >
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80">
               <Clock className="h-4.5 w-4.5 text-sky-400" />

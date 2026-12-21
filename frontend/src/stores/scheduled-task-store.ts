@@ -141,7 +141,7 @@ function mockCreateTask(input: WorkspaceScheduledTaskInput): WorkspaceScheduledT
         ? input.targetSessionId?.trim() || undefined
         : undefined,
     model: input.model ? { ...input.model } : null,
-    thinkingLevel: input.thinkingLevel,
+    thinkingLevel: input.thinkingLevel ?? undefined,
     forwardToFeishu: input.forwardToFeishu ?? true,
     createdAt: now,
     updatedAt: now
@@ -192,11 +192,12 @@ function mockApplyPatch(
     targetSessionId:
       (sessionMode ?? cur.sessionMode) === 'reuse_session'
         ? targetSessionId !== undefined
-          ? targetSessionId.trim() || undefined
+          ? targetSessionId?.trim() || undefined
           : cur.targetSessionId
         : undefined,
     model: model !== undefined ? (model ? { ...model } : null) : cur.model,
-    thinkingLevel: thinkingLevel ?? cur.thinkingLevel,
+    thinkingLevel:
+      thinkingLevel !== undefined ? thinkingLevel ?? undefined : cur.thinkingLevel,
     forwardToFeishu: forwardToFeishu ?? cur.forwardToFeishu,
     updatedAt: Date.now()
   }
@@ -464,7 +465,12 @@ export const useScheduledTaskStore = create<ScheduledTaskStoreState>((set, get) 
           lastStatus: 'ok',
           lastSummary: summary,
           enabled:
-            cur.scheduleType === 'once' && cur.enabled ? false : cur.enabled,
+            cur.scheduleType === 'once' &&
+            cur.enabled &&
+            cur.runAt !== undefined &&
+            Date.now() >= cur.runAt
+              ? false
+              : cur.enabled,
           updatedAt: Date.now()
         }
         const next = get().tasks.map((t) => (t.id === taskId ? updated : t))

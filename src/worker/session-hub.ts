@@ -219,11 +219,13 @@ export class SessionHub {
     return this.getSessionMetaAny(sessionId)?.cwd
   }
 
-  /** Whether a persisted (non-ephemeral) session still exists and is not archived */
-  hasSession(sessionId: string): boolean {
+  /** Whether a persisted (non-ephemeral) session still exists, is not archived, and (optionally) belongs to workspaceId */
+  hasSession(sessionId: string, workspaceId?: string): boolean {
     if (this.ephemeralMetas.has(sessionId)) return false
     const meta = this.stateStore.getSessionMeta(sessionId)
-    return Boolean(meta && !meta.archived)
+    if (!meta || meta.archived) return false
+    if (workspaceId && meta.workspaceId !== workspaceId) return false
+    return true
   }
 
   /** Whether the session runtime is currently busy (streaming / waiting / compacting) */

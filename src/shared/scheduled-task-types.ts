@@ -45,9 +45,9 @@ export interface WorkspaceScheduledTaskInput {
   intervalMinutes?: number
   runAt?: number
   sessionMode: WorkspaceSessionMode
-  targetSessionId?: string
+  targetSessionId?: string | null
   model?: WorkspaceScheduledTaskModelRef | null
-  thinkingLevel?: ThinkingLevel
+  thinkingLevel?: ThinkingLevel | null
   forwardToFeishu?: boolean
 }
 

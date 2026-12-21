@@ -71,6 +71,13 @@ function playChimeNote(
   }
 }
 
+function scheduleChime(ctx: AudioContext): void {
+  const startAt = ctx.currentTime + 0.02
+  // Soft ascending two-tone chime (G5 -> D6), short and restrained.
+  playChimeNote(ctx, 783.99, startAt, 0.18, 0.055)
+  playChimeNote(ctx, 1174.66, startAt + 0.11, 0.26, 0.05)
+}
+
 export function setNotificationSoundEnabled(enabled: boolean): void {
   soundEnabled = enabled !== false
 }
@@ -90,17 +97,29 @@ export function playNotificationSound(options: { force?: boolean } = {}): void {
 
   const now = Date.now()
   if (!force && now - lastPlayedAt < NOTIFICATION_SOUND_COOLDOWN_MS) return
-  lastPlayedAt = now
 
   const ctx = ensureAudioContext()
   if (!ctx) return
 
-  if (ctx.state === 'suspended') {
-    void ctx.resume().catch(() => {})
+  if (!force) {
+    lastPlayedAt = now
   }
 
-  const startAt = ctx.currentTime + 0.02
-  // Soft ascending two-tone chime (G5 -> D6), short and restrained.
-  playChimeNote(ctx, 783.99, startAt, 0.18, 0.055)
-  playChimeNote(ctx, 1174.66, startAt + 0.11, 0.26, 0.05)
+  if (ctx.state === 'running') {
+    scheduleChime(ctx)
+    return
+  }
+
+  if (ctx.state === 'suspended') {
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === 'running') {
+          scheduleChime(ctx)
+        }
+      })
+      .catch(() => {
+        // Autoplay policy blocked resume before user gesture; drop rather than queueing stale chimes.
+      })
+  }
 }

@@ -29,6 +29,7 @@ function loadBaseIcon(): Promise<HTMLImageElement | null> {
     img.onload = () => resolve(img)
     img.onerror = () => {
       console.warn('[taskbar-badge] Failed to load base app icon')
+      baseIconPromise = null
       resolve(null)
     }
     img.src = appIconUrl

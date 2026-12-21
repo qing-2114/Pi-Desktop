@@ -54,10 +54,13 @@ export class TaskbarBadgeService {
   }
 
   syncWindowIcon(win?: BrowserWindow | null): void {
+    if (process.platform !== 'win32') return
     const target = win ?? this.options.getMainWindow()
-    if (!target || target.isDestroyed()) return
+    if (!target || target.isDestroyed() || typeof target.setIcon !== 'function') {
+      return
+    }
 
-    if (process.platform === 'win32' && this.count > 0) {
+    if (this.count > 0) {
       const cached = this.iconCache.get(formatTaskbarBadgeCount(this.count))
       if (cached) {
         target.setIcon(cached.windowIcon)
@@ -74,7 +77,7 @@ export class TaskbarBadgeService {
 
   syncTray(): void {
     const tray = this.options.getTray()
-    if (!tray) return
+    if (!tray || tray.isDestroyed()) return
     tray.setToolTip(formatTrayTooltip(this.count))
 
     if (process.platform !== 'win32') return
@@ -90,7 +93,7 @@ export class TaskbarBadgeService {
   }
 
   private cacheBadgeIcon(payload: SetBadgeCountPayload): void {
-    if (this.count <= 0) return
+    if (process.platform !== 'win32' || this.count <= 0) return
     const label = formatTaskbarBadgeCount(this.count)
     if (this.iconCache.has(label)) return
     const dataUrl =

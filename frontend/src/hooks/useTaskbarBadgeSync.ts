@@ -36,6 +36,7 @@ function applyBrowserPreviewTitle(count: number): void {
  * conversation's unread marker when the window regains focus or switches view.
  */
 export function useTaskbarBadgeSync(): void {
+  const platform = useAppStore((s) => s.runtimeInfo.platform)
   const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
   const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
   const workbenchUnreadCount = useAppStore((s) =>
@@ -112,6 +113,15 @@ export function useTaskbarBadgeSync(): void {
       return undefined
     }
 
+    if (platform !== 'win32') {
+      void api.app
+        .setBadgeCount({ count: totalUnread, iconDataUrl: null })
+        .catch((err) => {
+          console.error('[taskbar-badge] Failed to update badge:', err)
+        })
+      return undefined
+    }
+
     let cancelled = false
     void createTaskbarBadgeDataUrl(totalUnread)
       .then((iconDataUrl) => {
@@ -125,5 +135,5 @@ export function useTaskbarBadgeSync(): void {
     return () => {
       cancelled = true
     }
-  }, [totalUnread])
+  }, [platform, totalUnread])
 }

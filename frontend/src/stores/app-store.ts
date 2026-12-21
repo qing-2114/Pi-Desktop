@@ -826,7 +826,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           current.activeMainViewId === null &&
           current.activeSessionId === event.sessionId &&
           isWindowFocused()
-        const markUnread = !isViewingSessionFocused
+        const markUnread = !targetSession.archived && !isViewingSessionFocused
         set((s) => {
           const sess = s.sessions[event.sessionId]
           if (!sess) return s
@@ -2213,7 +2213,8 @@ export const useAppStore = create<AppState>((set, get) => ({
       state.activeMainViewId === null &&
       state.activeSessionId === sessionId &&
       isWindowFocused()
-    const shouldMarkUnread = reason !== 'aborted' && !isViewingSessionFocused
+    const shouldMarkUnread =
+      reason !== 'aborted' && !sess.archived && !isViewingSessionFocused
     set((s) => {
       const cur = s.sessions[sessionId]
       if (!cur) return s

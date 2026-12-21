@@ -43,6 +43,7 @@ export function useTaskbarBadgeSync(): void {
     computeWorkbenchUnreadCount(s.unreadSessions, s.sessions)
   )
   const activeMainViewId = useAppStore((s) => s.activeMainViewId)
+  const scheduledTasksOpen = useAppStore((s) => s.scheduledTasksOpen)
   const piBotUnread = usePiBotTotalUnread()
   const piBotEnabled = isPluginEnabled(
     'pi-bot',
@@ -60,6 +61,7 @@ export function useTaskbarBadgeSync(): void {
     const clearViewingUnread = () => {
       if (!isWindowFocused()) return
       const app = useAppStore.getState()
+      if (app.scheduledTasksOpen) return
       if (app.activeMainViewId === null) {
         if (app.activeSessionId) {
           app.clearSessionUnread(app.activeSessionId)
@@ -78,9 +80,9 @@ export function useTaskbarBadgeSync(): void {
     return unsubscribeFocus
   }, [])
 
-  // Switching to a view while focused should mark its active conversation read.
+  // Switching to a view (or closing ScheduledTasksView) while focused should mark its active conversation read.
   useEffect(() => {
-    if (!isWindowFocused()) return
+    if (scheduledTasksOpen || !isWindowFocused()) return
     const app = useAppStore.getState()
     if (activeMainViewId === null) {
       if (app.activeSessionId) {
@@ -92,7 +94,7 @@ export function useTaskbarBadgeSync(): void {
         bot.clearChatUnread(bot.activeChatId)
       }
     }
-  }, [activeMainViewId])
+  }, [activeMainViewId, scheduledTasksOpen])
 
   // Keep taskbar / dock badge (Electron) or tab title (browser preview) synced.
   useEffect(() => {

@@ -15,6 +15,7 @@ import {
 import { createPluginContext } from '@/plugins/context'
 import { getMainViews, getSidebarTopSlots } from '@/plugins/registry'
 import { MainViewSwitcher } from '@/components/Layout/MainViewSwitcher'
+import { ScheduledTasksSidebarEntry } from '@/components/ScheduledTasks/ScheduledTasksSidebarEntry'
 import { formatCompactTime, resolveTheme } from '@/utils/format'
 import { usePiBotStore } from '../pi-bot-store'
 import { BotAvatar } from './BotAvatar'
@@ -246,6 +247,9 @@ export function BotChatList({
           <SlotComp ctx={createPluginContext(pluginId)} />
         </div>
       ))}
+
+      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
+      <ScheduledTasksSidebarEntry tab="bots" />
 
       {/* Search Bar */}
       <div className="shrink-0 px-3 pb-2">

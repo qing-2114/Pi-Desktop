@@ -24,6 +24,12 @@ import type {
   Workspace
 } from './models'
 import type { PluginManifest } from './plugin-types'
+import type {
+  WorkspaceScheduledTask,
+  WorkspaceScheduledTaskInput,
+  WorkspaceScheduledTaskPatch,
+  WorkspaceScheduledTaskRunResult
+} from './scheduled-task-types'
 
 // ============================================================================
 // 1. Worker -> Renderer 规范化事件流（AppEvent）
@@ -128,6 +134,8 @@ export interface DesktopNotificationPayload {
     mainViewId?: string
     chatId?: string
     botId?: string
+    sessionId?: string
+    workspaceId?: string
   }
 }
 
@@ -142,6 +150,7 @@ export type GlobalEventPayload =
   | { type: 'workspace.removed'; workspaceId: string }
   | { type: 'plugin.event'; pluginId: string; event: string; payload: unknown; sessionId?: string }
   | { type: 'desktop.notify'; payload: DesktopNotificationPayload }
+  | { type: 'scheduler.updated'; tasks: WorkspaceScheduledTask[] }
   | {
       type: 'worker.lifecycle'
       state: 'ready' | 'crashed' | 'restarting'
@@ -170,6 +179,8 @@ export interface CreateSessionRequest {
   customSystemPrompt?: string
   tools?: string[]
   excludeTools?: string[]
+  /** Skip auto-cleanup of other untouched empty sessions (used by scheduler to avoid races) */
+  skipEmptyCleanup?: boolean
 }
 
 export interface SendPromptRequest {
@@ -523,6 +534,18 @@ export interface PiDesktopAPI {
     save(content: string): Promise<GlobalInstructionsData>
   }
 
+  scheduler: {
+    list(): Promise<WorkspaceScheduledTask[]>
+    create(input: WorkspaceScheduledTaskInput): Promise<WorkspaceScheduledTask>
+    update(
+      taskId: string,
+      patch: WorkspaceScheduledTaskPatch
+    ): Promise<WorkspaceScheduledTask>
+    delete(taskId: string): Promise<void>
+    toggle(taskId: string, enabled: boolean): Promise<WorkspaceScheduledTask>
+    runNow(taskId: string): Promise<WorkspaceScheduledTaskRunResult>
+  }
+
   fs: {
     listTree(
       rootDir: string,
@@ -640,3 +663,10 @@ export type {
   UserMessage,
   Workspace
 }
+
+export type {
+  WorkspaceScheduledTask,
+  WorkspaceScheduledTaskInput,
+  WorkspaceScheduledTaskPatch,
+  WorkspaceScheduledTaskRunResult
+} from './scheduled-task-types'

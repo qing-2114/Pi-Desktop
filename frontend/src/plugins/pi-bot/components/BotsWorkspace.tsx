@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { BotProfile } from '@shared/pi-bot-types'
 import type { RendererPluginContext } from '@/types/plugin'
+import { useAppStore } from '@/stores/app-store'
+import { ScheduledTasksView } from '@/components/ScheduledTasks/ScheduledTasksView'
 import { isWindowFocused } from '@/utils/window-focus'
 import { usePiBotStore } from '../pi-bot-store'
 import { BotChatList } from './BotChatList'
@@ -12,6 +14,7 @@ import { CreateGroupModal } from './CreateGroupModal'
 export function BotsWorkspace(_props: { ctx: RendererPluginContext }) {
   const loaded = usePiBotStore((s) => s.loaded)
   const activeChatId = usePiBotStore((s) => s.activeChatId)
+  const scheduledTasksOpen = useAppStore((s) => s.scheduledTasksOpen)
   const unreadForActive = usePiBotStore(
     (s) => s.snapshot.unreadCounts[s.activeChatId] ?? 0
   )
@@ -32,10 +35,10 @@ export function BotsWorkspace(_props: { ctx: RendererPluginContext }) {
   }, [loaded, fetchSnapshot])
 
   useEffect(() => {
-    if (activeChatId && unreadForActive > 0 && isWindowFocused()) {
+    if (!scheduledTasksOpen && activeChatId && unreadForActive > 0 && isWindowFocused()) {
       void selectChat(activeChatId)
     }
-  }, [activeChatId, unreadForActive, selectChat])
+  }, [scheduledTasksOpen, activeChatId, unreadForActive, selectChat])
 
   const handleOpenEditBot = async (bot: BotProfile) => {
     setEditingBot(bot)
@@ -60,9 +63,15 @@ export function BotsWorkspace(_props: { ctx: RendererPluginContext }) {
         onCreateGroup={() => setCreateGroupOpen(true)}
       />
 
-      <BotChatPane onEditBot={(bot) => void handleOpenEditBot(bot)} />
+      {scheduledTasksOpen ? (
+        <ScheduledTasksView standaloneTopBar />
+      ) : (
+        <>
+          <BotChatPane onEditBot={(bot) => void handleOpenEditBot(bot)} />
 
-      <BotDetailDrawer onEditBot={(bot) => void handleOpenEditBot(bot)} />
+          <BotDetailDrawer onEditBot={(bot) => void handleOpenEditBot(bot)} />
+        </>
+      )}
 
       <CreateBotModal
         open={createBotOpen}

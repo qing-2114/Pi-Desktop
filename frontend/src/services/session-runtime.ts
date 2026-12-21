@@ -21,6 +21,7 @@ import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
 import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
 import { usePiMemoryStore } from '@/plugins/pi-memory/pi-memory-store'
 import { useSubagentStore } from '@/plugins/pi-subagent/subagent-store'
+import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
 import { getDesktopAPI } from './desktop-client'
 
 let deltaQueue: PendingDeltaItem[] = []
@@ -101,12 +102,18 @@ export function bootstrapDesktopRuntime(): () => void {
       if (event.state === 'ready') {
         lastSeq = 0
         void usePiBotStore.getState().fetchSnapshot()
+        void useScheduledTaskStore.getState().fetchTasks()
       }
     } else if (event.seq > 0) {
       if (event.seq <= lastSeq) {
         return
       }
       lastSeq = event.seq
+    }
+
+    if (event.type === 'scheduler.updated') {
+      useScheduledTaskStore.getState().syncTasks(event.tasks)
+      return
     }
 
     if (event.type === 'assistant.delta') {
@@ -137,6 +144,31 @@ export function bootstrapDesktopRuntime(): () => void {
     }
 
     if (event.type === 'plugin.event') {
+      if (event.pluginId === 'scheduler' && event.event === 'notification.clicked') {
+        const nav = (event.payload ?? {}) as {
+          sessionId?: string
+          workspaceId?: string
+        }
+        if (nav.sessionId) {
+          const targetSessionId = nav.sessionId
+          const appStore = useAppStore.getState()
+          appStore.setActiveMainViewId(null)
+          appStore.setScheduledTasksOpen(false)
+          void (async () => {
+            if (!useAppStore.getState().sessions[targetSessionId]) {
+              try {
+                const detail = await api.session.get(targetSessionId)
+                useAppStore.getState().upsertAndSelectSession(detail, true)
+                return
+              } catch {
+                return
+              }
+            }
+            useAppStore.getState().selectSession(targetSessionId)
+          })()
+        }
+        return
+      }
       emitPluginEvent(event.pluginId, event.event, event.payload, event.sessionId)
       if (
         event.pluginId === 'pi-browser-control' &&
@@ -281,6 +313,7 @@ export function bootstrapDesktopRuntime(): () => void {
       })
       void usePiBotStore.getState().fetchSnapshot()
       void usePiImStore.getState().fetchStatus()
+      void useScheduledTaskStore.getState().fetchTasks()
       void usePiMemoryStore.getState().fetchSnapshot({
         workspaceId: activeSession?.workspaceId,
         cwd: activeSession?.cwd

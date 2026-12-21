@@ -32,6 +32,7 @@ import type {
   WorkerPluginContext
 } from '../../../shared/plugin-types'
 import type { AppEvent } from '../../../shared/protocol'
+import { isScheduledTaskSession } from '../../scheduled-session-registry'
 
 interface StoredPiImConfig {
   appId?: string
@@ -1966,6 +1967,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     reason: 'done' | 'aborted' | 'error'
   ): Promise<void> => {
     if (sessionId.startsWith('pibot-')) return
+    // Workspace scheduled task sessions handle their own Feishu forwarding based on task config
+    if (isScheduledTaskSession(sessionId)) return
 
     const pendingTurn = pendingFeishuTurns.get(sessionId)
     if (pendingTurn) {
@@ -3202,6 +3205,100 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           sessionTitle: p.title || headerTitle,
           status: p.kind === 'error' ? 'error' : 'done',
           summary: truncateChars(`[${botName}] ${summary}`, 120)
+        })
+        return
+      }
+
+      if (
+        event.type === 'plugin.event' &&
+        event.pluginId === 'scheduler' &&
+        event.event === 'workspace.notification'
+      ) {
+        const p = (event.payload ?? {}) as {
+          notificationId?: string
+          taskId?: string
+          taskTitle?: string
+          workspaceId?: string
+          workspaceName?: string
+          cwd?: string
+          sessionId?: string
+          status?: 'ok' | 'skipped' | 'error'
+          summary?: string
+          forwardToFeishu?: boolean
+          timestamp?: number
+        }
+        if (!p.forwardToFeishu) return
+        if (config.presence !== 'slacking') return
+        if (!larkClient || (!config.boundChatId && !config.boundOpenId)) return
+
+        const now = Date.now()
+        const notifId =
+          p.notificationId || `ws-sched:${p.taskId ?? ''}:${p.timestamp ?? now}`
+        if (seenBotNotificationIds.has(notifId)) return
+        seenBotNotificationIds.add(notifId)
+        if (seenBotNotificationIds.size > 300) {
+          const first = seenBotNotificationIds.values().next().value
+          if (first) seenBotNotificationIds.delete(first)
+        }
+
+        const taskTitle = p.taskTitle || '工作区定时任务'
+        const workspaceName = p.workspaceName || '未命名工作区'
+        const isError = p.status === 'error'
+        const headerTitle = isError
+          ? `⚠️ 定时任务异常 · ${taskTitle}`
+          : `⏰ 定时任务完成 · ${taskTitle}`
+        const headerTemplate = isError ? 'red' : 'blue'
+        const summary = truncateChars(p.summary || '定时任务已执行完毕', 600)
+
+        const card = {
+          config: { wide_screen_mode: true },
+          header: {
+            title: { tag: 'plain_text', content: headerTitle },
+            template: headerTemplate
+          },
+          elements: [
+            {
+              tag: 'div',
+              text: {
+                tag: 'lark_md',
+                content: summary
+              }
+            },
+            {
+              tag: 'note',
+              elements: [
+                {
+                  tag: 'plain_text',
+                  content: `来源：工作区「${workspaceName}」· 定时任务 · 摸鱼模式自动转发`
+                }
+              ]
+            }
+          ]
+        }
+
+        const fallbackText = `${headerTitle}\n${summary}`
+        const sentId = await sendFeishuCard(
+          { chatId: config.boundChatId, openId: config.boundOpenId },
+          card,
+          fallbackText
+        )
+        if (p.sessionId) {
+          await recordNoticeMeta(sentId, {
+            sessionId: p.sessionId,
+            workspaceName,
+            sessionTitle: `[定时] ${taskTitle}`
+          })
+        }
+
+        await enqueueNotificationForFeishuSession(ctx, {
+          timestamp: p.timestamp ?? now,
+          workspaceId: p.workspaceId || '',
+          workspaceName,
+          cwd: p.cwd || '',
+          sessionId: p.sessionId || `ws-sched:${p.taskId ?? 'unknown'}`,
+          sessionTitle: `[定时] ${taskTitle}`,
+          status: isError ? 'error' : 'done',
+          summary: truncateChars(`[定时] ${summary}`, 120)
         })
         return
       }

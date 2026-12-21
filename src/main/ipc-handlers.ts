@@ -21,6 +21,10 @@ import type {
   SendPromptRequest,
   SetBadgeCountPayload
 } from '../shared/protocol'
+import type {
+  WorkspaceScheduledTaskInput,
+  WorkspaceScheduledTaskPatch
+} from '../shared/scheduled-task-types'
 import {
   checkoutGitBranch,
   getGitBranches,
@@ -522,6 +526,39 @@ export function registerIpcHandlers(
     'pi-desktop:instructions:save',
     (_e, content: string) =>
       workerHost.call('instructions.save', { content })
+  )
+
+  // ============================================================================
+  // scheduler.* (Workspace Scheduled Tasks)
+  // ============================================================================
+  ipcMain.handle('pi-desktop:scheduler:list', () =>
+    workerHost.call('scheduler.list')
+  )
+
+  ipcMain.handle(
+    'pi-desktop:scheduler:create',
+    (_e, input: WorkspaceScheduledTaskInput) =>
+      workerHost.call('scheduler.create', { input })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:scheduler:update',
+    (_e, taskId: string, patch: WorkspaceScheduledTaskPatch) =>
+      workerHost.call('scheduler.update', { taskId, patch })
+  )
+
+  ipcMain.handle('pi-desktop:scheduler:delete', (_e, taskId: string) =>
+    workerHost.call('scheduler.delete', { taskId })
+  )
+
+  ipcMain.handle(
+    'pi-desktop:scheduler:toggle',
+    (_e, taskId: string, enabled: boolean) =>
+      workerHost.call('scheduler.toggle', { taskId, enabled })
+  )
+
+  ipcMain.handle('pi-desktop:scheduler:runNow', (_e, taskId: string) =>
+    workerHost.call('scheduler.runNow', { taskId })
   )
 
   // ============================================================================

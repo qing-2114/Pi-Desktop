@@ -516,6 +516,9 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
 
   fetchSnapshot: async () => {
     try {
+      // Browser preview (no Electron bridge): seed once, then keep the locally mutated
+      // snapshot so routine edits / "立即执行" results are not wiped by a re-fetch.
+      if (!getDesktopAPI() && get().loaded) return
       const snap = await invokePiBot<PiBotSnapshot>('getSnapshot')
       if (snap) {
         set({ snapshot: snap, loaded: true })
@@ -541,7 +544,8 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   syncSnapshot: (snapshot) => {
-    const activeMainViewId = useAppStore.getState().activeMainViewId
+    const appState = useAppStore.getState()
+    const activeMainViewId = appState.activeMainViewId
     let activeChatId = get().activeChatId
     const chatExists = activeChatId.startsWith('dm_')
       ? snapshot.bots.some((b) => dmChatId(b.id) === activeChatId)
@@ -553,6 +557,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
     }
     if (
       isWindowFocused() &&
+      !appState.scheduledTasksOpen &&
       activeMainViewId === 'pi-bot:bots' &&
       activeChatId &&
       (snapshot.unreadCounts[activeChatId] ?? 0) > 0
@@ -608,6 +613,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
 
   selectChat: async (chatId) => {
     set({ activeChatId: chatId })
+    useAppStore.getState().setScheduledTasksOpen(false)
     void get().loadChatMessages(chatId)
     if (chatId.startsWith('dm_')) {
       void get().loadBotDetail(chatId.slice(3))
@@ -810,6 +816,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   handleNotificationClicked: (nav) => {
+    useAppStore.getState().setScheduledTasksOpen(false)
     if (nav.mainViewId) {
       useAppStore.getState().setActiveMainViewId(nav.mainViewId)
     } else {
@@ -1231,6 +1238,49 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   createRoutine: async (input) => {
+    if (!getDesktopAPI()) {
+      const now = Date.now()
+      const created: BotRoutine = {
+        id: `rtn-mock-${now}-${Math.random().toString(36).slice(2, 6)}`,
+        botId: input.botId,
+        targetChatId: input.targetChatId || dmChatId(input.botId),
+        name: input.name.trim() || '未命名规则',
+        kind: input.kind === 'proactive' ? 'proactive' : 'routine',
+        enabled: input.enabled ?? true,
+        scheduleType: input.scheduleType === 'cron' ? 'cron' : 'interval',
+        intervalMinutes:
+          input.scheduleType === 'interval'
+            ? Math.max(5, Number(input.intervalMinutes ?? 120) || 120)
+            : undefined,
+        cronExpr:
+          input.scheduleType === 'cron'
+            ? input.cronExpr?.trim() || '0 9 * * *'
+            : undefined,
+        prompt: input.prompt.trim(),
+        model: input.model ?? null,
+        thinkingLevel: input.thinkingLevel ?? undefined,
+        minScore: input.kind === 'proactive' ? input.minScore ?? 7 : undefined,
+        cooldownMinutes:
+          input.kind === 'proactive'
+            ? Math.max(5, Number(input.cooldownMinutes ?? 120) || 120)
+            : undefined,
+        dailyCap:
+          input.kind === 'proactive'
+            ? Math.max(1, Number(input.dailyCap ?? 4) || 4)
+            : undefined,
+        forwardToFeishu: input.forwardToFeishu ?? true,
+        createdAt: now,
+        updatedAt: now
+      }
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          routines: [created, ...s.snapshot.routines]
+        }
+      }))
+      useAppStore.getState().pushToast(`已添加规则「${created.name}」`, 'success')
+      return created
+    }
     try {
       const created = await invokePiBot<BotRoutine>('createRoutine', input)
       if (created) {
@@ -1258,6 +1308,51 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   updateRoutine: async (routineId, patch) => {
+    if (!getDesktopAPI()) {
+      const cur = get().snapshot.routines.find((r) => r.id === routineId)
+      if (!cur) return null
+      const scheduleType = patch.scheduleType ?? cur.scheduleType
+      const updated: BotRoutine = {
+        ...cur,
+        name: patch.name !== undefined ? patch.name.trim() || cur.name : cur.name,
+        kind: patch.kind ?? cur.kind,
+        enabled: patch.enabled ?? cur.enabled,
+        scheduleType,
+        intervalMinutes:
+          scheduleType === 'interval'
+            ? Math.max(5, Number(patch.intervalMinutes ?? cur.intervalMinutes ?? 120) || 120)
+            : undefined,
+        cronExpr:
+          scheduleType === 'cron'
+            ? (patch.cronExpr?.trim() || cur.cronExpr || '0 9 * * *')
+            : undefined,
+        prompt: patch.prompt !== undefined ? patch.prompt.trim() : cur.prompt,
+        targetChatId: patch.targetChatId ?? cur.targetChatId,
+        model: patch.model !== undefined ? patch.model : cur.model,
+        thinkingLevel:
+          patch.thinkingLevel !== undefined
+            ? patch.thinkingLevel ?? undefined
+            : cur.thinkingLevel,
+        minScore: patch.minScore !== undefined ? patch.minScore : cur.minScore,
+        cooldownMinutes:
+          patch.cooldownMinutes !== undefined
+            ? Math.max(5, Number(patch.cooldownMinutes) || 120)
+            : cur.cooldownMinutes,
+        dailyCap:
+          patch.dailyCap !== undefined
+            ? Math.max(1, Number(patch.dailyCap) || 4)
+            : cur.dailyCap,
+        forwardToFeishu: patch.forwardToFeishu ?? cur.forwardToFeishu,
+        updatedAt: Date.now()
+      }
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          routines: s.snapshot.routines.map((r) => (r.id === routineId ? updated : r))
+        }
+      }))
+      return updated
+    }
     try {
       const updated = await invokePiBot<BotRoutine>('updateRoutine', {
         routineId,
@@ -1288,18 +1383,31 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
 
   deleteRoutine: async (routineId) => {
     const routine = get().snapshot.routines.find((r) => r.id === routineId)
-    await invokePiBot('deleteRoutine', { routineId }).catch(() => {})
+    if (getDesktopAPI()) {
+      await invokePiBot('deleteRoutine', { routineId }).catch(() => {})
+    }
     set((s) => ({
       snapshot: {
         ...s.snapshot,
         routines: s.snapshot.routines.filter((r) => r.id !== routineId)
       }
     }))
-    if (routine) void get().loadBotDetail(routine.botId)
+    if (routine && getDesktopAPI()) void get().loadBotDetail(routine.botId)
     useAppStore.getState().pushToast('已删除规则', 'info')
   },
 
   toggleRoutine: async (routineId, enabled) => {
+    if (!getDesktopAPI()) {
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          routines: s.snapshot.routines.map((r) =>
+            r.id === routineId ? { ...r, enabled, updatedAt: Date.now() } : r
+          )
+        }
+      }))
+      return
+    }
     const updated = await invokePiBot<BotRoutine>('toggleRoutine', {
       routineId,
       enabled
@@ -1318,6 +1426,35 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   runRoutineNow: async (routineId) => {
+    if (!getDesktopAPI()) {
+      const cur = get().snapshot.routines.find((r) => r.id === routineId)
+      if (!cur) return
+      const finishedAt = Date.now()
+      const summary = `（预览）已完成「${cur.name}」执行`
+      const chatId = cur.targetChatId || dmChatId(cur.botId)
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          routines: s.snapshot.routines.map((r) =>
+            r.id === routineId
+              ? {
+                  ...r,
+                  lastRunAt: finishedAt,
+                  lastStatus: 'ok',
+                  lastSummary: summary,
+                  updatedAt: finishedAt
+                }
+              : r
+          ),
+          unreadCounts: {
+            ...s.snapshot.unreadCounts,
+            [chatId]: (s.snapshot.unreadCounts[chatId] ?? 0) + 1
+          }
+        }
+      }))
+      useAppStore.getState().pushToast(`执行完成：${summary}`, 'success')
+      return
+    }
     useAppStore.getState().pushToast('已在后台独立子会话中触发执行…', 'info')
     try {
       const res = await invokePiBot<{ status: string; summary: string }>(
@@ -1605,6 +1742,7 @@ const piBotEventUnsubs: Array<() => void> = [
     const botState = usePiBotStore.getState()
     const isViewingSameBotChat =
       isWindowFocused() &&
+      !appState.scheduledTasksOpen &&
       appState.activeMainViewId === 'pi-bot:bots' &&
       botState.activeChatId === p.chatId
     if (

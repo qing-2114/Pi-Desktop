@@ -3,6 +3,9 @@ import { useAppStore } from '@/stores/app-store'
 import { bootstrapDesktopRuntime } from '@/services/session-runtime'
 import { resolveTheme } from '@/utils/format'
 import { Sidebar } from '@/components/Sidebar/Sidebar'
+import { ScheduledTasksView } from '@/components/ScheduledTasks/ScheduledTasksView'
+import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
+import { isElectronRuntime } from '@/services/desktop-client'
 import { AddWorkspaceModal } from '@/components/Sidebar/AddWorkspaceModal'
 import { TopBar } from '@/components/Layout/TopBar'
 import { ChatView } from '@/components/ChatView/ChatView'
@@ -34,6 +37,7 @@ export function App() {
   const activeMainViewId = useAppStore((s) => s.activeMainViewId)
   const setActiveMainViewId = useAppStore((s) => s.setActiveMainViewId)
   const activeSessionId = useAppStore((s) => s.activeSessionId)
+  const scheduledTasksOpen = useAppStore((s) => s.scheduledTasksOpen)
   const sidebarOpen = useAppStore((s) => s.sidebarOpen)
   const setSidebarOpen = useAppStore((s) => s.setSidebarOpen)
 
@@ -100,6 +104,13 @@ export function App() {
   // Bootstrap Electron Pi SDK runtime (no-op in pure browser mock preview)
   useEffect(() => {
     return bootstrapDesktopRuntime()
+  }, [])
+
+  // Browser mock preview: load local scheduled tasks (Electron path hydrates from worker)
+  useEffect(() => {
+    if (!isElectronRuntime()) {
+      void useScheduledTaskStore.getState().fetchTasks()
+    }
   }, [])
 
   // Apply resolved theme & font size to document root
@@ -185,49 +196,53 @@ export function App() {
           {/* Right of Left Sidebar: TopBar spanning above [Center Chat | RightSidebar] */}
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
             <TopBar />
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              {/* Center Column: ChatView + Composer (or active Subagent Session Page) */}
-              <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
-                {viewedSubagentRun && viewedSubagentSession ? (
-                  <>
-                    <SubagentPageHeader
-                      parentSessionId={activeSessionId}
-                      run={viewedSubagentRun}
-                      allRuns={parentSubagentRuns}
-                      runningCount={runningSubagentCount}
-                    />
-                    <ChatView sessionOverride={viewedSubagentSession} />
-                    <Composer
-                      sessionOverride={viewedSubagentSession}
-                      placeholderOverride={`向 Subagent「${viewedSubagentRun.agentName}」发送消息，继续追问或插话...`}
-                      onSelectModelOverride={(m) =>
-                        setSubagentModel(viewedSubagentSession.id, m)
-                      }
-                      onSelectThinkingOverride={(lvl) =>
-                        setSubagentThinking(viewedSubagentSession.id, lvl)
-                      }
-                    />
-                  </>
-                ) : (
-                  <>
-                    {piSubagentEnabled && parentSubagentRuns.length > 0 && (
-                      <SubagentSwitcherPill
+            {scheduledTasksOpen ? (
+              <ScheduledTasksView />
+            ) : (
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                {/* Center Column: ChatView + Composer (or active Subagent Session Page) */}
+                <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden">
+                  {viewedSubagentRun && viewedSubagentSession ? (
+                    <>
+                      <SubagentPageHeader
                         parentSessionId={activeSessionId}
-                        runs={parentSubagentRuns}
+                        run={viewedSubagentRun}
+                        allRuns={parentSubagentRuns}
                         runningCount={runningSubagentCount}
-                        activeSubagentId={null}
-                        floating
                       />
-                    )}
-                    <ChatView />
-                    <Composer />
-                  </>
-                )}
-              </main>
+                      <ChatView sessionOverride={viewedSubagentSession} />
+                      <Composer
+                        sessionOverride={viewedSubagentSession}
+                        placeholderOverride={`向 Subagent「${viewedSubagentRun.agentName}」发送消息，继续追问或插话...`}
+                        onSelectModelOverride={(m) =>
+                          setSubagentModel(viewedSubagentSession.id, m)
+                        }
+                        onSelectThinkingOverride={(lvl) =>
+                          setSubagentThinking(viewedSubagentSession.id, lvl)
+                        }
+                      />
+                    </>
+                  ) : (
+                    <>
+                      {piSubagentEnabled && parentSubagentRuns.length > 0 && (
+                        <SubagentSwitcherPill
+                          parentSessionId={activeSessionId}
+                          runs={parentSubagentRuns}
+                          runningCount={runningSubagentCount}
+                          activeSubagentId={null}
+                          floating
+                        />
+                      )}
+                      <ChatView />
+                      <Composer />
+                    </>
+                  )}
+                </main>
 
-              {/* Resizable Right Workbench Sidebar */}
-              <RightSidebar />
-            </div>
+                {/* Resizable Right Workbench Sidebar */}
+                <RightSidebar />
+              </div>
+            )}
           </div>
         </>
       )}

@@ -69,6 +69,7 @@ import type {
 import type { WorkerPluginHost } from './plugin-host'
 import type { ProviderService } from './provider-service'
 import type { PersistedSessionMeta, WorkerStateStore } from './state-store'
+import { isScheduledTaskSession } from './scheduled-session-registry'
 
 interface ActiveSessionRuntime {
   handle: PiSessionHandle
@@ -218,6 +219,21 @@ export class SessionHub {
     return this.getSessionMetaAny(sessionId)?.cwd
   }
 
+  /** Whether a persisted (non-ephemeral) session still exists, is not archived, and (optionally) belongs to workspaceId */
+  hasSession(sessionId: string, workspaceId?: string): boolean {
+    if (this.ephemeralMetas.has(sessionId)) return false
+    const meta = this.stateStore.getSessionMeta(sessionId)
+    if (!meta || meta.archived) return false
+    if (workspaceId && meta.workspaceId !== workspaceId) return false
+    return true
+  }
+
+  /** Whether the session runtime is currently busy (streaming / waiting / compacting) */
+  isSessionBusy(sessionId: string): boolean {
+    const active = this.activeSessions.get(sessionId)
+    return Boolean(active && active.status !== 'idle')
+  }
+
   getAgentDir(): string {
     return this.paths.agentDir
   }
@@ -300,7 +316,12 @@ export class SessionHub {
       .filter((m) => m.source !== 'pi-bot')
     if (workspaceId === undefined) {
       const emptyMetas = metas
-        .filter((m) => (m.source ?? 'desktop') === 'desktop' && this.isUntouchedEmptyMeta(m))
+        .filter(
+          (m) =>
+            (m.source ?? 'desktop') === 'desktop' &&
+            !isScheduledTaskSession(m.id) &&
+            this.isUntouchedEmptyMeta(m)
+        )
         .sort((a, b) => b.updatedAt - a.updatedAt)
       if (emptyMetas.length > 1) {
         const staleIds = new Set(emptyMetas.slice(1).map((m) => m.id))
@@ -329,12 +350,14 @@ export class SessionHub {
 
     // Only keep the latest untouched empty session per source (desktop vs feishu); skip cleanup for pi-bot
     const targetSource = req.source ?? 'desktop'
-    if (targetSource !== 'pi-bot') {
+    if (targetSource !== 'pi-bot' && !req.skipEmptyCleanup) {
       const staleEmptyMetas = this.stateStore
         .listSessionMetas()
         .filter(
           (m) =>
-            (m.source ?? 'desktop') === targetSource && this.isUntouchedEmptyMeta(m)
+            (m.source ?? 'desktop') === targetSource &&
+            !isScheduledTaskSession(m.id) &&
+            this.isUntouchedEmptyMeta(m)
         )
       for (const stale of staleEmptyMetas) {
         await this.deleteSession(stale.id)

@@ -19,8 +19,14 @@ import { PI_VERSION, PiModelRuntimeAdapter } from './adapters/pi-adapter'
 import { resolveAppPaths } from './paths'
 import { WorkerPluginHost } from './plugin-host'
 import { ProviderService } from './provider-service'
+import type {
+  WorkspaceScheduledTaskInput,
+  WorkspaceScheduledTaskPatch
+} from '../shared/scheduled-task-types'
 import { SessionHub } from './session-hub'
 import { WorkerStateStore } from './state-store'
+import { WorkspaceScheduledTaskStore } from './scheduled-task-store'
+import { WorkspaceScheduler } from './workspace-scheduler'
 
 interface ParentPortLike {
   postMessage(message: WorkerOutboundMessage): void
@@ -155,6 +161,10 @@ async function bootstrap(): Promise<void> {
 
   await pluginHost.activateEnabledPlugins()
 
+  const workspaceTaskStore = new WorkspaceScheduledTaskStore(paths.scheduledTasksPath)
+  const workspaceScheduler = new WorkspaceScheduler(hub, workspaceTaskStore)
+  workspaceScheduler.start()
+
   const handleMethod = async (method: string, params: unknown): Promise<unknown> => {
     const p = (params ?? {}) as Record<string, unknown>
 
@@ -167,6 +177,7 @@ async function bootstrap(): Promise<void> {
       case 'app.getChangelog':
         return hub.getChangelog()
       case 'app.disposeAll':
+        workspaceScheduler.stop()
         await hub.disposeAll()
         return { ok: true }
 
@@ -177,6 +188,7 @@ async function bootstrap(): Promise<void> {
         return hub.addWorkspace(String(p.path ?? ''), p.name as string | undefined)
       case 'workspace.remove':
         await hub.removeWorkspace(String(p.workspaceId ?? ''))
+        workspaceScheduler.handleWorkspaceRemoved(String(p.workspaceId ?? ''))
         return { ok: true }
       case 'workspace.reorder':
         return hub.reorderWorkspaces(
@@ -345,6 +357,29 @@ async function bootstrap(): Promise<void> {
           p.payload
         )
 
+      // Workspace scheduled tasks (unified scheduler)
+      case 'scheduler.list':
+        return workspaceScheduler.listTasks()
+      case 'scheduler.create':
+        return workspaceScheduler.createTask(
+          (p.input ?? p) as WorkspaceScheduledTaskInput
+        )
+      case 'scheduler.update':
+        return workspaceScheduler.updateTask(
+          String(p.taskId ?? ''),
+          (p.patch ?? {}) as WorkspaceScheduledTaskPatch
+        )
+      case 'scheduler.delete':
+        workspaceScheduler.deleteTask(String(p.taskId ?? ''))
+        return { ok: true }
+      case 'scheduler.toggle':
+        return workspaceScheduler.setTaskEnabled(
+          String(p.taskId ?? ''),
+          Boolean(p.enabled)
+        )
+      case 'scheduler.runNow':
+        return workspaceScheduler.runTaskNow(String(p.taskId ?? ''))
+
       // Global Instructions (AGENTS.md)
       case 'instructions.get':
         return hub.getGlobalInstructions()
@@ -406,9 +441,11 @@ async function bootstrap(): Promise<void> {
   }
 
   process.on('SIGTERM', () => {
+    workspaceScheduler.stop()
     void hub.disposeAll().finally(() => process.exit(0))
   })
   process.on('SIGINT', () => {
+    workspaceScheduler.stop()
     void hub.disposeAll().finally(() => process.exit(0))
   })
 

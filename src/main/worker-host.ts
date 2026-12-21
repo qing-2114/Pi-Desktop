@@ -7,6 +7,7 @@ import { app, BrowserWindow, Notification, utilityProcess, type UtilityProcess }
 const PACKAGED_DATA_DIR_NAME = '.pi_desktop'
 import type {
   AppEvent,
+  AppSettings,
   DesktopNotificationPayload,
   WorkerInboundMessage,
   WorkerOutboundMessage
@@ -29,6 +30,8 @@ export class WorkerHost {
   private mainRpcHandlers = new Map<string, (params: unknown) => Promise<unknown> | unknown>()
   private readyPromise: Promise<void> | null = null
   private shuttingDown = false
+  /** Latest AppSettings snapshot synced from renderer/main IPC. */
+  appSettings: Partial<AppSettings> = {}
 
   registerMainRpcHandler(
     method: string,
@@ -47,6 +50,14 @@ export class WorkerHost {
 
   get dataDir(): string {
     return this.configDir || this.resolveDataDir()
+  }
+
+  applyAppSettings(settings: Partial<AppSettings> | null | undefined): void {
+    if (!settings) return
+    this.appSettings = {
+      ...this.appSettings,
+      ...settings
+    }
   }
 
   private resolveDataDir(): string {
@@ -328,10 +339,13 @@ export class WorkerHost {
   showDesktopNotification(payload: DesktopNotificationPayload): void {
     if (!Notification.isSupported()) return
     try {
+      // Native notifications are always silent: the renderer's unified Web Audio
+      // engine (gated by AppSettings.notificationSoundEnabled) owns audible cues,
+      // preventing duplicate system + custom chimes.
       const notif = new Notification({
         title: payload.title || 'Pi Desktop',
         body: payload.body || '',
-        silent: false
+        silent: true
       })
       notif.on('click', () => {
         const win = BrowserWindow.getAllWindows().find((w) => !w.isDestroyed())

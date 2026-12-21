@@ -35,6 +35,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultThinkingLevel: 'medium',
   autoCollapseThinking: true,
   autoExpandRunningTool: true,
+  notificationSoundEnabled: true,
   enabledPlugins: {
     'pi-bot': true,
     'pi-subagent': true,
@@ -102,6 +103,7 @@ export class WorkerStateStore {
     this.settings = {
       ...DEFAULT_APP_SETTINGS,
       ...loadedSettings,
+      notificationSoundEnabled: loadedSettings.notificationSoundEnabled !== false,
       defaultMessageSendMode:
         loadedSettings.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer',
       enabledPlugins: {
@@ -128,6 +130,10 @@ export class WorkerStateStore {
     this.settings = {
       ...this.settings,
       ...patch,
+      notificationSoundEnabled:
+        patch.notificationSoundEnabled !== undefined
+          ? patch.notificationSoundEnabled !== false
+          : this.settings.notificationSoundEnabled !== false,
       defaultMessageSendMode: nextDefaultMessageSendMode,
       enabledPlugins: {
         ...this.settings.enabledPlugins,

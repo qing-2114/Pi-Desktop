@@ -1238,34 +1238,21 @@ export function BotChatPane({
 
               <div className="flex items-center gap-1.5">
                 {activeBot && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() => onEditBot(activeBot)}
-                      title="点击修改该 Bot 的默认模型与思考强度"
-                      className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)]"
-                    >
-                      <span className="max-w-[140px] truncate">{resolvedModelName}</span>
-                      <span className="text-[11px] font-normal capitalize text-[var(--text-muted)]">
-                        {activeBot.defaultThinkingLevel}
-                      </span>
-                    </button>
-                    <div
-                      title={
-                        contextUsage
-                          ? `上下文占用 ${contextUsage.contextUsed.toLocaleString()} / ${contextUsage.contextWindow.toLocaleString()}`
-                          : '当前上下文占用 0%'
-                      }
-                      className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 font-mono text-xs font-medium ${
-                        contextPct >= 80
-                          ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
-                          : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
-                      }`}
-                    >
-                      <Zap className="h-3 w-3" />
-                      <span>{contextPct}%</span>
-                    </div>
-                  </>
+                  <div
+                    title={
+                      contextUsage
+                        ? `上下文占用 ${contextUsage.contextUsed.toLocaleString()} / ${contextUsage.contextWindow.toLocaleString()}`
+                        : '当前上下文占用 0%'
+                    }
+                    className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 font-mono text-xs font-medium ${
+                      contextPct >= 80
+                        ? 'border-amber-500/40 bg-amber-500/10 text-amber-400'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
+                    }`}
+                  >
+                    <Zap className="h-3 w-3" />
+                    <span>{contextPct}%</span>
+                  </div>
                 )}
 
                 {isGroup && activeGroup && (

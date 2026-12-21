@@ -15,6 +15,7 @@ import {
   type BotHelperThreadData,
   type BotMemoryConsolidationResult,
   type BotMemoryItem,
+  type BotNotificationPayload,
   type BotProfile,
   type BotRoutine,
   type BotRoutineCreateInput,
@@ -23,11 +24,14 @@ import {
   type BotUpdateInput,
   type GroupArtifactDetail,
   type PiBotConfig,
+  type PiBotQuietHours,
   type PiBotSnapshot
 } from '@shared/pi-bot-types'
 import { getDesktopAPI } from '@/services/desktop-client'
 import { subscribePluginEvent } from '@/plugins/event-bus'
 import { useAppStore } from '@/stores/app-store'
+import { isWindowFocused } from '@/utils/window-focus'
+import { playNotificationSound } from '@/utils/notification-sound'
 
 const DEFAULT_CONFIG: PiBotConfig = {
   routerModel: null,
@@ -50,6 +54,42 @@ const DEFAULT_CONFIG: PiBotConfig = {
   },
   webhookServerEnabled: true,
   webhookServerPort: 19820
+}
+
+function parseQuietHourMinutes(raw: string): number {
+  const [hStr, mStr] = raw.trim().split(':')
+  const h = Math.min(23, Math.max(0, Number.parseInt(hStr ?? '0', 10) || 0))
+  const m = Math.min(59, Math.max(0, Number.parseInt(mStr ?? '0', 10) || 0))
+  return h * 60 + m
+}
+
+function isWithinQuietHours(
+  quietHours: PiBotQuietHours | undefined,
+  now = new Date()
+): boolean {
+  if (!quietHours?.enabled) return false
+  const current = now.getHours() * 60 + now.getMinutes()
+  const start = parseQuietHourMinutes(quietHours.start)
+  const end = parseQuietHourMinutes(quietHours.end)
+  if (start === end) return false
+  if (start < end) {
+    return current >= start && current < end
+  }
+  // Crosses midnight, e.g. 23:00 - 08:30
+  return current >= start || current < end
+}
+
+/** Mirror the pi-bot worker alert gate (quiet hours + high urgency bypass). */
+function shouldPlayBotNotificationSound(
+  payload: Pick<BotNotificationPayload, 'kind' | 'urgency'>,
+  quietHours: PiBotQuietHours | undefined
+): boolean {
+  if (!quietHours) return true
+  const isDirectReply =
+    payload.kind === 'reply' || payload.kind === 'group_update'
+  const quiet = !isDirectReply && isWithinQuietHours(quietHours)
+  if (!quiet) return true
+  return payload.urgency === 'high' && quietHours.allowHighUrgencyBypass
 }
 
 const MOCK_CHIEF_BOT: BotProfile = {
@@ -374,6 +414,7 @@ interface PiBotStoreState {
   fetchSnapshot: () => Promise<void>
   syncSnapshot: (snapshot: PiBotSnapshot) => void
   selectChat: (chatId: string) => Promise<void>
+  clearChatUnread: (chatId: string) => void
   loadChatMessages: (chatId: string) => Promise<void>
   loadBotDetail: (botId: string) => Promise<BotDetailPayload | null>
   setDrawerOpen: (open: boolean) => void
@@ -503,7 +544,8 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
   },
 
   syncSnapshot: (snapshot) => {
-    const activeMainViewId = useAppStore.getState().activeMainViewId
+    const appState = useAppStore.getState()
+    const activeMainViewId = appState.activeMainViewId
     let activeChatId = get().activeChatId
     const chatExists = activeChatId.startsWith('dm_')
       ? snapshot.bots.some((b) => dmChatId(b.id) === activeChatId)
@@ -514,6 +556,8 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
       activeChatId = dmChatId(CHIEF_BOT_ID)
     }
     if (
+      isWindowFocused() &&
+      !appState.scheduledTasksOpen &&
       activeMainViewId === 'pi-bot:bots' &&
       activeChatId &&
       (snapshot.unreadCounts[activeChatId] ?? 0) > 0
@@ -542,6 +586,31 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
     set({ activeChatId, snapshot, loaded: true })
   },
 
+  clearChatUnread: (chatId) => {
+    const current = get().snapshot
+    if ((current.unreadCounts[chatId] ?? 0) <= 0) return
+    set((s) => {
+      if ((s.snapshot.unreadCounts[chatId] ?? 0) <= 0) return s
+      const nextUnread = { ...s.snapshot.unreadCounts }
+      delete nextUnread[chatId]
+      const nextPreviews = { ...s.snapshot.chatPreviews }
+      if (nextPreviews[chatId]) {
+        nextPreviews[chatId] = {
+          ...nextPreviews[chatId],
+          unreadCount: 0
+        }
+      }
+      return {
+        snapshot: {
+          ...s.snapshot,
+          unreadCounts: nextUnread,
+          chatPreviews: nextPreviews
+        }
+      }
+    })
+    void invokePiBot('markChatRead', { chatId }).catch(() => {})
+  },
+
   selectChat: async (chatId) => {
     set({ activeChatId: chatId })
     useAppStore.getState().setScheduledTasksOpen(false)
@@ -549,16 +618,7 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
     if (chatId.startsWith('dm_')) {
       void get().loadBotDetail(chatId.slice(3))
     }
-    if ((get().snapshot.unreadCounts[chatId] ?? 0) > 0) {
-      set((s) => {
-        const nextUnread = { ...s.snapshot.unreadCounts }
-        delete nextUnread[chatId]
-        return {
-          snapshot: { ...s.snapshot, unreadCounts: nextUnread }
-        }
-      })
-      void invokePiBot('markChatRead', { chatId }).catch(() => {})
-    }
+    get().clearChatUnread(chatId)
   },
 
   loadChatMessages: async (chatId) => {
@@ -1676,22 +1736,16 @@ const piBotEventUnsubs: Array<() => void> = [
     )
   }),
   subscribePluginEvent('pi-bot', 'bot.notification', (payload) => {
-    const p = payload as
-      | {
-          chatId?: string
-          botName?: string
-          kind?: string
-          title?: string
-          summary?: string
-        }
-      | undefined
+    const p = payload as Partial<BotNotificationPayload> | undefined
+    if (!p) return
     const appState = useAppStore.getState()
     const botState = usePiBotStore.getState()
     const isViewingSameBotChat =
+      isWindowFocused() &&
+      !appState.scheduledTasksOpen &&
       appState.activeMainViewId === 'pi-bot:bots' &&
-      botState.activeChatId === p?.chatId
+      botState.activeChatId === p.chatId
     if (
-      p &&
       (p.title || p.summary) &&
       !(isViewingSameBotChat && p.kind === 'reply')
     ) {
@@ -1700,6 +1754,18 @@ const piBotEventUnsubs: Array<() => void> = [
         p.kind === 'error' ? 'error' : 'info',
         p.title || `${p.botName ?? 'Bot'} 发来提醒`
       )
+    }
+    if (
+      !isViewingSameBotChat &&
+      shouldPlayBotNotificationSound(
+        {
+          kind: p.kind ?? 'proactive',
+          urgency: p.urgency ?? 'normal'
+        },
+        botState.snapshot.config.quietHours
+      )
+    ) {
+      playNotificationSound()
     }
   })
 ]

@@ -3,6 +3,7 @@ import type { BotProfile } from '@shared/pi-bot-types'
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
 import { ScheduledTasksView } from '@/components/ScheduledTasks/ScheduledTasksView'
+import { isWindowFocused } from '@/utils/window-focus'
 import { usePiBotStore } from '../pi-bot-store'
 import { BotChatList } from './BotChatList'
 import { BotChatPane } from './BotChatPane'
@@ -34,7 +35,7 @@ export function BotsWorkspace(_props: { ctx: RendererPluginContext }) {
   }, [loaded, fetchSnapshot])
 
   useEffect(() => {
-    if (!scheduledTasksOpen && activeChatId && unreadForActive > 0) {
+    if (!scheduledTasksOpen && activeChatId && unreadForActive > 0 && isWindowFocused()) {
       void selectChat(activeChatId)
     }
   }, [scheduledTasksOpen, activeChatId, unreadForActive, selectChat])

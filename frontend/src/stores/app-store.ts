@@ -42,6 +42,11 @@ import {
   MOCK_WORKSPACES
 } from '@/mock/seed'
 import { getDesktopAPI, isElectronRuntime } from '@/services/desktop-client'
+import { isWindowFocused } from '@/utils/window-focus'
+import {
+  playNotificationSound,
+  setNotificationSoundEnabled
+} from '@/utils/notification-sound'
 
 const LIVE_COMPACTION_NOTICE_PREFIX = 'msg-sys-cmp-'
 
@@ -159,6 +164,7 @@ function loadSettings(): AppSettings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      notificationSoundEnabled: parsed.notificationSoundEnabled !== false,
       defaultMessageSendMode:
         parsed.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer',
       enabledPlugins: {
@@ -218,6 +224,26 @@ export function hasAppUpdateBadge(state: AppUpdateState): boolean {
     state.status === 'downloading' ||
     state.status === 'downloaded'
   )
+}
+
+export function computeWorkbenchUnreadCount(
+  unreadSessions: Record<string, boolean>,
+  sessions: Record<string, SessionDetail>
+): number {
+  const unreadIds = new Set<string>()
+  for (const [sessionId, unread] of Object.entries(unreadSessions)) {
+    if (!unread) continue
+    const sess = sessions[sessionId]
+    if (sess && !sess.archived) {
+      unreadIds.add(sessionId)
+    }
+  }
+  for (const sess of Object.values(sessions)) {
+    if (!sess.archived && sess.pendingUIRequest) {
+      unreadIds.add(sess.id)
+    }
+  }
+  return unreadIds.size
 }
 
 interface AppState {
@@ -329,6 +355,7 @@ interface AppState {
 
   // Workspace & Session CRUD
   selectSession: (sessionId: string) => void
+  clearSessionUnread: (sessionId: string) => void
   ensureSessionLoaded: (sessionId: string) => void
   addWorkspace: (name: string, path: string) => Promise<Workspace | undefined>
   removeWorkspace: (workspaceId: string) => Promise<void>
@@ -412,6 +439,7 @@ const initialRuntimeInfo: RuntimeInfo = isLive
   : MOCK_RUNTIME_INFO
 
 const initialSettings = loadSettings()
+setNotificationSoundEnabled(initialSettings.notificationSoundEnabled !== false)
 
 export const useAppStore = create<AppState>((set, get) => ({
   runtimeInfo: initialRuntimeInfo,
@@ -478,6 +506,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const normalizedSettings: AppSettings = {
       ...DEFAULT_SETTINGS,
       ...settings,
+      notificationSoundEnabled: settings.notificationSoundEnabled !== false,
       defaultMessageSendMode:
         settings.defaultMessageSendMode === 'follow_up' ? 'follow_up' : 'steer',
       enabledPlugins: {
@@ -490,6 +519,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     saveSettings(normalizedSettings)
+    setNotificationSoundEnabled(normalizedSettings.notificationSoundEnabled !== false)
     set((s) => ({
       runtimeInfo,
       updateState: {
@@ -796,11 +826,18 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       case 'ui.request': {
+        const current = get()
+        const targetSession = current.sessions[event.sessionId]
+        if (!targetSession) break
+        const isViewingSessionFocused =
+          current.activeMainViewId === null &&
+          !current.scheduledTasksOpen &&
+          current.activeSessionId === event.sessionId &&
+          isWindowFocused()
+        const markUnread = !targetSession.archived && !isViewingSessionFocused
         set((s) => {
           const sess = s.sessions[event.sessionId]
           if (!sess) return s
-          const markUnread =
-            s.activeMainViewId !== null || s.activeSessionId !== event.sessionId
           return {
             sessions: {
               ...s.sessions,
@@ -821,6 +858,9 @@ export const useAppStore = create<AppState>((set, get) => ({
               : {})
           }
         })
+        if (markUnread) {
+          playNotificationSound()
+        }
         break
       }
 
@@ -900,9 +940,14 @@ export const useAppStore = create<AppState>((set, get) => ({
             ? 'follow_up'
             : 'steer'
           : state.settings.defaultMessageSendMode
+      const nextNotificationSoundEnabled =
+        patch.notificationSoundEnabled !== undefined
+          ? patch.notificationSoundEnabled !== false
+          : state.settings.notificationSoundEnabled !== false
       const next: AppSettings = {
         ...state.settings,
         ...patch,
+        notificationSoundEnabled: nextNotificationSoundEnabled,
         defaultMessageSendMode: nextDefaultMessageSendMode,
         enabledPlugins: {
           ...state.settings.enabledPlugins,
@@ -910,6 +955,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         }
       }
       saveSettings(next)
+      setNotificationSoundEnabled(nextNotificationSoundEnabled)
       return {
         settings: next,
         streamingDeliveryMode: next.defaultMessageSendMode
@@ -1235,12 +1281,21 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   setActiveMainViewId: (activeMainViewId) =>
     set((s) => {
-      if (activeMainViewId === null && s.activeSessionId && s.unreadSessions[s.activeSessionId]) {
+      if (
+        activeMainViewId === null &&
+        isWindowFocused() &&
+        s.activeSessionId &&
+        s.unreadSessions[s.activeSessionId]
+      ) {
         const nextUnread = { ...s.unreadSessions }
         delete nextUnread[s.activeSessionId]
-        return { activeMainViewId, unreadSessions: nextUnread }
+        return {
+          activeMainViewId,
+          scheduledTasksOpen: false,
+          unreadSessions: nextUnread
+        }
       }
-      return { activeMainViewId }
+      return { activeMainViewId, scheduledTasksOpen: false }
     }),
   setScheduledTasksOpen: (open, tab) =>
     set((s) => ({
@@ -1406,6 +1461,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     })
     state.ensureSessionLoaded(sessionId)
   },
+
+  clearSessionUnread: (sessionId) =>
+    set((s) => {
+      if (!s.unreadSessions[sessionId]) return s
+      const nextUnread = { ...s.unreadSessions }
+      delete nextUnread[sessionId]
+      return { unreadSessions: nextUnread }
+    }),
 
   ensureSessionLoaded: (sessionId) => {
     const state = get()
@@ -2150,9 +2213,14 @@ export const useAppStore = create<AppState>((set, get) => ({
         model: model ?? sess.model,
         createdAt: Date.now()
       }
+      const isViewingSessionFocused =
+        s.activeMainViewId === null &&
+        !s.scheduledTasksOpen &&
+        s.activeSessionId === sessionId &&
+        isWindowFocused()
       const nextMessages = [...sess.messages, msg]
       let nextUnread = s.unreadSessions
-      if (s.unreadSessions[sessionId]) {
+      if (isViewingSessionFocused && s.unreadSessions[sessionId]) {
         nextUnread = { ...s.unreadSessions }
         delete nextUnread[sessionId]
       }
@@ -2171,11 +2239,21 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
 
-  completeAssistantTurn: (sessionId, messageId, reason = 'done') =>
+  completeAssistantTurn: (sessionId, messageId, reason = 'done') => {
+    const state = get()
+    const sess = state.sessions[sessionId]
+    if (!sess) return
+    const isViewingSessionFocused =
+      state.activeMainViewId === null &&
+      !state.scheduledTasksOpen &&
+      state.activeSessionId === sessionId &&
+      isWindowFocused()
+    const shouldMarkUnread =
+      reason !== 'aborted' && !sess.archived && !isViewingSessionFocused
     set((s) => {
-      const sess = s.sessions[sessionId]
-      if (!sess) return s
-      const nextMessages = sess.messages.map((m) => {
+      const cur = s.sessions[sessionId]
+      if (!cur) return s
+      const nextMessages = cur.messages.map((m) => {
         if (m.id !== messageId || m.role !== 'assistant') return m
         return {
           ...m,
@@ -2191,14 +2269,11 @@ export const useAppStore = create<AppState>((set, get) => ({
           })
         }
       })
-      const shouldMarkUnread =
-        reason !== 'aborted' &&
-        (s.activeSessionId !== sessionId || s.activeMainViewId !== null)
       return {
         sessions: {
           ...s.sessions,
           [sessionId]: {
-            ...sess,
+            ...cur,
             messages: nextMessages,
             updatedAt: Date.now()
           }
@@ -2212,7 +2287,11 @@ export const useAppStore = create<AppState>((set, get) => ({
             }
           : {})
       }
-    }),
+    })
+    if (shouldMarkUnread) {
+      playNotificationSound()
+    }
+  },
 
   appendAssistantBlock: (sessionId, messageId, block) =>
     set((s) => {

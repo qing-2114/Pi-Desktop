@@ -297,6 +297,7 @@ export interface AppSettings {
   defaultThinkingLevel: ThinkingLevel
   autoCollapseThinking: boolean
   autoExpandRunningTool: boolean
+  notificationSoundEnabled: boolean
   enabledPlugins: Record<string, boolean>
   deletedPlugins?: string[]
 }

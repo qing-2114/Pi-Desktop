@@ -13,9 +13,13 @@ import {
 import type { AppSettings, AppTheme } from '../shared/models'
 import { registerBrowserControlMainHandlers } from './builtin-browser-service'
 import { registerIpcHandlers } from './ipc-handlers'
+import { TaskbarBadgeService } from './taskbar-badge-service'
 import { terminalService } from './terminal-service'
 import { updaterService } from './updater-service'
 import { WorkerHost } from './worker-host'
+
+// Allow background notification chimes to play without a recent user gesture.
+app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required')
 
 const currentDir = dirname(fileURLToPath(import.meta.url))
 const workerHost = new WorkerHost()
@@ -105,9 +109,18 @@ function resolveTrayIcon(): string | Electron.NativeImage {
     : img
 }
 
+const taskbarBadgeService = new TaskbarBadgeService({
+  getMainWindow: () => mainWindow,
+  getTray: () => tray,
+  resolveWindowIcon,
+  resolveTrayIcon
+})
+
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = createWindow(currentTheme)
+    taskbarBadgeService.syncWindowIcon(mainWindow)
+    taskbarBadgeService.syncTray()
     updateTrayMenu()
     return
   }
@@ -118,6 +131,8 @@ function showMainWindow(): void {
     mainWindow.show()
   }
   mainWindow.focus()
+  taskbarBadgeService.syncWindowIcon(mainWindow)
+  taskbarBadgeService.syncTray()
   updateTrayMenu()
 }
 
@@ -179,6 +194,7 @@ function createTray(): Tray {
   if (tray) return tray
   tray = new Tray(resolveTrayIcon())
   tray.setToolTip('Pi Desktop')
+  taskbarBadgeService.syncTray()
   updateTrayMenu()
 
   tray.on('click', () => {
@@ -218,7 +234,9 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      webviewTag: true
+      webviewTag: true,
+      // Keep unread badge updates and notification sounds responsive when hidden in tray.
+      backgroundThrottling: false
     }
   })
 
@@ -228,6 +246,8 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
 
   win.on('show', () => {
     updateTrayMenu()
+    taskbarBadgeService.syncWindowIcon(win)
+    taskbarBadgeService.syncTray()
   })
 
   win.on('hide', () => {
@@ -272,6 +292,7 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
     updateTrayMenu()
   })
 
+  taskbarBadgeService.syncWindowIcon(win)
   return win
 }
 
@@ -290,7 +311,9 @@ if (!gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     registerIpcHandlers(workerHost, {
-      onThemeChange: (theme) => syncWindowTheme(theme)
+      onThemeChange: (theme) => syncWindowTheme(theme),
+      onSettingsChange: (settings) => workerHost.applyAppSettings(settings),
+      onBadgeCountChange: (payload) => taskbarBadgeService.applyBadge(payload)
     })
     registerBrowserControlMainHandlers(workerHost)
 
@@ -309,6 +332,7 @@ if (!gotSingleInstanceLock) {
       if (saved?.theme) {
         initialTheme = saved.theme
       }
+      workerHost.applyAppSettings(saved)
     } catch (err) {
       console.error('[pi-main] Failed to start worker on boot:', err)
     }

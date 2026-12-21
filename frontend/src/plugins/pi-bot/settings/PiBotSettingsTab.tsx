@@ -91,8 +91,8 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
           <span>路由模型与底层会话轮转</span>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
+        <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col justify-between">
             <label className="mb-1 block text-xs text-[var(--text-secondary)]">
               群聊路由 / 记忆提炼模型（建议选轻量快模型）
             </label>
@@ -100,12 +100,12 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
               value={selectedRouterValue}
               options={routerModelOptions}
               onChange={handleRouterModelChange}
-              className="w-full"
+              className="h-8 w-full"
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div>
+          <div className="grid min-w-0 grid-cols-2 grid-rows-1 items-stretch gap-2">
+            <div className="flex min-w-0 flex-col justify-between">
               <label className="mb-1 block text-xs text-[var(--text-secondary)]">
                 Fold 自动轮转阈值 (%)
               </label>
@@ -118,10 +118,10 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
                   const pct = Math.min(95, Math.max(40, Number(e.target.value) || 75))
                   void updateConfig({ foldThresholdRatio: pct / 100 })
                 }}
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
-            <div>
+            <div className="flex min-w-0 flex-col justify-between">
               <label className="mb-1 block text-xs text-[var(--text-secondary)]">
                 空闲回收超时 (分钟)
               </label>
@@ -138,7 +138,7 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
                     )
                   })
                 }
-                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
           </div>

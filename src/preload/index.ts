@@ -16,6 +16,8 @@ const api: PiDesktopAPI = {
     getChangelog: () => ipcRenderer.invoke('pi-desktop:app:getChangelog'),
     notifyDesktop: (payload) =>
       ipcRenderer.invoke('pi-desktop:app:notifyDesktop', payload),
+    setBadgeCount: (payload) =>
+      ipcRenderer.invoke('pi-desktop:app:setBadgeCount', payload),
     quit: () => ipcRenderer.invoke('pi-desktop:app:quit'),
     getUpdateState: () => ipcRenderer.invoke('pi-desktop:update:getState'),
     checkForUpdates: () => ipcRenderer.invoke('pi-desktop:update:check'),

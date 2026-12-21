@@ -32,6 +32,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   defaultThinkingLevel: 'medium',
   autoCollapseThinking: true,
   autoExpandRunningTool: true,
+  notificationSoundEnabled: true,
   enabledPlugins: {
     'pi-bot': true,
     'pi-subagent': true,

@@ -17,6 +17,7 @@ import {
   Sliders,
   Sun,
   Trash2,
+  Volume2,
   X
 } from 'lucide-react'
 import type { AppTheme, MessageSendMode, ThinkingLevel } from '@/types/models'
@@ -34,6 +35,7 @@ import { PiLogo } from '@/components/common/PiLogo'
 import { ModelProvidersPanel } from '@/components/Settings/ModelProvidersPanel'
 import { GlobalInstructionsPanel } from '@/components/Settings/GlobalInstructionsPanel'
 import { ArchivedSessionsPanel } from '@/components/Settings/ArchivedSessionsPanel'
+import { playNotificationSound } from '@/utils/notification-sound'
 
 const SEND_SHORTCUT_OPTIONS: Array<SelectOption<'enter' | 'mod+enter'>> = [
   { value: 'enter', label: 'Enter 发送 / Shift+Enter 换行' },
@@ -402,6 +404,43 @@ export function SettingsModal() {
                     options={SEND_SHORTCUT_OPTIONS}
                     onChange={(sendShortcut) => updateSettings({ sendShortcut })}
                   />
+                </div>
+
+                {/* Notification Sound */}
+                <div className="flex items-center justify-between gap-4 border-t border-[var(--border-subtle)] pt-5">
+                  <div>
+                    <div className="text-xs font-semibold text-[var(--text-primary)]">
+                      消息提示音
+                    </div>
+                    <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                      后台会话回复完成、等待确认或 Bot 推送提醒时播放柔和提示音（不与系统通知音叠加）
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => playNotificationSound({ force: true })}
+                      aria-label="试听消息提示音"
+                      className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                    >
+                      <Volume2 className="h-3.5 w-3.5" />
+                      <span>试听</span>
+                    </button>
+                    <label className="relative inline-flex cursor-pointer items-center">
+                      <input
+                        type="checkbox"
+                        checked={settings.notificationSoundEnabled !== false}
+                        onChange={(e) =>
+                          updateSettings({
+                            notificationSoundEnabled: e.target.checked
+                          })
+                        }
+                        aria-label="消息提示音"
+                        className="peer sr-only"
+                      />
+                      <div className="h-5 w-9 rounded-full bg-[var(--border-strong)] transition-colors peer-checked:bg-[var(--accent)] after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-[var(--bg-canvas)] after:transition-transform peer-checked:after:translate-x-4" />
+                    </label>
+                  </div>
                 </div>
 
                 {/* Default Streaming Message Send Mode */}

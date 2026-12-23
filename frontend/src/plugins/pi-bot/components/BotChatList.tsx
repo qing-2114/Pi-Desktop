@@ -241,15 +241,15 @@ export function BotChatList({
         </button>
       </div>
 
+      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
+      <ScheduledTasksSidebarEntry tab="bots" />
+
       {/* Plugin Sidebar Top Slots (e.g. pi-im 工作 | 摸鱼 toggle) — aligned identically with Workbench */}
       {sidebarTopSlots.map(({ pluginId, component: SlotComp }) => (
         <div key={pluginId} className="shrink-0">
           <SlotComp ctx={createPluginContext(pluginId)} />
         </div>
       ))}
-
-      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
-      <ScheduledTasksSidebarEntry tab="bots" />
 
       {/* Search Bar */}
       <div className="shrink-0 px-3 pb-2">

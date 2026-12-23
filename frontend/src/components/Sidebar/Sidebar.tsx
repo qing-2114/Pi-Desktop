@@ -612,15 +612,15 @@ export function Sidebar() {
         </button>
       </div>
 
+      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
+      <ScheduledTasksSidebarEntry tab="workspace" />
+
       {/* Plugin Sidebar Top Slots (e.g. pi-im 工作 | 摸鱼 toggle) */}
       {sidebarTopSlots.map(({ pluginId, component: SlotComp }) => (
         <div key={pluginId} className="shrink-0">
           <SlotComp ctx={createPluginContext(pluginId)} />
         </div>
       ))}
-
-      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
-      <ScheduledTasksSidebarEntry tab="workspace" />
 
       {/* Scrollable Feishu + Projects + Conversations */}
       <div className="flex-1 overflow-y-auto px-3 pb-3">

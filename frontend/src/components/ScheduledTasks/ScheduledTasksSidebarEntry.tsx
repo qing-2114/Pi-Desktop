@@ -6,7 +6,7 @@ import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
 
 /**
  * Unified "定时任务" entry rendered in both the Workbench Sidebar and the Bots sidebar,
- * right below the `工作 | 摸鱼` segmented toggle. Works even when pi-im is disabled.
+ * right above the `工作 | 摸鱼` segmented toggle. Works even when pi-im is disabled.
  */
 export function ScheduledTasksSidebarEntry({ tab }: { tab: 'workspace' | 'bots' }) {
   const open = useAppStore((s) => s.scheduledTasksOpen)

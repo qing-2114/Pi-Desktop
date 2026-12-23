@@ -72,6 +72,14 @@ interface PendingFeishuTurn {
   startedAt: number
 }
 
+interface LiveTurnBuffer {
+  messageId: string
+  blockOrder: string[]
+  textBlocks: Map<string, string>
+  toolNamesByCallId: Map<string, string>
+  toolNotes: string[]
+}
+
 const DEFAULT_STORED_CONFIG: StoredPiImConfig = {
   domain: 'feishu',
   defaultWorkspaceId: '',
@@ -598,12 +606,18 @@ function extractTurnExchange(messages: ChatMessage[], lastError?: string): {
   toolSummary: string
 } {
   let userPrompt = ''
-  let assistantText = ''
+  const assistantTextParts: string[] = []
   const toolNotes: string[] = []
 
+  // Only inspect assistant messages strictly after the latest user message.
+  // Never cross a user message boundary to pick up a stale reply from an earlier turn.
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
-    if (!assistantText && msg.role === 'assistant') {
+    if (msg.role === 'user') {
+      userPrompt = msg.content.trim()
+      break
+    }
+    if (msg.role === 'assistant') {
       const textParts: string[] = []
       for (const blk of msg.blocks) {
         if (blk.type === 'text' && blk.content.trim()) {
@@ -616,14 +630,14 @@ function extractTurnExchange(messages: ChatMessage[], lastError?: string): {
           )
         }
       }
-      assistantText = textParts.join('\n\n').trim()
-    }
-    if (msg.role === 'user') {
-      userPrompt = msg.content.trim()
-      if (assistantText || i === 0) break
+      const joined = textParts.join('\n\n').trim()
+      if (joined) {
+        assistantTextParts.unshift(joined)
+      }
     }
   }
 
+  let assistantText = assistantTextParts.join('\n\n').trim()
   if (!assistantText && lastError) {
     assistantText = `执行失败：${lastError}`
   }
@@ -631,7 +645,7 @@ function extractTurnExchange(messages: ChatMessage[], lastError?: string): {
   return {
     userPrompt,
     assistantText,
-    toolSummary: toolNotes.slice(-6).join('、')
+    toolSummary: toolNotes.reverse().slice(-6).join('、')
   }
 }
 
@@ -749,9 +763,73 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
   let isActive = false
 
   const processedMessageIds = new Set<string>()
-  const pendingFeishuTurns = new Map<string, PendingFeishuTurn>()
+  const pendingFeishuTurns = new Map<string, PendingFeishuTurn[]>()
+  const liveTurnBuffers = new Map<string, LiveTurnBuffer>()
   const dispatchedTaskSessions = new Set<string>()
   const lastSessionErrors = new Map<string, string>()
+
+  const getActivePendingFeishuTurn = (
+    sessionId: string
+  ): PendingFeishuTurn | undefined => pendingFeishuTurns.get(sessionId)?.[0]
+
+  const hasPendingFeishuTurn = (sessionId: string): boolean =>
+    (pendingFeishuTurns.get(sessionId)?.length ?? 0) > 0
+
+  const enqueuePendingFeishuTurn = (
+    sessionId: string,
+    turn: PendingFeishuTurn
+  ): void => {
+    const queue = pendingFeishuTurns.get(sessionId)
+    if (queue) {
+      queue.push(turn)
+    } else {
+      pendingFeishuTurns.set(sessionId, [turn])
+    }
+  }
+
+  const replaceOrPushActivePendingFeishuTurn = (
+    sessionId: string,
+    turn: PendingFeishuTurn
+  ): void => {
+    const queue = pendingFeishuTurns.get(sessionId)
+    if (queue && queue.length > 0) {
+      queue[0] = turn
+    } else {
+      pendingFeishuTurns.set(sessionId, [turn])
+    }
+  }
+
+  const removePendingFeishuTurn = (
+    sessionId: string,
+    turn: PendingFeishuTurn
+  ): void => {
+    const queue = pendingFeishuTurns.get(sessionId)
+    if (!queue) return
+    const idx = queue.indexOf(turn)
+    if (idx !== -1) {
+      queue.splice(idx, 1)
+    }
+    if (queue.length === 0) {
+      pendingFeishuTurns.delete(sessionId)
+    }
+  }
+
+  const shiftPendingFeishuTurn = (
+    sessionId: string,
+    clearRemaining: boolean
+  ): PendingFeishuTurn | undefined => {
+    const queue = pendingFeishuTurns.get(sessionId)
+    if (!queue || queue.length === 0) return undefined
+    const head = queue.shift()
+    if (clearRemaining || queue.length === 0) {
+      pendingFeishuTurns.delete(sessionId)
+    }
+    return head
+  }
+
+  const clearPendingFeishuTurns = (sessionId: string): void => {
+    pendingFeishuTurns.delete(sessionId)
+  }
   const seenBotNotificationIds = new Set<string>()
   const lastBotForwardAtByChat = new Map<string, number>()
   const dispatchedBotChats = new Map<string, number>()
@@ -1479,13 +1557,13 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     }
 
     const preamble = formatNotificationPreamble(queuedNotices, quotedMeta, extraPreamble)
-
-    pendingFeishuTurns.set(sessionId, {
+    const pendingTurnEntry: PendingFeishuTurn = {
       chatId,
       replyToMessageId: messageId,
       startedAt: Date.now()
-    })
+    }
 
+    let insertedTurn = false
     try {
       const isBusy =
         detail.status === 'streaming' ||
@@ -1501,18 +1579,24 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           : text
         if (sendMode === 'steer') {
           await ctx.host.steer(sessionId, busyText, attachments)
+          replaceOrPushActivePendingFeishuTurn(sessionId, pendingTurnEntry)
+          insertedTurn = true
           await sendFeishuText(
             { chatId, replyToMessageId: messageId },
             '⚡ 当前飞书会话正在执行中，已将你的消息直接插入引导。'
           )
         } else {
           await ctx.host.followUp(sessionId, busyText, attachments)
+          enqueuePendingFeishuTurn(sessionId, pendingTurnEntry)
+          insertedTurn = true
           await sendFeishuText(
             { chatId, replyToMessageId: messageId },
             '⏳ 当前飞书会话正在执行中，已将你的消息加入排队。'
           )
         }
       } else {
+        enqueuePendingFeishuTurn(sessionId, pendingTurnEntry)
+        insertedTurn = true
         await ctx.host.prompt({
           sessionId,
           text,
@@ -1521,7 +1605,9 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         })
       }
     } catch (err) {
-      pendingFeishuTurns.delete(sessionId)
+      if (insertedTurn) {
+        removePendingFeishuTurn(sessionId, pendingTurnEntry)
+      }
       // Restore notices if prompt failed before reaching the model
       if (queuedNotices.length > 0) {
         pendingNotifications[sessionId] = [
@@ -1645,7 +1731,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         await sendFeishuText({ chatId, replyToMessageId: messageId }, '当前没有正在运行的飞书会话。')
         return true
       }
-      pendingFeishuTurns.delete(activeFeishu.id)
+      clearPendingFeishuTurns(activeFeishu.id)
+      liveTurnBuffers.delete(activeFeishu.id)
       await ctx.host.abort(activeFeishu.id)
       await sendFeishuText({ chatId, replyToMessageId: messageId }, '🛑 已中止当前飞书会话的执行。')
       return true
@@ -1976,18 +2063,22 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
   const handleTurnCompleted = async (
     ctx: WorkerPluginContext,
     sessionId: string,
-    reason: 'done' | 'aborted' | 'error'
+    reason: 'done' | 'aborted' | 'error',
+    continuation?: 'steer' | 'follow_up',
+    liveTurn?: LiveTurnBuffer
   ): Promise<void> => {
     if (sessionId.startsWith('pibot-')) return
     // Workspace scheduled task sessions handle their own Feishu forwarding based on task config
     if (isScheduledTaskSession(sessionId)) return
 
-    const pendingTurn = pendingFeishuTurns.get(sessionId)
-    if (pendingTurn) {
-      pendingFeishuTurns.delete(sessionId)
-    }
+    // A steer (or background-task callback) only splits the UI assistant bubble mid-run;
+    // the agent is still actively generating the steered reply, so keep pending turns intact.
+    if (continuation === 'steer') return
 
-    const wasDispatchedFromFeishu = dispatchedTaskSessions.delete(sessionId)
+    const pendingTurn = shiftPendingFeishuTurn(sessionId, !continuation)
+    const wasDispatchedFromFeishu = continuation
+      ? dispatchedTaskSessions.has(sessionId)
+      : dispatchedTaskSessions.delete(sessionId)
 
     const lastError = lastSessionErrors.get(sessionId)
     lastSessionErrors.delete(sessionId)
@@ -2007,10 +2098,33 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
 
     if (detail.source === 'pi-bot') return
 
-    const { userPrompt, assistantText, toolSummary } = extractTurnExchange(
-      detail.messages,
-      lastError
-    )
+    const liveAssistantText = liveTurn
+      ? liveTurn.blockOrder
+          .map((id) => liveTurn.textBlocks.get(id)?.trim() ?? '')
+          .filter(Boolean)
+          .join('\n\n')
+          .trim()
+      : ''
+    const liveToolSummary = liveTurn ? liveTurn.toolNotes.slice(-6).join('、') : ''
+
+    const fallbackExchange = extractTurnExchange(detail.messages, lastError)
+    const userPrompt = fallbackExchange.userPrompt
+    let assistantText: string
+    let toolSummary: string
+
+    if (liveTurn && (liveAssistantText || liveToolSummary)) {
+      assistantText = liveAssistantText || (lastError ? `执行失败：${lastError}` : '')
+      toolSummary = liveToolSummary
+    } else if (lastError) {
+      assistantText = `执行失败：${lastError}`
+      toolSummary = liveToolSummary || fallbackExchange.toolSummary
+    } else if (!continuation) {
+      assistantText = fallbackExchange.assistantText
+      toolSummary = fallbackExchange.toolSummary
+    } else {
+      assistantText = ''
+      toolSummary = ''
+    }
 
     // Case 1: Turn was directly inside the unified Feishu conversation -> send full reply back
     if (pendingTurn) {
@@ -2779,7 +2893,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         if (!text) {
           return { content: '缺少 text 参数（消息正文不能为空）', isError: true }
         }
-        const pending = pendingFeishuTurns.get(toolCtx.sessionId)
+        const pending = getActivePendingFeishuTurn(toolCtx.sessionId)
         const target = {
           chatId: pending?.chatId ?? config.boundChatId,
           openId: config.boundOpenId
@@ -2867,7 +2981,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         if (!rawPath) {
           return { content: '缺少 path 参数（请提供本地图片路径）', isError: true }
         }
-        const pending = pendingFeishuTurns.get(toolCtx.sessionId)
+        const pending = getActivePendingFeishuTurn(toolCtx.sessionId)
         const target = {
           chatId: pending?.chatId ?? config.boundChatId,
           openId: config.boundOpenId
@@ -2950,7 +3064,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         if (!rawPath) {
           return { content: '缺少 path 参数（请提供本地文件路径）', isError: true }
         }
-        const pending = pendingFeishuTurns.get(toolCtx.sessionId)
+        const pending = getActivePendingFeishuTurn(toolCtx.sessionId)
         const target = {
           chatId: pending?.chatId ?? config.boundChatId,
           openId: config.boundOpenId
@@ -3076,6 +3190,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         qrAbortController = null
       }
       qrState = { status: 'idle' }
+      liveTurnBuffers.clear()
       disconnectFeishu()
     },
 
@@ -3327,6 +3442,69 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
 
       if (event.type === 'turn.start') {
         lastSessionErrors.delete(event.sessionId)
+        liveTurnBuffers.set(event.sessionId, {
+          messageId: event.messageId,
+          blockOrder: [],
+          textBlocks: new Map(),
+          toolNamesByCallId: new Map(),
+          toolNotes: []
+        })
+        return
+      }
+
+      if (event.type === 'assistant.block.start') {
+        if (event.blockType === 'text') {
+          const buf = liveTurnBuffers.get(event.sessionId)
+          if (buf && buf.messageId === event.messageId && !buf.textBlocks.has(event.blockId)) {
+            buf.blockOrder.push(event.blockId)
+            buf.textBlocks.set(event.blockId, '')
+          }
+        }
+        return
+      }
+
+      if (event.type === 'assistant.delta') {
+        if (event.blockType === 'text' && event.delta) {
+          let buf = liveTurnBuffers.get(event.sessionId)
+          if (!buf || buf.messageId !== event.messageId) {
+            buf = {
+              messageId: event.messageId,
+              blockOrder: [],
+              textBlocks: new Map(),
+              toolNamesByCallId: new Map(),
+              toolNotes: []
+            }
+            liveTurnBuffers.set(event.sessionId, buf)
+          }
+          if (!buf.textBlocks.has(event.blockId)) {
+            buf.blockOrder.push(event.blockId)
+            buf.textBlocks.set(event.blockId, event.delta)
+          } else {
+            buf.textBlocks.set(
+              event.blockId,
+              (buf.textBlocks.get(event.blockId) ?? '') + event.delta
+            )
+          }
+        }
+        return
+      }
+
+      if (event.type === 'tool.start') {
+        const buf = liveTurnBuffers.get(event.sessionId)
+        if (buf && buf.messageId === event.messageId) {
+          buf.toolNamesByCallId.set(event.toolCallId, event.toolName)
+        }
+        return
+      }
+
+      if (event.type === 'tool.end') {
+        const buf = liveTurnBuffers.get(event.sessionId)
+        if (buf && buf.messageId === event.messageId) {
+          const name = buf.toolNamesByCallId.get(event.toolCallId) ?? 'tool'
+          buf.toolNotes.push(
+            `${name}(${event.status === 'success' ? '成功' : event.status})`
+          )
+        }
         return
       }
 
@@ -3338,11 +3516,11 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       if (event.type === 'ui.request') {
         if (event.sessionId.startsWith('pibot-')) return
         const shouldNotifyFeishu =
-          pendingFeishuTurns.has(event.sessionId) ||
+          hasPendingFeishuTurn(event.sessionId) ||
           dispatchedTaskSessions.has(event.sessionId) ||
           config.presence === 'slacking'
         if (shouldNotifyFeishu && larkClient && (config.boundChatId || config.boundOpenId)) {
-          const pending = pendingFeishuTurns.get(event.sessionId)
+          const pending = getActivePendingFeishuTurn(event.sessionId)
           const sess = ctx.host.listSessions().find((s) => s.id === event.sessionId)
           const workspaces = ctx.host.listWorkspaces()
           const wsName =
@@ -3364,7 +3542,21 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       }
 
       if (event.type === 'turn.end') {
-        await handleTurnCompleted(ctx, event.sessionId, event.reason)
+        const currentBuf = liveTurnBuffers.get(event.sessionId)
+        const matchedLiveBuf =
+          currentBuf && currentBuf.messageId === event.messageId
+            ? currentBuf
+            : undefined
+        if (matchedLiveBuf) {
+          liveTurnBuffers.delete(event.sessionId)
+        }
+        await handleTurnCompleted(
+          ctx,
+          event.sessionId,
+          event.reason,
+          event.continuation,
+          matchedLiveBuf
+        )
       }
     },
 
@@ -3631,6 +3823,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         config.presence = 'working'
         pendingNotifications = {}
         noticeMetaMap = {}
+        pendingFeishuTurns.clear()
+        liveTurnBuffers.clear()
         dispatchedTaskSessions.clear()
         await persistConfig()
         await persistPendingNotifications()

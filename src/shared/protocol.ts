@@ -54,7 +54,14 @@ export type SessionEventPayload =
       messageId: string
       model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
     }
-  | { type: 'turn.end'; sessionId: string; messageId: string; reason: 'done' | 'aborted' | 'error' }
+  | {
+      type: 'turn.end'
+      sessionId: string
+      messageId: string
+      reason: 'done' | 'aborted' | 'error'
+      /** Present when this assistant turn ended only because a steer or follow-up user message split an ongoing agent run */
+      continuation?: 'steer' | 'follow_up'
+    }
   | {
       type: 'assistant.block.start'
       sessionId: string

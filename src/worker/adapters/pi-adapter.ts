@@ -771,6 +771,7 @@ export class PiSessionHandle {
   private pendingSteers: PendingQueueEntry[] = []
   private pendingFollowUps: PendingQueueEntry[] = []
   private deliveringFollowUps: PendingQueueEntry[] = []
+  private pendingFollowUpDeliveries = 0
   private lastSdkSteeringCount = 0
   private lastSdkFollowUpCount = 0
   private isUpdatingQueue = false
@@ -1097,6 +1098,7 @@ export class PiSessionHandle {
       this.pendingSteers = []
       this.pendingFollowUps = []
       this.deliveringFollowUps = []
+      this.pendingFollowUpDeliveries = 0
       this.lastSdkSteeringCount = 0
       this.lastSdkFollowUpCount = 0
     } finally {
@@ -1555,6 +1557,7 @@ export class PiSessionHandle {
           this.pendingErrorMessage = null
           this.wasAborted = false
           this.hasAssistantContentInActiveMessage = false
+          this.pendingFollowUpDeliveries = 0
           this.blockIdsByIndex.clear()
           this.toolBlockIds.clear()
           this.callbacks.onEvent({
@@ -1584,6 +1587,7 @@ export class PiSessionHandle {
 
           const followUpDequeued = this.lastSdkFollowUpCount - nextFollowUpCount
           if (followUpDequeued > 0) {
+            this.pendingFollowUpDeliveries += followUpDequeued
             const moved = this.pendingFollowUps.splice(
               0,
               Math.min(followUpDequeued, this.pendingFollowUps.length)
@@ -1599,12 +1603,19 @@ export class PiSessionHandle {
         case 'message_start': {
           const msg = event.message as unknown as Record<string, unknown>
           if (msg.role === 'user') {
+            const isFollowUp =
+              this.deliveringFollowUps.length > 0 ||
+              this.pendingFollowUpDeliveries > 0
+            if (this.pendingFollowUpDeliveries > 0) {
+              this.pendingFollowUpDeliveries--
+            }
             if (this.activeMessageId && this.hasAssistantContentInActiveMessage) {
               this.callbacks.onEvent({
                 type: 'turn.end',
                 sessionId: this.id,
                 messageId: this.activeMessageId,
-                reason: 'done'
+                reason: 'done',
+                continuation: isFollowUp ? 'follow_up' : 'steer'
               })
               this.activeMessageId = null
               this.hasAssistantContentInActiveMessage = false

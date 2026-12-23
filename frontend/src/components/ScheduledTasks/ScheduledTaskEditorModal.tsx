@@ -32,6 +32,7 @@ import {
 import { useAppStore, resolveDefaultModel } from '@/stores/app-store'
 import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
 import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
+import { isPluginEnabled } from '@/plugins/registry'
 import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
 
 const DEFAULT_MODEL = '__default__'
@@ -115,6 +116,11 @@ export function ScheduledTaskEditorModal({
 
   const editingTask = target?.workspaceTask ?? null
   const editingRoutine = target?.botRoutine ?? null
+  const piBotEnabled = isPluginEnabled(
+    'pi-bot',
+    settings.enabledPlugins,
+    settings.deletedPlugins
+  )
 
   const [scope, setScope] = useState<'workspace' | 'bot'>('workspace')
   const [workspaceId, setWorkspaceId] = useState('')
@@ -225,14 +231,15 @@ export function ScheduledTaskEditorModal({
       return
     }
 
-    setScope(target.scope)
+    const initialScope = piBotEnabled ? target.scope : 'workspace'
+    setScope(initialScope)
     setWorkspaceId(target.defaultWorkspaceId ?? workspaces[0]?.id ?? '')
     setBotId(target.defaultBotId ?? bots[0]?.id ?? '')
     setTitle('')
     setPrompt('')
     setScheduleType('cron')
     setCronExpr('0 9 * * *')
-    setIntervalMinutesText(target.scope === 'bot' ? '120' : '60')
+    setIntervalMinutesText(initialScope === 'bot' ? '120' : '60')
     setRunAtLocal(toDateTimeLocal(Date.now() + 3600_000))
     setSessionMode('new_session')
     setTargetSessionId('')
@@ -248,7 +255,13 @@ export function ScheduledTaskEditorModal({
   }, [target])
 
   const isEditing = Boolean(editingTask || editingRoutine)
-  const effectiveScope = editingTask ? 'workspace' : editingRoutine ? 'bot' : scope
+  const effectiveScope = editingTask
+    ? 'workspace'
+    : editingRoutine
+      ? 'bot'
+      : piBotEnabled
+        ? scope
+        : 'workspace'
 
   const workspaceOptions = useMemo<Array<SelectOption<string>>>(() => {
     if (workspaces.length === 0) {
@@ -352,7 +365,7 @@ export function ScheduledTaskEditorModal({
     return `${formatScheduleHumanReadable({ scheduleType: 'once', runAt: ts })}（${next}）`
   }, [scheduleType, cronExpr, parsedIntervalMinutes, minIntervalMinutes, runAtLocal])
 
-  if (!target) return null
+  if (!target || (!piBotEnabled && editingRoutine)) return null
 
   const modalTitle = editingTask
     ? `编辑工作区定时任务 · ${editingTask.title}`
@@ -544,7 +557,7 @@ export function ScheduledTaskEditorModal({
               <span className="text-xs font-semibold text-[var(--text-primary)]">
                 作用域与归属
               </span>
-              {!isEditing && (
+              {!isEditing && piBotEnabled && (
                 <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5 text-[11px]">
                   <button
                     type="button"

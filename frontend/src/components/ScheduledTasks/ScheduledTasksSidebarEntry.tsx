@@ -3,6 +3,7 @@ import { Clock, ChevronRight, Loader2 } from 'lucide-react'
 import { useAppStore } from '@/stores/app-store'
 import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
 import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
+import { isPluginEnabled } from '@/plugins/registry'
 
 /**
  * Unified "定时任务" entry rendered in both the Workbench Sidebar and the Bots sidebar,
@@ -11,6 +12,9 @@ import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
 export function ScheduledTasksSidebarEntry({ tab }: { tab: 'workspace' | 'bots' }) {
   const open = useAppStore((s) => s.scheduledTasksOpen)
   const toggleScheduledTasksOpen = useAppStore((s) => s.toggleScheduledTasksOpen)
+  const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
+  const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
+  const piBotEnabled = isPluginEnabled('pi-bot', enabledPlugins, deletedPlugins)
 
   const workspaceTasks = useScheduledTaskStore((s) => s.tasks)
   const tasksLoaded = useScheduledTaskStore((s) => s.loaded)
@@ -23,11 +27,13 @@ export function ScheduledTasksSidebarEntry({ tab }: { tab: 'workspace' | 'bots' 
 
   useEffect(() => {
     if (!tasksLoaded) void fetchTasks()
-    if (!piBotLoaded) void fetchPiBotSnapshot()
-  }, [tasksLoaded, fetchTasks, piBotLoaded, fetchPiBotSnapshot])
+    if (piBotEnabled && !piBotLoaded) void fetchPiBotSnapshot()
+  }, [tasksLoaded, fetchTasks, piBotEnabled, piBotLoaded, fetchPiBotSnapshot])
 
   const enabledWorkspaceCount = workspaceTasks.filter((t) => t.enabled).length
-  const enabledBotCount = piBotRoutines.filter((r) => r.enabled).length
+  const enabledBotCount = piBotEnabled
+    ? piBotRoutines.filter((r) => r.enabled).length
+    : 0
   const enabledCount = enabledWorkspaceCount + enabledBotCount
   const runningCount = Object.values(runningTaskIds).filter(Boolean).length
 
@@ -37,9 +43,13 @@ export function ScheduledTasksSidebarEntry({ tab }: { tab: 'workspace' | 'bots' 
     <div className="shrink-0 px-3 pb-2">
       <button
         type="button"
-        onClick={() => toggleScheduledTasksOpen(tab)}
+        onClick={() => toggleScheduledTasksOpen(piBotEnabled ? tab : 'workspace')}
         aria-pressed={isActive}
-        title={`定时任务：${enabledWorkspaceCount} 个工作区任务、${enabledBotCount} 个 Bot 任务已启用`}
+        title={
+          piBotEnabled
+            ? `定时任务：${enabledWorkspaceCount} 个工作区任务、${enabledBotCount} 个 Bot 任务已启用`
+            : `定时任务：${enabledWorkspaceCount} 个工作区任务已启用`
+        }
         className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12.5px] font-medium transition-colors ${
           isActive
             ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'

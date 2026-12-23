@@ -14,6 +14,7 @@ import type { WorkspaceScheduledTask } from '@shared/scheduled-task-types'
 import { useAppStore } from '@/stores/app-store'
 import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
 import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
+import { isPluginEnabled } from '@/plugins/registry'
 import { isElectronRuntime } from '@/services/desktop-client'
 import { CustomSelect, type SelectOption } from '@/components/common/CustomSelect'
 import { WorkspaceScheduledTaskList } from './WorkspaceScheduledTaskList'
@@ -37,6 +38,10 @@ export function ScheduledTasksView({
   const closeView = useAppStore((s) => s.setScheduledTasksOpen)
   const workspaces = useAppStore((s) => s.workspaces)
   const activeWorkspaceId = useAppStore((s) => s.activeWorkspaceId)
+  const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
+  const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
+  const piBotEnabled = isPluginEnabled('pi-bot', enabledPlugins, deletedPlugins)
+  const effectiveTab = piBotEnabled ? tab : 'workspace'
 
   const tasks = useScheduledTaskStore((s) => s.tasks)
   const tasksLoaded = useScheduledTaskStore((s) => s.loaded)
@@ -60,8 +65,20 @@ export function ScheduledTasksView({
   }, [tasksLoaded, fetchTasks])
 
   useEffect(() => {
-    if (!piBotLoaded) void fetchPiBotSnapshot()
-  }, [piBotLoaded, fetchPiBotSnapshot])
+    if (piBotEnabled && !piBotLoaded) void fetchPiBotSnapshot()
+  }, [piBotEnabled, piBotLoaded, fetchPiBotSnapshot])
+
+  useEffect(() => {
+    if (!piBotEnabled && tab === 'bots') {
+      setTab('workspace')
+    }
+  }, [piBotEnabled, tab, setTab])
+
+  useEffect(() => {
+    if (!piBotEnabled && editorTarget?.scope === 'bot') {
+      setEditorTarget(null)
+    }
+  }, [piBotEnabled, editorTarget])
 
   const botsById = useMemo(() => new Map(bots.map((b) => [b.id, b])), [bots])
   const groupsById = useMemo(() => new Map(groups.map((g) => [g.id, g])), [groups])
@@ -135,10 +152,10 @@ export function ScheduledTasksView({
   ]
 
   const enabledWorkspaceCount = tasks.filter((t) => t.enabled).length
-  const enabledBotCount = routines.filter((r) => r.enabled).length
+  const enabledBotCount = piBotEnabled ? routines.filter((r) => r.enabled).length : 0
 
   const openCreateEditor = () => {
-    if (tab === 'workspace') {
+    if (effectiveTab === 'workspace') {
       const defaultWorkspaceId =
         workspaceFilter !== ALL
           ? workspaceFilter
@@ -151,7 +168,8 @@ export function ScheduledTasksView({
     }
   }
 
-  const isLoading = tab === 'workspace' ? !tasksLoaded && tasksLoading : !piBotLoaded
+  const isLoading =
+    effectiveTab === 'workspace' ? !tasksLoaded && tasksLoading : !piBotLoaded
 
   return (
     <section className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]">
@@ -175,75 +193,90 @@ export function ScheduledTasksView({
                 定时任务中心
               </h1>
               <p className="truncate text-[11.5px] text-[var(--text-muted)]">
-                统一管理 Code Agent 工作区与 Bots 的定时任务 · 共{' '}
-                {enabledWorkspaceCount + enabledBotCount} 个已启用
+                {piBotEnabled
+                  ? `统一管理 Code Agent 工作区与 Bots 的定时任务 · 共 ${enabledWorkspaceCount + enabledBotCount} 个已启用`
+                  : `管理 Code Agent 工作区的定时任务 · 共 ${enabledWorkspaceCount} 个已启用`}
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => closeView(false)}
-            title="关闭定时任务中心，返回会话"
-            aria-label="关闭定时任务中心"
-            className="app-no-drag inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-2.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
-          >
-            <X className="h-3.5 w-3.5" />
-            返回
-          </button>
-        </div>
-
-        <div className="app-no-drag flex flex-wrap items-center justify-between gap-3">
-          {/* Segmented tabs */}
-          <div
-            role="tablist"
-            aria-label="定时任务作用域"
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-1"
-          >
+          <div className="app-no-drag flex shrink-0 items-center gap-2">
+            {!piBotEnabled && (
+              <button
+                type="button"
+                onClick={openCreateEditor}
+                className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 text-xs font-medium whitespace-nowrap text-[var(--accent-foreground)] transition-opacity hover:opacity-90"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>新建定时任务</span>
+              </button>
+            )}
             <button
               type="button"
-              role="tab"
-              aria-selected={tab === 'workspace'}
-              onClick={() => setTab('workspace')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
-                tab === 'workspace'
-                  ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
+              onClick={() => closeView(false)}
+              title="关闭定时任务中心，返回会话"
+              aria-label="关闭定时任务中心"
+              className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/60 px-2.5 text-[11.5px] font-medium whitespace-nowrap text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
             >
-              <FolderOpen className="h-3.5 w-3.5 shrink-0" />
-              <span>工作区</span>
-              <span className="rounded-full bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--text-muted)]">
-                {enabledWorkspaceCount}/{tasks.length}
-              </span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={tab === 'bots'}
-              onClick={() => setTab('bots')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
-                tab === 'bots'
-                  ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-xs'
-                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-              }`}
-            >
-              <Bot className="h-3.5 w-3.5 shrink-0" />
-              <span>Bots</span>
-              <span className="rounded-full bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--text-muted)]">
-                {enabledBotCount}/{routines.length}
-              </span>
+              <X className="h-3.5 w-3.5" />
+              返回
             </button>
           </div>
-
-          <button
-            type="button"
-            onClick={openCreateEditor}
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--accent-foreground)] transition-opacity hover:opacity-90"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>新建定时任务</span>
-          </button>
         </div>
+
+        {piBotEnabled && (
+          <div className="app-no-drag flex flex-wrap items-center justify-between gap-3">
+            {/* Segmented tabs */}
+            <div
+              role="tablist"
+              aria-label="定时任务作用域"
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'workspace'}
+                onClick={() => setTab('workspace')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                  effectiveTab === 'workspace'
+                    ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+                <span>工作区</span>
+                <span className="rounded-full bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--text-muted)]">
+                  {enabledWorkspaceCount}/{tasks.length}
+                </span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={effectiveTab === 'bots'}
+                onClick={() => setTab('bots')}
+                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-all ${
+                  effectiveTab === 'bots'
+                    ? 'bg-[var(--bg-canvas)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                <Bot className="h-3.5 w-3.5 shrink-0" />
+                <span>Bots</span>
+                <span className="rounded-full bg-[var(--bg-surface)] px-1.5 text-[10px] tabular-nums text-[var(--text-muted)]">
+                  {enabledBotCount}/{routines.length}
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={openCreateEditor}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[var(--accent)] px-3.5 py-1.5 text-xs font-medium whitespace-nowrap text-[var(--accent-foreground)] transition-opacity hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>新建定时任务</span>
+            </button>
+          </div>
+        )}
       </header>
 
       {/* Toolbar: search & scope filters */}
@@ -255,7 +288,7 @@ export function ScheduledTasksView({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={
-              tab === 'workspace'
+              effectiveTab === 'workspace'
                 ? '搜索工作区定时任务标题、Prompt 或工作区…'
                 : '搜索 Bot 定时任务名称、Prompt 或归属 Bot…'
             }
@@ -263,7 +296,7 @@ export function ScheduledTasksView({
           />
         </div>
 
-        {tab === 'workspace' ? (
+        {effectiveTab === 'workspace' ? (
           <div className="w-[190px] shrink-0">
             <CustomSelect
               value={workspaceFilter}
@@ -304,7 +337,7 @@ export function ScheduledTasksView({
             <Loader2 className="h-4 w-4 animate-spin" />
             正在加载定时任务…
           </div>
-        ) : tab === 'workspace' ? (
+        ) : effectiveTab === 'workspace' ? (
           <WorkspaceScheduledTaskList
             tasks={filteredWorkspaceTasks}
             onEdit={(task: WorkspaceScheduledTask) =>
@@ -320,7 +353,7 @@ export function ScheduledTasksView({
           />
         )}
 
-        {tab === 'workspace' && tasksLoaded && filteredWorkspaceTasks.length === 0 && (
+        {effectiveTab === 'workspace' && tasksLoaded && filteredWorkspaceTasks.length === 0 && (
           <div className="mt-4 flex items-center justify-center gap-1.5 text-[11px] text-[var(--text-muted)]">
             <Calendar className="h-3.5 w-3.5" />
             工作区定时任务采用 Cron / 固定间隔 / 单次定时触发，到点自动在目标工作区执行。

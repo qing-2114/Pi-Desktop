@@ -993,6 +993,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!enabled && state.activeMainViewId?.startsWith(`${pluginId}:`)) {
       set({ activeMainViewId: null })
     }
+    if (!enabled && pluginId === 'pi-bot' && state.scheduledTasksTab === 'bots') {
+      set({ scheduledTasksTab: 'workspace' })
+    }
     const api = getDesktopAPI()
     if (api) {
       void api.plugin.setEnabled(pluginId, enabled).catch(() => {})
@@ -1022,6 +1025,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (state.activeMainViewId?.startsWith(`${pluginId}:`)) {
       set({ activeMainViewId: null })
+    }
+    if (pluginId === 'pi-bot' && state.scheduledTasksTab === 'bots') {
+      set({ scheduledTasksTab: 'workspace' })
     }
     const api = getDesktopAPI()
     if (api) {
@@ -1298,21 +1304,39 @@ export const useAppStore = create<AppState>((set, get) => ({
       return { activeMainViewId, scheduledTasksOpen: false }
     }),
   setScheduledTasksOpen: (open, tab) =>
-    set((s) => ({
-      scheduledTasksOpen: open,
-      scheduledTasksTab: tab ?? s.scheduledTasksTab
-    })),
+    set((s) => {
+      const piBotEnabled =
+        !s.settings.deletedPlugins?.includes('pi-bot') &&
+        (s.settings.enabledPlugins['pi-bot'] ?? true)
+      const nextTab = tab ?? s.scheduledTasksTab
+      return {
+        scheduledTasksOpen: open,
+        scheduledTasksTab: piBotEnabled ? nextTab : 'workspace'
+      }
+    }),
   toggleScheduledTasksOpen: (tab) =>
     set((s) => {
-      if (s.scheduledTasksOpen && (!tab || s.scheduledTasksTab === tab)) {
+      const piBotEnabled =
+        !s.settings.deletedPlugins?.includes('pi-bot') &&
+        (s.settings.enabledPlugins['pi-bot'] ?? true)
+      const resolvedTab = piBotEnabled ? (tab ?? s.scheduledTasksTab) : 'workspace'
+      if (s.scheduledTasksOpen && (!tab || s.scheduledTasksTab === resolvedTab)) {
         return { scheduledTasksOpen: false }
       }
       return {
         scheduledTasksOpen: true,
-        scheduledTasksTab: tab ?? s.scheduledTasksTab
+        scheduledTasksTab: resolvedTab
       }
     }),
-  setScheduledTasksTab: (scheduledTasksTab) => set({ scheduledTasksTab }),
+  setScheduledTasksTab: (scheduledTasksTab) =>
+    set((s) => {
+      const piBotEnabled =
+        !s.settings.deletedPlugins?.includes('pi-bot') &&
+        (s.settings.enabledPlugins['pi-bot'] ?? true)
+      return {
+        scheduledTasksTab: piBotEnabled ? scheduledTasksTab : 'workspace'
+      }
+    }),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setSidebarWidth: (rawWidth) => {
     const clamped = Math.min(

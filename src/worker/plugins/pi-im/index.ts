@@ -1492,14 +1492,26 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         detail.status === 'waiting_ui' ||
         detail.status === 'compacting'
       if (isBusy) {
-        const followText = preamble
+        const sendMode =
+          ctx.host.getSettings().defaultMessageSendMode === 'follow_up'
+            ? 'follow_up'
+            : 'steer'
+        const busyText = preamble
           ? `<feishu_context_preamble>\n${preamble}\n</feishu_context_preamble>\n\n${text}`
           : text
-        await ctx.host.followUp(sessionId, followText, attachments)
-        await sendFeishuText(
-          { chatId, replyToMessageId: messageId },
-          '⏳ 当前飞书会话正在执行中，已将你的消息加入排队。'
-        )
+        if (sendMode === 'steer') {
+          await ctx.host.steer(sessionId, busyText, attachments)
+          await sendFeishuText(
+            { chatId, replyToMessageId: messageId },
+            '⚡ 当前飞书会话正在执行中，已将你的消息直接插入引导。'
+          )
+        } else {
+          await ctx.host.followUp(sessionId, busyText, attachments)
+          await sendFeishuText(
+            { chatId, replyToMessageId: messageId },
+            '⏳ 当前飞书会话正在执行中，已将你的消息加入排队。'
+          )
+        }
       } else {
         await ctx.host.prompt({
           sessionId,
@@ -2340,8 +2352,16 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
               existing.status === 'streaming' ||
               existing.status === 'waiting_ui' ||
               existing.status === 'compacting'
+            const sendMode =
+              pluginCtx.host.getSettings().defaultMessageSendMode === 'follow_up'
+                ? 'follow_up'
+                : 'steer'
             if (isBusy) {
-              await pluginCtx.host.followUp(existing.id, prompt)
+              if (sendMode === 'steer') {
+                await pluginCtx.host.steer(existing.id, prompt)
+              } else {
+                await pluginCtx.host.followUp(existing.id, prompt)
+              }
             } else {
               await pluginCtx.host.prompt({ sessionId: existing.id, text: prompt })
             }
@@ -2351,7 +2371,9 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
                 {
                   ok: true,
                   mode: 'existing_session',
-                  queued: isBusy,
+                  deliveryMode: isBusy ? sendMode : 'normal',
+                  queued: isBusy && sendMode === 'follow_up',
+                  steered: isBusy && sendMode === 'steer',
                   workspaceName: wsName,
                   sessionId: existing.id,
                   sessionTitle: existing.title

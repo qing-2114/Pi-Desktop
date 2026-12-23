@@ -975,10 +975,13 @@ export class PiSessionHandle {
     const { images, fileNotes } = parseAttachments(attachments)
     const fullText =
       fileNotes.length > 0 ? `${text}\n\n${fileNotes.join('\n')}` : text
+    const cleanDisplay = text
+      .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+      .trimStart()
     const entry: PendingQueueEntry = {
       id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       mode: 'steer',
-      content: text,
+      content: cleanDisplay || text,
       fullText,
       attachments: attachments?.length ? attachments : undefined,
       createdAt: Date.now()

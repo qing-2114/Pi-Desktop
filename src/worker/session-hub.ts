@@ -1131,20 +1131,41 @@ export class SessionHub {
     })
   }
 
+  private splitFeishuPreamble(raw: string): {
+    cleanText: string
+    preamble?: string
+  } {
+    const match =
+      /^<feishu_context_preamble>\s*([\s\S]*?)\s*<\/feishu_context_preamble>\s*/u.exec(
+        raw
+      )
+    if (!match) return { cleanText: raw }
+    return {
+      cleanText: raw.slice(match[0].length),
+      preamble: match[1].trim() || undefined
+    }
+  }
+
   async steer(
     sessionId: string,
     text: string,
     attachments?: Attachment[]
   ): Promise<void> {
     const runtime = await this.ensureSessionRuntime(sessionId)
+    const { cleanText, preamble } = this.splitFeishuPreamble(text)
     if (!runtime.handle.isStreaming) {
-      await this.prompt({ sessionId, text, attachments })
+      await this.prompt({
+        sessionId,
+        text: cleanText || text,
+        attachments,
+        contextPreamble: preamble
+      })
       return
     }
     const userMsg: UserMessage = {
       id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
-      content: text,
+      content: cleanText || text,
       attachments: attachments?.length ? attachments : undefined,
       createdAt: Date.now(),
       deliveryMode: 'steer'
@@ -1170,7 +1191,13 @@ export class SessionHub {
   ): Promise<void> {
     const runtime = await this.ensureSessionRuntime(sessionId)
     if (!runtime.handle.isStreaming) {
-      await this.prompt({ sessionId, text, attachments })
+      const { cleanText, preamble } = this.splitFeishuPreamble(text)
+      await this.prompt({
+        sessionId,
+        text: cleanText || text,
+        attachments,
+        contextPreamble: preamble
+      })
       return
     }
     await runtime.handle.followUp(text, attachments)

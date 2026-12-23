@@ -1,6 +1,4 @@
-import appIconUrl from '../../../build/icon.png'
-
-export const TASKBAR_BADGE_CANVAS_SIZE = 128
+export const TASKBAR_BADGE_OVERLAY_SIZE = 32
 
 export function normalizeBadgeCount(count: number): number {
   if (!Number.isFinite(count)) return 0
@@ -14,28 +12,6 @@ export function formatBadgeLabel(count: number): string {
 }
 
 const badgeDataUrlCache = new Map<string, string>()
-const badgePromiseCache = new Map<string, Promise<string | null>>()
-let baseIconPromise: Promise<HTMLImageElement | null> | null = null
-
-function loadBaseIcon(): Promise<HTMLImageElement | null> {
-  if (baseIconPromise) return baseIconPromise
-  baseIconPromise = new Promise((resolve) => {
-    if (typeof Image === 'undefined') {
-      resolve(null)
-      return
-    }
-    const img = new Image()
-    img.decoding = 'async'
-    img.onload = () => resolve(img)
-    img.onerror = () => {
-      console.warn('[taskbar-badge] Failed to load base app icon')
-      baseIconPromise = null
-      resolve(null)
-    }
-    img.src = appIconUrl
-  })
-  return baseIconPromise
-}
 
 function drawRoundedRect(
   ctx: CanvasRenderingContext2D,
@@ -55,12 +31,9 @@ function drawRoundedRect(
   ctx.closePath()
 }
 
-function composeBadgeDataUrl(
-  icon: HTMLImageElement,
-  label: string
-): string | null {
+function renderOverlayBadgeDataUrl(label: string): string | null {
   if (typeof document === 'undefined') return null
-  const size = TASKBAR_BADGE_CANVAS_SIZE
+  const size = TASKBAR_BADGE_OVERLAY_SIZE
   const canvas = document.createElement('canvas')
   canvas.width = size
   canvas.height = size
@@ -71,57 +44,46 @@ function composeBadgeDataUrl(
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
 
-  // Keep the app icon crisp as the base layer.
-  ctx.drawImage(icon, 0, 0, size, size)
-
-  // Top-right circular/capsule badge in a Codex-desktop-like style:
-  // deep dark fill + fine light outline + high-contrast white digits.
-  const fontSize = label.length >= 3 ? 31 : label.length === 2 ? 36 : 42
-  const fontFamily =
-    '"IBM Plex Sans", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif'
-  ctx.font = `700 ${fontSize}px ${fontFamily}`
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  const textWidth = ctx.measureText(label).width
-  const height = 60
-  const width = Math.max(height, Math.min(96, Math.ceil(textWidth + 26)))
-  const margin = 2
-  const x = size - width - margin
-  const y = margin
+  // Standalone 32x32 transparent badge overlay for Windows taskbar
+  // (ITaskbarList3::SetOverlayIcon): deep dark fill + crisp light outline + bold digits.
+  const isThreeChars = label.length >= 3
+  const isTwoChars = label.length === 2
+  const width = isThreeChars ? 30 : 28
+  const height = isThreeChars ? 23 : 28
+  const x = (size - width) / 2
+  const y = (size - height) / 2
   const radius = height / 2
 
-  ctx.save()
-  ctx.shadowColor = 'rgba(0, 0, 0, 0.5)'
-  ctx.shadowBlur = 6
-  ctx.shadowOffsetY = 1
   drawRoundedRect(ctx, x, y, width, height, radius)
   ctx.fillStyle = '#101216'
   ctx.fill()
-  ctx.restore()
 
   drawRoundedRect(ctx, x, y, width, height, radius)
-  ctx.lineWidth = 3.5
-  ctx.strokeStyle = 'rgba(248, 250, 252, 0.94)'
+  ctx.lineWidth = 2
+  ctx.strokeStyle = 'rgba(248, 250, 252, 0.96)'
   ctx.stroke()
 
+  const fontSize = isThreeChars ? 11.5 : isTwoChars ? 15.5 : 19.5
+  const fontFamily =
+    '"Segoe UI", "IBM Plex Sans", -apple-system, BlinkMacSystemFont, sans-serif'
   ctx.fillStyle = '#ffffff'
   ctx.font = `700 ${fontSize}px ${fontFamily}`
   ctx.textAlign = 'center'
   ctx.textBaseline = 'middle'
-  ctx.fillText(label, x + width / 2, y + height / 2 + 1)
+  ctx.fillText(label, size / 2, size / 2 + 0.5)
 
   try {
     return canvas.toDataURL('image/png')
   } catch (err) {
-    console.warn('[taskbar-badge] Failed to encode badge icon:', err)
+    console.warn('[taskbar-badge] Failed to encode badge overlay:', err)
     return null
   }
 }
 
 /**
- * Render a 128x128 taskbar badge icon on the renderer side and return its PNG
- * data URL. Results are cached by badge label (1..99 and 99+) so repeated
- * unread count updates do not re-render the canvas.
+ * Render a 32x32 transparent taskbar overlay badge PNG data URL on the renderer
+ * side. Results are cached by badge label (1..99 and 99+) so repeated unread
+ * count updates do not re-render the canvas.
  */
 export function createTaskbarBadgeDataUrl(count: number): Promise<string | null> {
   const safe = normalizeBadgeCount(count)
@@ -131,18 +93,9 @@ export function createTaskbarBadgeDataUrl(count: number): Promise<string | null>
   const cached = badgeDataUrlCache.get(label)
   if (cached) return Promise.resolve(cached)
 
-  const pending = badgePromiseCache.get(label)
-  if (pending) return pending
-
-  const task = loadBaseIcon().then((icon) => {
-    badgePromiseCache.delete(label)
-    if (!icon) return null
-    const dataUrl = composeBadgeDataUrl(icon, label)
-    if (dataUrl) {
-      badgeDataUrlCache.set(label, dataUrl)
-    }
-    return dataUrl
-  })
-  badgePromiseCache.set(label, task)
-  return task
+  const dataUrl = renderOverlayBadgeDataUrl(label)
+  if (dataUrl) {
+    badgeDataUrlCache.set(label, dataUrl)
+  }
+  return Promise.resolve(dataUrl)
 }

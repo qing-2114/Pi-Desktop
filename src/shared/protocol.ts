@@ -141,7 +141,7 @@ export interface DesktopNotificationPayload {
 
 export interface SetBadgeCountPayload {
   count: number
-  /** Pre-rendered 128x128 PNG data URL with top-right unread badge (win32) */
+  /** Pre-rendered 32x32 transparent PNG overlay data URL for Windows taskbar badge (win32) */
   iconDataUrl?: string | null
 }
 

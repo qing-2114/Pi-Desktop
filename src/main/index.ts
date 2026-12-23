@@ -111,15 +111,13 @@ function resolveTrayIcon(): string | Electron.NativeImage {
 
 const taskbarBadgeService = new TaskbarBadgeService({
   getMainWindow: () => mainWindow,
-  getTray: () => tray,
-  resolveWindowIcon,
-  resolveTrayIcon
+  getTray: () => tray
 })
 
 function showMainWindow(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     mainWindow = createWindow(currentTheme)
-    taskbarBadgeService.syncWindowIcon(mainWindow)
+    taskbarBadgeService.syncTaskbarBadge(mainWindow)
     taskbarBadgeService.syncTray()
     updateTrayMenu()
     return
@@ -131,7 +129,7 @@ function showMainWindow(): void {
     mainWindow.show()
   }
   mainWindow.focus()
-  taskbarBadgeService.syncWindowIcon(mainWindow)
+  taskbarBadgeService.syncTaskbarBadge(mainWindow)
   taskbarBadgeService.syncTray()
   updateTrayMenu()
 }
@@ -246,8 +244,12 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
 
   win.on('show', () => {
     updateTrayMenu()
-    taskbarBadgeService.syncWindowIcon(win)
+    taskbarBadgeService.syncTaskbarBadge(win)
     taskbarBadgeService.syncTray()
+  })
+
+  win.on('restore', () => {
+    taskbarBadgeService.syncTaskbarBadge(win)
   })
 
   win.on('hide', () => {
@@ -292,7 +294,7 @@ function createWindow(initialTheme: AppTheme): BrowserWindow {
     updateTrayMenu()
   })
 
-  taskbarBadgeService.syncWindowIcon(win)
+  taskbarBadgeService.syncTaskbarBadge(win)
   return win
 }
 

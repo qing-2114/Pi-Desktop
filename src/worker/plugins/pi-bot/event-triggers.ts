@@ -799,8 +799,8 @@ export class BotEventTriggerEngine {
         taskPrompt,
         parentChatId: chatId,
         attachCardToChat: !useGate,
-        model: trigger.model ?? bot.defaultModel,
-        thinkingLevel: trigger.thinkingLevel ?? bot.defaultThinkingLevel,
+        model: trigger.model ?? undefined,
+        thinkingLevel: trigger.thinkingLevel ?? undefined,
         subtaskDepth: 1
       })
 

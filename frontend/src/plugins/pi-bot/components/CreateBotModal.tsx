@@ -12,10 +12,10 @@ import { CustomSelect, type SelectOption } from '@/components/common/CustomSelec
 import { createRandomClientAvatar, usePiBotStore } from '../pi-bot-store'
 import { AvatarEditor } from './AvatarEditor'
 
-const FOLLOW_APP_DEFAULT = '__app_default__'
+const FOLLOW_TEAM_DEFAULT = '__team_default__'
 const NO_WORKSPACE = '__none__'
 
-const THINKING_OPTIONS: Array<SelectOption<ThinkingLevel>> = [
+const THINKING_LEVEL_OPTIONS: Array<SelectOption<ThinkingLevel>> = [
   { value: 'off', label: 'Off（关闭思考）' },
   { value: 'minimal', label: 'Minimal' },
   { value: 'low', label: 'Low' },
@@ -38,6 +38,7 @@ export function CreateBotModal({
 }) {
   const models = useAppStore((s) => s.models)
   const workspaces = useAppStore((s) => s.workspaces)
+  const botConfig = usePiBotStore((s) => s.snapshot.config)
   const createBot = usePiBotStore((s) => s.createBot)
   const updateBot = usePiBotStore((s) => s.updateBot)
   const uploadBotAvatar = usePiBotStore((s) => s.uploadBotAvatar)
@@ -46,8 +47,8 @@ export function CreateBotModal({
   const [roleSummary, setRoleSummary] = useState('')
   const [persona, setPersona] = useState('')
   const [avatar, setAvatar] = useState<BotAvatarSpec>(() => createRandomClientAvatar())
-  const [modelValue, setModelValue] = useState<string>(FOLLOW_APP_DEFAULT)
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('medium')
+  const [modelValue, setModelValue] = useState<string>(FOLLOW_TEAM_DEFAULT)
+  const [thinkingLevel, setThinkingLevel] = useState<string>(FOLLOW_TEAM_DEFAULT)
   const [workspaceId, setWorkspaceId] = useState<string>(NO_WORKSPACE)
   const [forwardToFeishu, setForwardToFeishu] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -62,9 +63,9 @@ export function CreateBotModal({
       setModelValue(
         editingBot.defaultModel
           ? `${editingBot.defaultModel.provider}::${editingBot.defaultModel.modelId}`
-          : FOLLOW_APP_DEFAULT
+          : FOLLOW_TEAM_DEFAULT
       )
-      setThinkingLevel(editingBot.defaultThinkingLevel)
+      setThinkingLevel(editingBot.defaultThinkingLevel ?? FOLLOW_TEAM_DEFAULT)
       setWorkspaceId(editingBot.defaultWorkspaceId || NO_WORKSPACE)
       setForwardToFeishu(editingBot.forwardToFeishu)
     } else {
@@ -72,24 +73,45 @@ export function CreateBotModal({
       setRoleSummary('')
       setPersona('')
       setAvatar(createRandomClientAvatar())
-      setModelValue(FOLLOW_APP_DEFAULT)
-      setThinkingLevel('medium')
+      setModelValue(FOLLOW_TEAM_DEFAULT)
+      setThinkingLevel(FOLLOW_TEAM_DEFAULT)
       setWorkspaceId(workspaces[0]?.id ?? NO_WORKSPACE)
       setForwardToFeishu(true)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editingBot?.id])
 
+  const teamDefaultModelLabel = useMemo(() => {
+    if (botConfig.defaultBotModel) {
+      const m = models.find(
+        (x) =>
+          x.id === botConfig.defaultBotModel?.modelId &&
+          (x.providerId === botConfig.defaultBotModel?.provider ||
+            x.provider === botConfig.defaultBotModel?.provider)
+      )
+      return m?.name || botConfig.defaultBotModel.label || botConfig.defaultBotModel.modelId
+    }
+    return '应用默认'
+  }, [botConfig.defaultBotModel, models])
+
   const modelOptions = useMemo<Array<SelectOption<string>>>(() => {
     return [
-      { value: FOLLOW_APP_DEFAULT, label: '跟随应用默认模型' },
+      { value: FOLLOW_TEAM_DEFAULT, label: `跟随团队默认（${teamDefaultModelLabel}）` },
       ...models.map((m) => ({
         value: `${m.providerId ?? m.provider}::${m.id}`,
         label: m.name || m.id,
         meta: m.provider
       }))
     ]
-  }, [models])
+  }, [models, teamDefaultModelLabel])
+
+  const thinkingOptions = useMemo<Array<SelectOption<string>>>(() => {
+    const teamThinking = botConfig.defaultBotThinkingLevel ?? 'medium'
+    return [
+      { value: FOLLOW_TEAM_DEFAULT, label: `跟随团队默认（${teamThinking}）` },
+      ...THINKING_LEVEL_OPTIONS
+    ]
+  }, [botConfig.defaultBotThinkingLevel])
 
   const workspaceOptions = useMemo<Array<SelectOption<string>>>(() => {
     return [
@@ -111,7 +133,7 @@ export function CreateBotModal({
 
     try {
       let defaultModel: BotModelRef | null = null
-      if (modelValue !== FOLLOW_APP_DEFAULT) {
+      if (modelValue !== FOLLOW_TEAM_DEFAULT) {
         const picked = models.find(
           (m) => `${m.providerId ?? m.provider}::${m.id}` === modelValue
         )
@@ -124,6 +146,11 @@ export function CreateBotModal({
         }
       }
 
+      const resolvedThinkingLevel: ThinkingLevel | null =
+        thinkingLevel === FOLLOW_TEAM_DEFAULT
+          ? null
+          : (thinkingLevel as ThinkingLevel)
+
       const resolvedWorkspaceId =
         workspaceId === NO_WORKSPACE ? '' : workspaceId
 
@@ -134,7 +161,7 @@ export function CreateBotModal({
           persona: persona.trim() || undefined,
           avatar: avatar.mode === 'geometric' ? avatar : undefined,
           defaultModel,
-          defaultThinkingLevel: thinkingLevel,
+          defaultThinkingLevel: resolvedThinkingLevel,
           allowCrossModelSubtask: false,
           defaultWorkspaceId: resolvedWorkspaceId,
           forwardToFeishu
@@ -152,7 +179,7 @@ export function CreateBotModal({
             `你是「${name.trim()}」，${roleSummary.trim() || '一名专业可靠的 AI 助手'}。请用清晰简洁的中文提供帮助。`,
           avatar: avatar.mode === 'geometric' ? avatar : createRandomClientAvatar(),
           defaultModel,
-          defaultThinkingLevel: thinkingLevel,
+          defaultThinkingLevel: resolvedThinkingLevel,
           allowCrossModelSubtask: false,
           defaultWorkspaceId: resolvedWorkspaceId || undefined,
           forwardToFeishu
@@ -269,7 +296,7 @@ export function CreateBotModal({
                 </label>
                 <CustomSelect
                   value={thinkingLevel}
-                  options={THINKING_OPTIONS}
+                  options={thinkingOptions}
                   onChange={setThinkingLevel}
                   className="w-full"
                 />

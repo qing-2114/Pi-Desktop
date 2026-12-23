@@ -386,6 +386,44 @@ export class BotThreadRuntime {
     return ctx.host.listWorkspaces()[0]?.path ?? this.storage.getBotTempToolsDir(bot.id)
   }
 
+  resolveEffectiveModel(
+    bot: BotProfile,
+    override?: BotModelRef | null
+  ): BotModelRef | null {
+    if (override) return override
+    if (bot.defaultModel) return bot.defaultModel
+    return this.callbacks.getConfig().defaultBotModel ?? null
+  }
+
+  resolveEffectiveThinkingLevel(
+    bot: BotProfile,
+    override?: ThinkingLevel | null
+  ): ThinkingLevel {
+    if (override) return override
+    if (bot.defaultThinkingLevel) return bot.defaultThinkingLevel
+    return this.callbacks.getConfig().defaultBotThinkingLevel ?? 'medium'
+  }
+
+  private resolveSessionModelTarget(
+    ctx: WorkerPluginContext,
+    modelRef?: BotModelRef | null
+  ): { provider: string; id: string } | undefined {
+    if (modelRef) {
+      return { provider: modelRef.provider, id: modelRef.modelId }
+    }
+    const configuredDefault = ctx.host.getSettings().defaultModel
+    if (configuredDefault?.provider && configuredDefault?.id) {
+      return { provider: configuredDefault.provider, id: configuredDefault.id }
+    }
+    const models = ctx.host.listModels()
+    const fallback = models.find((m) => m.isDefault) ?? models[0]
+    if (!fallback) return undefined
+    return {
+      provider: fallback.providerId ?? fallback.provider,
+      id: fallback.id
+    }
+  }
+
   resolveModelLabel(
     ctx: WorkerPluginContext,
     modelRef?: BotModelRef | null
@@ -452,15 +490,18 @@ export class BotThreadRuntime {
       subtaskDepth: 0
     })
 
+    const effectiveModel = this.resolveEffectiveModel(bot)
+    const effectiveThinking = this.resolveEffectiveThinkingLevel(bot)
+
     const detail = await ctx.host.createSession({
       workspaceId: bot.defaultWorkspaceId ?? '',
       cwd: this.resolveBotCwd(ctx, bot),
       title: `[Bot] ${bot.name}`,
       source: 'pi-bot',
-      model: bot.defaultModel
-        ? { provider: bot.defaultModel.provider, id: bot.defaultModel.modelId }
+      model: effectiveModel
+        ? { provider: effectiveModel.provider, id: effectiveModel.modelId }
         : undefined,
-      thinkingLevel: bot.defaultThinkingLevel,
+      thinkingLevel: effectiveThinking,
       customSystemPrompt
     })
 
@@ -566,14 +607,17 @@ export class BotThreadRuntime {
       binding.subtaskCountInTurn = 0
     }
 
-    // 3. Sync bot's model / thinking if changed
-    if (bot.defaultModel) {
+    // 3. Sync bot's effective model / thinking (bot override -> team default -> app default)
+    const effectiveModel = this.resolveEffectiveModel(bot)
+    const effectiveThinking = this.resolveEffectiveThinkingLevel(bot)
+    const sessionModelTarget = this.resolveSessionModelTarget(ctx, effectiveModel)
+    if (sessionModelTarget) {
       await ctx.host
-        .setSessionModel(sessionId, bot.defaultModel.provider, bot.defaultModel.modelId)
+        .setSessionModel(sessionId, sessionModelTarget.provider, sessionModelTarget.id)
         .catch(() => {})
     }
     await ctx.host
-      .setSessionThinking(sessionId, bot.defaultThinkingLevel)
+      .setSessionThinking(sessionId, effectiveThinking)
       .catch(() => {})
 
     // 4. Create streaming placeholder bot message in UI
@@ -585,8 +629,8 @@ export class BotThreadRuntime {
       botId: bot.id,
       botName: bot.name,
       content: '',
-      modelLabel: this.resolveModelLabel(ctx, bot.defaultModel),
-      thinkingLevel: bot.defaultThinkingLevel,
+      modelLabel: this.resolveModelLabel(ctx, effectiveModel),
+      thinkingLevel: effectiveThinking,
       isStreaming: true,
       createdAt: Date.now()
     }
@@ -939,13 +983,16 @@ export class BotThreadRuntime {
       binding.subtaskCountInTurn = 0
     }
 
-    if (chief.defaultModel) {
+    const effectiveModel = this.resolveEffectiveModel(chief)
+    const effectiveThinking = this.resolveEffectiveThinkingLevel(chief)
+    const sessionModelTarget = this.resolveSessionModelTarget(ctx, effectiveModel)
+    if (sessionModelTarget) {
       await ctx.host
-        .setSessionModel(sessionId, chief.defaultModel.provider, chief.defaultModel.modelId)
+        .setSessionModel(sessionId, sessionModelTarget.provider, sessionModelTarget.id)
         .catch(() => {})
     }
     await ctx.host
-      .setSessionThinking(sessionId, chief.defaultThinkingLevel)
+      .setSessionThinking(sessionId, effectiveThinking)
       .catch(() => {})
 
     const botMsgId = `b-${Date.now()}-${randomUUID().slice(0, 6)}`
@@ -956,8 +1003,8 @@ export class BotThreadRuntime {
       botId: chief.id,
       botName: chief.name,
       content: '',
-      modelLabel: this.resolveModelLabel(ctx, chief.defaultModel),
-      thinkingLevel: chief.defaultThinkingLevel,
+      modelLabel: this.resolveModelLabel(ctx, effectiveModel),
+      thinkingLevel: effectiveThinking,
       badge: 'report',
       isStreaming: true,
       createdAt: Date.now()
@@ -1353,8 +1400,11 @@ export class BotThreadRuntime {
   }> {
     const helperId = `hlp-${Date.now()}-${randomUUID().slice(0, 6)}`
     const startedAt = Date.now()
-    const targetModel = params.model ?? params.bot.defaultModel ?? undefined
-    const targetThinking = params.thinkingLevel ?? params.bot.defaultThinkingLevel
+    const targetModel = this.resolveEffectiveModel(params.bot, params.model)
+    const targetThinking = this.resolveEffectiveThinkingLevel(
+      params.bot,
+      params.thinkingLevel
+    )
     const modelLabel = this.resolveModelLabel(ctx, targetModel)
     const chatId = params.parentChatId ?? dmChatId(params.bot.id)
 

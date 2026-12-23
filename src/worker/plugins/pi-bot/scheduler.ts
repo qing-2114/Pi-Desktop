@@ -183,8 +183,8 @@ export class BotScheduler {
           taskPrompt: routine.prompt,
           parentChatId: chatId,
           attachCardToChat: true,
-          model: routine.model ?? bot.defaultModel,
-          thinkingLevel: routine.thinkingLevel ?? bot.defaultThinkingLevel,
+          model: routine.model ?? undefined,
+          thinkingLevel: routine.thinkingLevel ?? undefined,
           subtaskDepth: 1
         })
 
@@ -290,7 +290,7 @@ export class BotScheduler {
         taskPrompt: proactivePrompt,
         parentChatId: chatId,
         attachCardToChat: false, // Only attach to timeline if it passes the value gate!
-        model: routine.model ?? bot.defaultModel,
+        model: routine.model ?? undefined,
         thinkingLevel: routine.thinkingLevel ?? 'low',
         readOnly: false,
         subtaskDepth: 1

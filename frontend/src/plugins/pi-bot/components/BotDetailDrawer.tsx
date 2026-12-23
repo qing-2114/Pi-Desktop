@@ -771,13 +771,17 @@ export function BotDetailDrawer({
                 <span className="font-mono text-[11px] text-[var(--text-primary)]">
                   {activeBot.defaultModel
                     ? activeBot.defaultModel.label || activeBot.defaultModel.modelId
-                    : '跟随应用默认'}
+                    : snapshot.config.defaultBotModel
+                      ? `${snapshot.config.defaultBotModel.label || snapshot.config.defaultBotModel.modelId}（团队默认）`
+                      : '跟随应用默认'}
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[var(--text-secondary)]">思考强度</span>
                 <span className="font-mono text-[11px] text-[var(--text-primary)]">
-                  {activeBot.defaultThinkingLevel}
+                  {activeBot.defaultThinkingLevel
+                    ? activeBot.defaultThinkingLevel
+                    : `${snapshot.config.defaultBotThinkingLevel ?? 'medium'}（团队默认）`}
                 </span>
               </div>
               <label className="flex cursor-pointer items-center justify-between border-t border-[var(--border-subtle)] pt-2">

@@ -90,7 +90,8 @@ export interface BotProfile {
   pinned?: boolean
   avatar: BotAvatarSpec
   defaultModel?: BotModelRef | null
-  defaultThinkingLevel: ThinkingLevel
+  /** Per-Bot thinking override; null/undefined inherits PiBotConfig.defaultBotThinkingLevel */
+  defaultThinkingLevel?: ThinkingLevel | null
   allowCrossModelSubtask: boolean
   allowedSubtaskModels?: BotModelRef[]
   maxSubtasksPerTurn: number
@@ -110,7 +111,7 @@ export interface BotCreateInput {
   persona: string
   avatar?: BotAvatarSpec
   defaultModel?: BotModelRef | null
-  defaultThinkingLevel?: ThinkingLevel
+  defaultThinkingLevel?: ThinkingLevel | null
   allowCrossModelSubtask?: boolean
   allowedSubtaskModels?: BotModelRef[]
   maxSubtasksPerTurn?: number
@@ -124,7 +125,7 @@ export interface BotUpdateInput {
   persona?: string
   avatar?: BotAvatarSpec
   defaultModel?: BotModelRef | null
-  defaultThinkingLevel?: ThinkingLevel
+  defaultThinkingLevel?: ThinkingLevel | null
   allowCrossModelSubtask?: boolean
   allowedSubtaskModels?: BotModelRef[]
   maxSubtasksPerTurn?: number
@@ -498,6 +499,10 @@ export interface PiBotQuietHours {
 }
 
 export interface PiBotConfig {
+  /** Default model for Bots without a per-Bot override (null = follow app default model) */
+  defaultBotModel?: BotModelRef | null
+  /** Default thinking level for Bots without a per-Bot override */
+  defaultBotThinkingLevel: ThinkingLevel
   routerModel?: BotModelRef | null
   foldThresholdRatio: number
   idleDisposeMinutes: number

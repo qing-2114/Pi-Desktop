@@ -579,6 +579,8 @@ export class GroupOrchestrator {
       .join('\n\n')
 
     // Emit placeholder streaming indicator in group chat
+    const effectiveModel = this.runtime.resolveEffectiveModel(speaker)
+    const effectiveThinking = this.runtime.resolveEffectiveThinkingLevel(speaker)
     const msgId = `gb-${Date.now()}-${randomUUID().slice(0, 6)}`
     const botMsg: Extract<BotTimelineMessage, { kind: 'bot' }> = {
       id: msgId,
@@ -587,8 +589,8 @@ export class GroupOrchestrator {
       botId: speaker.id,
       botName: speaker.name,
       content: '',
-      modelLabel: this.runtime.resolveModelLabel(ctx, speaker.defaultModel),
-      thinkingLevel: speaker.defaultThinkingLevel,
+      modelLabel: this.runtime.resolveModelLabel(ctx, effectiveModel),
+      thinkingLevel: effectiveThinking,
       isStreaming: true,
       createdAt: Date.now()
     }
@@ -618,8 +620,8 @@ export class GroupOrchestrator {
       attachments: opts.attachments,
       parentChatId: chatId,
       attachCardToChat: false,
-      model: speaker.defaultModel,
-      thinkingLevel: speaker.defaultThinkingLevel,
+      model: effectiveModel,
+      thinkingLevel: effectiveThinking,
       cwd: groupWsCwd,
       extraSystemContext: extraContext,
       subtaskDepth: 1,

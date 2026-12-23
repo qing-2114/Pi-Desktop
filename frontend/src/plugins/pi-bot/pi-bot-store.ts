@@ -34,6 +34,8 @@ import { isWindowFocused } from '@/utils/window-focus'
 import { playNotificationSound } from '@/utils/notification-sound'
 
 const DEFAULT_CONFIG: PiBotConfig = {
+  defaultBotModel: null,
+  defaultBotThinkingLevel: 'medium',
   routerModel: null,
   foldThresholdRatio: 0.75,
   idleDisposeMinutes: 5,
@@ -500,6 +502,7 @@ interface PiBotStoreState {
   testTriggerNow: (triggerId: string, samplePayload?: string) => Promise<void>
 
   updateConfig: (patch: Partial<PiBotConfig>) => Promise<void>
+  applyDefaultsToAllBots: () => Promise<void>
   updateSharedUserProfile: (content: string) => Promise<void>
 }
 
@@ -1615,6 +1618,37 @@ export const usePiBotStore = create<PiBotStoreState>((set, get) => ({
         .getState()
         .pushToast(
           `保存配置失败：${err instanceof Error ? err.message : String(err)}`,
+          'error'
+        )
+    }
+  },
+
+  applyDefaultsToAllBots: async () => {
+    try {
+      const res = await invokePiBot<{ updatedCount: number }>(
+        'applyDefaultsToAllBots'
+      )
+      set((s) => ({
+        snapshot: {
+          ...s.snapshot,
+          bots: s.snapshot.bots.map((b) => ({
+            ...b,
+            defaultModel: null,
+            defaultThinkingLevel: null
+          }))
+        }
+      }))
+      useAppStore
+        .getState()
+        .pushToast(
+          `已将默认模型与思考强度同步到全部 ${res?.updatedCount ?? get().snapshot.bots.length} 个 Bot`,
+          'success'
+        )
+    } catch (err) {
+      useAppStore
+        .getState()
+        .pushToast(
+          `同步失败：${err instanceof Error ? err.message : String(err)}`,
           'error'
         )
     }

@@ -46,6 +46,8 @@ export interface BotMemoryLifecycleState {
 }
 
 export const DEFAULT_PI_BOT_CONFIG: PiBotConfig = {
+  defaultBotModel: null,
+  defaultBotThinkingLevel: 'medium',
   routerModel: null,
   foldThresholdRatio: 0.75,
   idleDisposeMinutes: 5,
@@ -351,7 +353,7 @@ export class PiBotStorage {
       pinned: true,
       avatar: DEFAULT_CHIEF_AVATAR,
       defaultModel: null,
-      defaultThinkingLevel: 'medium',
+      defaultThinkingLevel: null,
       allowCrossModelSubtask: true,
       allowedSubtaskModels: [],
       maxSubtasksPerTurn: 3,

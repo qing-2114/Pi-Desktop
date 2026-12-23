@@ -985,8 +985,8 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           roleSummary: b.roleSummary,
           defaultModel: b.defaultModel
             ? `${b.defaultModel.provider}/${b.defaultModel.modelId}`
-            : '跟随应用默认',
-          defaultThinkingLevel: b.defaultThinkingLevel,
+            : '跟随团队默认',
+          defaultThinkingLevel: b.defaultThinkingLevel ?? '跟随团队默认',
           defaultWorkspaceId: b.defaultWorkspaceId,
           allowCrossModelSubtask: b.allowCrossModelSubtask,
           forwardToFeishu: b.forwardToFeishu,
@@ -1111,7 +1111,10 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           roleSummary: roleSummary || `${name} 专属助手`,
           persona,
           defaultModel: provider && modelId ? { provider, modelId } : null,
-          defaultThinkingLevel: parseThinking(args.thinkingLevel, 'medium'),
+          defaultThinkingLevel:
+            args.thinkingLevel !== undefined
+              ? parseThinking(args.thinkingLevel, 'medium')
+              : null,
           allowCrossModelSubtask: false,
           defaultWorkspaceId: args.defaultWorkspaceId
             ? String(args.defaultWorkspaceId).trim()
@@ -1154,9 +1157,13 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
           modelId: { type: 'string', description: '新默认模型 ID' },
           resetDefaultModel: {
             type: 'boolean',
-            description: '设为 true 时清除自定义默认模型，恢复跟随应用默认'
+            description: '设为 true 时清除自定义默认模型，恢复跟随团队默认'
           },
           thinkingLevel: { type: 'string', enum: VALID_THINKING },
+          resetThinkingLevel: {
+            type: 'boolean',
+            description: '设为 true 时清除自定义思考强度，恢复跟随团队默认'
+          },
           defaultWorkspaceId: {
             type: 'string',
             description: '默认关联工作区 workspaceId（传空字符串可清除）'
@@ -1184,7 +1191,9 @@ export function createPiBotTools(deps: BotToolsDeps): AppToolDefinition[] {
             modelId: String(args.modelId).trim()
           }
         }
-        if (args.thinkingLevel !== undefined) {
+        if (args.resetThinkingLevel === true) {
+          patch.defaultThinkingLevel = null
+        } else if (args.thinkingLevel !== undefined) {
           patch.defaultThinkingLevel = parseThinking(args.thinkingLevel, 'medium')
         }
         if (args.defaultWorkspaceId !== undefined) {

@@ -482,17 +482,22 @@ export function BotChatPane({
 
   const resolvedModelName = useMemo(() => {
     if (!activeBot) return ''
-    if (activeBot.defaultModel) {
+    const effective = activeBot.defaultModel ?? snapshot.config.defaultBotModel
+    if (effective) {
       const m = models.find(
         (x) =>
-          x.id === activeBot.defaultModel?.modelId &&
-          (x.providerId === activeBot.defaultModel?.provider ||
-            x.provider === activeBot.defaultModel?.provider)
+          x.id === effective.modelId &&
+          (x.providerId === effective.provider || x.provider === effective.provider)
       )
-      return m?.name || activeBot.defaultModel.label || activeBot.defaultModel.modelId
+      return m?.name || effective.label || effective.modelId
     }
     return '跟随应用默认'
-  }, [activeBot, models])
+  }, [activeBot, snapshot.config.defaultBotModel, models])
+
+  const resolvedThinkingLevel =
+    activeBot?.defaultThinkingLevel ??
+    snapshot.config.defaultBotThinkingLevel ??
+    'medium'
 
   const appendAttachments = useCallback((items: Attachment[]) => {
     if (!items.length) return
@@ -712,7 +717,7 @@ export function BotChatPane({
                   {activeBot.name}
                 </h2>
                 <span className="hidden rounded-md bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)] sm:inline-block">
-                  {resolvedModelName} · {activeBot.defaultThinkingLevel}
+                  {resolvedModelName} · {resolvedThinkingLevel}
                 </span>
                 {contextPct > 0 && (
                   <span

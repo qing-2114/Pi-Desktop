@@ -239,7 +239,8 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
       pinned: false,
       avatar: input.avatar ?? generateRandomAvatar(`${name}-${now}`),
       defaultModel: input.defaultModel ?? null,
-      defaultThinkingLevel: input.defaultThinkingLevel ?? 'medium',
+      defaultThinkingLevel:
+        input.defaultThinkingLevel !== undefined ? input.defaultThinkingLevel : null,
       allowCrossModelSubtask: false,
       allowedSubtaskModels: input.allowedSubtaskModels ?? [],
       maxSubtasksPerTurn: Math.min(8, Math.max(1, input.maxSubtasksPerTurn ?? 3)),
@@ -1246,6 +1247,20 @@ export function createPiBotWorkerPlugin(): WorkerPlugin {
         eventTriggers?.sync()
         emitSnapshot()
         return config
+      },
+
+      async applyDefaultsToAllBots(_payload, ctx) {
+        ensureInitialized(ctx)
+        const now = Date.now()
+        bots = bots.map((b) => ({
+          ...b,
+          defaultModel: null,
+          defaultThinkingLevel: null,
+          updatedAt: now
+        }))
+        storage!.saveBots(bots)
+        emitSnapshot()
+        return { updatedCount: bots.length }
       },
 
       async updateSharedUserProfile(payload, ctx) {

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
-import { Bell, Bot, Brain, Cpu, Moon, Save, ShieldCheck, Sparkles, Webhook } from 'lucide-react'
+import { Bell, Bot, Brain, Cpu, Moon, RefreshCw, Save, ShieldCheck, Sparkles, Webhook } from 'lucide-react'
+import type { ThinkingLevel } from '@/types/models'
 import type { BotModelRef } from '@shared/pi-bot-types'
 import type { RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
@@ -8,16 +9,28 @@ import { usePiBotStore } from '../pi-bot-store'
 
 const FOLLOW_APP_DEFAULT = '__app_default__'
 
+const THINKING_OPTIONS: Array<SelectOption<ThinkingLevel>> = [
+  { value: 'off', label: 'Off（关闭思考）' },
+  { value: 'minimal', label: 'Minimal' },
+  { value: 'low', label: 'Low' },
+  { value: 'medium', label: 'Medium（推荐）' },
+  { value: 'high', label: 'High' },
+  { value: 'xhigh', label: 'X-High' },
+  { value: 'max', label: 'Max' }
+]
+
 export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
   const snapshot = usePiBotStore((s) => s.snapshot)
   const loaded = usePiBotStore((s) => s.loaded)
   const fetchSnapshot = usePiBotStore((s) => s.fetchSnapshot)
   const updateConfig = usePiBotStore((s) => s.updateConfig)
+  const applyDefaultsToAllBots = usePiBotStore((s) => s.applyDefaultsToAllBots)
   const updateSharedUserProfile = usePiBotStore((s) => s.updateSharedUserProfile)
 
   const models = useAppStore((s) => s.models)
   const [profileDraft, setProfileDraft] = useState('')
   const [savingProfile, setSavingProfile] = useState(false)
+  const [syncingBots, setSyncingBots] = useState(false)
 
   useEffect(() => {
     if (!loaded) void fetchSnapshot()
@@ -29,7 +42,7 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
 
   const cfg = snapshot.config
 
-  const routerModelOptions = useMemo<Array<SelectOption<string>>>(() => {
+  const modelOptions = useMemo<Array<SelectOption<string>>>(() => {
     return [
       { value: FOLLOW_APP_DEFAULT, label: '跟随应用默认模型' },
       ...models.map((m) => ({
@@ -39,6 +52,27 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
       }))
     ]
   }, [models])
+
+  const selectedDefaultBotModelValue = cfg.defaultBotModel
+    ? `${cfg.defaultBotModel.provider}::${cfg.defaultBotModel.modelId}`
+    : FOLLOW_APP_DEFAULT
+
+  const handleDefaultBotModelChange = (val: string) => {
+    if (val === FOLLOW_APP_DEFAULT) {
+      void updateConfig({ defaultBotModel: null })
+      return
+    }
+    const picked = models.find(
+      (m) => `${m.providerId ?? m.provider}::${m.id}` === val
+    )
+    if (!picked) return
+    const ref: BotModelRef = {
+      provider: picked.providerId ?? picked.provider,
+      modelId: picked.id,
+      label: picked.name || picked.id
+    }
+    void updateConfig({ defaultBotModel: ref })
+  }
 
   const selectedRouterValue = cfg.routerModel
     ? `${cfg.routerModel.provider}::${cfg.routerModel.modelId}`
@@ -84,21 +118,73 @@ export function PiBotSettingsTab(_props: { ctx: RendererPluginContext }) {
         </div>
       </div>
 
-      {/* Model & Runtime Lifecycle */}
+      {/* Model, Thinking & Runtime Lifecycle */}
       <div className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4">
-        <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
-          <Cpu className="h-4 w-4 text-sky-400" />
-          <span>路由模型与底层会话轮转</span>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+            <Cpu className="h-4 w-4 text-sky-400" />
+            <span>默认模型、思考强度与底层会话轮转</span>
+          </div>
+          {snapshot.bots.length > 0 && (
+            <button
+              type="button"
+              disabled={syncingBots}
+              onClick={async () => {
+                setSyncingBots(true)
+                try {
+                  await applyDefaultsToAllBots()
+                } finally {
+                  setSyncingBots(false)
+                }
+              }}
+              title="清除所有 Bot 的单独覆盖配置，使其统一跟随此处的 Bot 默认模型与思考强度"
+              className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3 w-3 ${syncingBots ? 'animate-spin' : ''}`} />
+              <span>应用到全部 Bot</span>
+            </button>
+          )}
         </div>
 
         <div className="grid grid-cols-1 items-stretch gap-3 sm:grid-cols-2">
+          <div className="flex min-w-0 flex-col justify-between">
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              Bot 默认模型（单聊 / 群聊 / 例程）
+            </label>
+            <CustomSelect
+              value={selectedDefaultBotModelValue}
+              options={modelOptions}
+              onChange={handleDefaultBotModelChange}
+              className="h-8 w-full"
+            />
+          </div>
+
+          <div className="flex min-w-0 flex-col justify-between">
+            <label className="mb-1 block text-xs text-[var(--text-secondary)]">
+              Bot 默认思考强度（Thinking Level）
+            </label>
+            <CustomSelect
+              value={cfg.defaultBotThinkingLevel ?? 'medium'}
+              options={THINKING_OPTIONS}
+              onChange={(val) =>
+                void updateConfig({ defaultBotThinkingLevel: val })
+              }
+              className="h-8 w-full"
+            />
+          </div>
+        </div>
+        <p className="text-[11px] text-[var(--text-muted)]">
+          新建 Bot 及未单独指定模型或思考强度的 Bot 将自动继承此默认配置；若已有 Bot 曾单独设置过思考强度，可点击右上角「应用到全部 Bot」一键同步。
+        </p>
+
+        <div className="grid grid-cols-1 items-stretch gap-3 border-t border-[var(--border-subtle)] pt-3 sm:grid-cols-2">
           <div className="flex min-w-0 flex-col justify-between">
             <label className="mb-1 block text-xs text-[var(--text-secondary)]">
               群聊路由 / 记忆提炼模型（建议选轻量快模型）
             </label>
             <CustomSelect
               value={selectedRouterValue}
-              options={routerModelOptions}
+              options={modelOptions}
               onChange={handleRouterModelChange}
               className="h-8 w-full"
             />

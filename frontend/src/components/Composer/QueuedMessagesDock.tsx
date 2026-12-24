@@ -37,6 +37,11 @@ export function QueuedMessagesDock({
 
   if (items.length === 0) return null
 
+  const steerCount = items.filter((item) => item.mode === 'steer').length
+  const followUpCount = items.length - steerCount
+  const hasOnlySteers = steerCount > 0 && followUpCount === 0
+  const hasMixed = steerCount > 0 && followUpCount > 0
+
   const runAction = async (
     id: string,
     fn?: () => Promise<void> | void
@@ -66,12 +71,30 @@ export function QueuedMessagesDock({
         }`}
       >
         <div className="flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-          <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]" />
-          <Clock className="h-3 w-3 text-[var(--status-warning)]" />
-          <span>排队中 ({items.length})</span>
+          <span
+            className={`h-1.5 w-1.5 rounded-full ${
+              hasOnlySteers ? 'bg-[var(--accent)]' : 'bg-[var(--status-warning)]'
+            }`}
+          />
+          {hasOnlySteers ? (
+            <Zap className="h-3 w-3 text-[var(--accent)]" />
+          ) : (
+            <Clock className="h-3 w-3 text-[var(--status-warning)]" />
+          )}
+          <span>
+            {hasOnlySteers
+              ? `即将插话 (${steerCount})`
+              : hasMixed
+                ? `待发送 (${items.length})`
+                : `排队中 (${followUpCount})`}
+          </span>
         </div>
         <span className="truncate text-[10.5px] text-[var(--text-muted)]">
-          本轮结束后依次生效
+          {hasOnlySteers
+            ? '当前步骤结束后立即生效'
+            : hasMixed
+              ? '插话优先 · 追问本轮后生效'
+              : '本轮结束后依次生效'}
         </span>
       </div>
 
@@ -82,6 +105,7 @@ export function QueuedMessagesDock({
       >
         {items.map((item, index) => {
           const busy = Boolean(busyIds[item.id])
+          const isSteer = item.mode === 'steer'
           return (
             <div
               key={item.id}
@@ -89,8 +113,16 @@ export function QueuedMessagesDock({
                 compact ? 'px-2.5 py-1.5' : 'px-3 py-2'
               }`}
             >
-              <div className="mt-0.5 flex shrink-0 items-center gap-1 text-[var(--status-warning)]">
-                <CornerDownRight className="h-3.5 w-3.5" />
+              <div
+                className={`mt-0.5 flex shrink-0 items-center gap-1 ${
+                  isSteer ? 'text-[var(--accent)]' : 'text-[var(--status-warning)]'
+                }`}
+              >
+                {isSteer ? (
+                  <Zap className="h-3.5 w-3.5" />
+                ) : (
+                  <CornerDownRight className="h-3.5 w-3.5" />
+                )}
                 {items.length > 1 && (
                   <span className="font-mono text-[10px] text-[var(--text-muted)]">
                     {index + 1}
@@ -99,13 +131,26 @@ export function QueuedMessagesDock({
               </div>
 
               <div className="min-w-0 flex-1 space-y-1.5">
-                <div
-                  title={item.content}
-                  className={`line-clamp-2 whitespace-pre-wrap break-words leading-snug text-[var(--text-primary)] ${
-                    compact ? 'text-[11.5px]' : 'text-xs'
-                  }`}
-                >
-                  {item.content}
+                <div className="flex items-start gap-1.5">
+                  {(isSteer || hasMixed) && (
+                    <span
+                      className={`mt-0.5 shrink-0 rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                        isSteer
+                          ? 'bg-[var(--accent-soft)] text-[var(--accent)]'
+                          : 'bg-[var(--status-warning-soft)] text-[var(--status-warning)]'
+                      }`}
+                    >
+                      {isSteer ? '插话' : '追问'}
+                    </span>
+                  )}
+                  <div
+                    title={item.content}
+                    className={`min-w-0 flex-1 line-clamp-2 whitespace-pre-wrap break-words leading-snug text-[var(--text-primary)] ${
+                      compact ? 'text-[11.5px]' : 'text-xs'
+                    }`}
+                  >
+                    {item.content}
+                  </div>
                 </div>
 
                 {item.attachments && item.attachments.length > 0 && (
@@ -169,7 +214,7 @@ export function QueuedMessagesDock({
               </div>
 
               <div className="flex shrink-0 items-center gap-0.5 opacity-75 transition-opacity group-hover:opacity-100">
-                {onSteerNow && (
+                {onSteerNow && !isSteer && (
                   <button
                     type="button"
                     disabled={busy}
@@ -198,8 +243,8 @@ export function QueuedMessagesDock({
                     type="button"
                     disabled={busy}
                     onClick={() => void runAction(item.id, () => onRemove(item))}
-                    title="取消排队"
-                    aria-label="取消排队"
+                    title={isSteer ? '取消插话' : '取消排队'}
+                    aria-label={isSteer ? '取消插话' : '取消排队'}
                     className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-hover)] hover:text-[var(--status-danger)] disabled:opacity-40"
                   >
                     <X className="h-3 w-3" />

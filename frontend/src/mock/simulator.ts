@@ -163,11 +163,36 @@ function addTokenUsage(sessionId: string, addIn: number, addOut: number) {
   })
 }
 
+function flushPendingSteers(sessionId: string, run: ActiveRun): string[] {
+  if (run.aborted) return []
+  const store = useAppStore.getState()
+  const queue = store.sessions[sessionId]?.queuedMessages ?? []
+  const pendingSteers = queue.filter((item) => item.mode === 'steer')
+  if (pendingSteers.length === 0) return []
+
+  const remaining = queue.filter((item) => item.mode !== 'steer')
+  store.completeAssistantTurn(sessionId, run.messageId, 'done', 'steer')
+  store.setSessionQueuedMessages(sessionId, remaining)
+
+  for (const item of pendingSteers) {
+    store.appendMessage(
+      sessionId,
+      makeUserMessage(item.content, item.attachments, 'steer')
+    )
+    run.steerMessages.push(item.content)
+  }
+
+  const nextMessageId = `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  run.messageId = nextMessageId
+  store.startAssistantTurn(sessionId, nextMessageId)
+  return pendingSteers.map((item) => item.content)
+}
+
 export async function sendPrompt(
   sessionId: string,
   text: string,
   attachments?: Attachment[],
-  deliveryMode: 'normal' | 'follow_up' = 'normal'
+  deliveryMode: 'normal' | 'steer' | 'follow_up' = 'normal'
 ) {
   const store = useAppStore.getState()
   const sess = store.sessions[sessionId]
@@ -216,13 +241,14 @@ export async function sendPrompt(
       if (thinkingEnabled) {
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'thinking',
           '该任务涉及变更执行策略，需要通过 Pi Extension UI 协议先向用户发起阻塞型选择确认，再根据用户的实际选择继续流式输出。',
           run,
           4,
           20
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         const res = await useAppStore.getState().requestExtensionUI(
@@ -252,6 +278,7 @@ export async function sendPrompt(
           },
           'build-advisor'
         )
+        flushPendingSteers(sessionId, run)
 
         if (!run.aborted) {
           useAppStore
@@ -260,7 +287,7 @@ export async function sendPrompt(
           if (res.cancelled) {
             await streamTextBlock(
               sessionId,
-              messageId,
+              run.messageId,
               'text',
               '已收到取消指令，未对当前构建策略做任何变更。你可以随时重新发起或切换其他策略。',
               run
@@ -272,7 +299,7 @@ export async function sendPrompt(
               .pushToast(`已应用策略：${chosen}`, 'success', 'Extension UI 响应成功')
             await streamTextBlock(
               sessionId,
-              messageId,
+              run.messageId,
               'text',
               `已收到你的选择：**\`${chosen}\`**。\n\n以下为对应的前端实现要点：\n- 通过动态 \`import('shiki')\` 缓存单实例高亮器，避免重复初始化 WASM；\n- 流式阶段先用纯文本等宽渲染，代码块闭合后再异步替换为 Shiki HTML；\n- 配合 \`React.memo\` 隔离历史消息节点，保障长对话 60fps 滚动体验。`,
               run
@@ -289,19 +316,20 @@ export async function sendPrompt(
       if (thinkingEnabled) {
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'thinking',
           '用户希望验证插件体系与代码重构流程。\n1. 先读取插件注册表 src/plugins/registry.ts。\n2. 演示 edit 工具的代码 Diff 预览。\n3. 调用自定义插件工具 checklist_update 同步新增任务到右侧面板。',
           run,
           5,
           18
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         useAppStore.getState().setSessionStatus(sessionId, 'streaming', 'Reading registry.ts...')
         await runToolCall(
           sessionId,
-          messageId,
+          run.messageId,
           {
             toolName: 'read',
             args: { path: 'src/plugins/registry.ts', offset: 1, limit: 45 },
@@ -310,12 +338,13 @@ export async function sendPrompt(
           },
           run
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         useAppStore.getState().setSessionStatus(sessionId, 'streaming', 'Applying edit...')
         await runToolCall(
           sessionId,
-          messageId,
+          run.messageId,
           {
             toolName: 'edit',
             args: {
@@ -327,6 +356,7 @@ export async function sendPrompt(
           },
           run
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         const newTasks = [
@@ -336,7 +366,7 @@ export async function sendPrompt(
         useChecklistStore.getState().syncFromTool(newTasks)
         await runToolCall(
           sessionId,
-          messageId,
+          run.messageId,
           {
             toolName: 'checklist_update',
             args: { action: 'sync', items: newTasks },
@@ -344,11 +374,12 @@ export async function sendPrompt(
           },
           run
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'text',
           `已完成插件链路重构与验证：\n\n1. **工具渲染器路由**：命中 \`checklist_update\` 时自动交由 \`_demo-checklist\` 插件自定义卡片渲染；\n2. **Edit Diff 预览**：可点击上方 \`edit\` 工具卡片展开查看增删差异行。`,
           run
@@ -363,19 +394,20 @@ export async function sendPrompt(
       if (thinkingEnabled) {
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'thinking',
           '正在执行较长周期的诊断与构建流式输出，你可以在任意时刻点击下方「停止」按钮体验 Abort，或在输入框直接发送一条 Steer（立即插话）/ Follow-up（排队追问）消息。',
           run,
           3,
           32
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         useAppStore.getState().setSessionStatus(sessionId, 'streaming', 'Running bash diagnostics...')
         await runToolCall(
           sessionId,
-          messageId,
+          run.messageId,
           {
             toolName: 'bash',
             args: { command: 'pnpm test --reporter=verbose && pnpm build' },
@@ -394,12 +426,13 @@ export async function sendPrompt(
           },
           run
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted && run.steerMessages.length > 0) {
         const steerText = run.steerMessages.join('；')
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'text',
           `> **已收到你的运行中插话（Steer）**：「${steerText}」\n\n我已立即调整后续输出方向，优先聚焦于你刚才补充的要求：\n- 保持现有组件状态树最小化，不引入多余重渲染；\n- 所有流式事件均带单调顺序与状态收敛，Abort 后无残留定时器。`,
           run,
@@ -409,7 +442,7 @@ export async function sendPrompt(
       } else if (!run.aborted) {
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'text',
           `长周期诊断流程已完成！\n\n### 交互控制验证要点\n- **Abort 中止**：点击红色停止按钮可立即中断流式输出与运行中工具；\n- **Steer 立即插话**：流式过程中发送消息会实时注入当前轮次并调整回答；\n- **Follow-up 排队**：切换到「排队追问」模式，消息会在本轮结束后自动衔接执行。\n\n\`\`\`ts\n// 流式合批与安全中止示意\nexport function abortActiveTurn(sessionId: string) {\n  const run = activeRuns.get(sessionId)\n  if (run) run.aborted = true\n}\n\`\`\``,
           run,
@@ -422,19 +455,20 @@ export async function sendPrompt(
       if (thinkingEnabled) {
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'thinking',
           `分析用户请求：「${text.slice(0, 80)}」\n先检索当前工作区 ${sess.cwd} 的核心模块结构，确认上下文依赖后再给出清晰可执行的实现建议。`,
           run,
           5,
           18
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         useAppStore.getState().setSessionStatus(sessionId, 'streaming', 'Inspecting workspace...')
         await runToolCall(
           sessionId,
-          messageId,
+          run.messageId,
           {
             toolName: 'read',
             args: { path: `${sess.cwd}\\docs\\architecture.md`, offset: 670, limit: 65 },
@@ -444,6 +478,7 @@ export async function sendPrompt(
           },
           run
         )
+        flushPendingSteers(sessionId, run)
       }
       if (!run.aborted) {
         const steerPrefix =
@@ -457,7 +492,7 @@ export async function sendPrompt(
 
         await streamTextBlock(
           sessionId,
-          messageId,
+          run.messageId,
           'text',
           `${steerPrefix}收到！针对 **「${text.trim().slice(0, 60)}」**，结合当前工作区 \`${sess.cwd}\` 的架构规范，整理建议如下：${attachNote}
 
@@ -487,6 +522,21 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
       }
     }
 
+    // Handle any steer queued during the final response block
+    while (!run.aborted) {
+      const lateSteers = flushPendingSteers(sessionId, run)
+      if (lateSteers.length === 0) break
+      await streamTextBlock(
+        sessionId,
+        run.messageId,
+        'text',
+        `> **已收到你的运行中插话（Steer）**：「${lateSteers.join('；')}」\n\n已基于你的最新指令补充处理并紧跟在插话消息下方输出。`,
+        run,
+        5,
+        20
+      )
+    }
+
     addTokenUsage(sessionId, 1280 + text.length * 4, run.aborted ? 320 : 960)
   } finally {
     const wasAborted = run.aborted
@@ -494,7 +544,7 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
     run.resolveSettled()
     useAppStore
       .getState()
-      .completeAssistantTurn(sessionId, messageId, wasAborted ? 'aborted' : 'done')
+      .completeAssistantTurn(sessionId, run.messageId, wasAborted ? 'aborted' : 'done')
     useAppStore
       .getState()
       .setSessionStatus(
@@ -503,19 +553,19 @@ export function SurfaceCard({ title, children }: { title: string; children: Reac
         wasAborted ? '已中止本次生成' : 'Ready'
       )
 
-    // Process queued follow-up if not aborted
+    // Process queued follow-up / steer if not aborted
     if (!wasAborted) {
       const currentQueue =
         useAppStore.getState().sessions[sessionId]?.queuedMessages ?? []
       if (currentQueue.length > 0) {
-        const [nextFollowUp, ...rest] = currentQueue
+        const [nextQueued, ...rest] = currentQueue
         useAppStore.getState().setSessionQueuedMessages(sessionId, rest)
         window.setTimeout(() => {
           void sendPrompt(
             sessionId,
-            nextFollowUp.content,
-            nextFollowUp.attachments,
-            'follow_up'
+            nextQueued.content,
+            nextQueued.attachments,
+            nextQueued.mode
           )
         }, 250)
       }
@@ -550,13 +600,22 @@ export function steerSession(
     void sendPrompt(sessionId, text, attachments)
     return
   }
-  run.steerMessages.push(text)
-  useAppStore
-    .getState()
-    .appendMessage(sessionId, makeUserMessage(text, attachments, 'steer'))
-  useAppStore
-    .getState()
-    .pushToast('已向运行中的 Agent 注入插话（Steer）', 'info')
+  const store = useAppStore.getState()
+  const existing = store.sessions[sessionId]?.queuedMessages ?? []
+  const existingSteers = existing.filter((item) => item.mode === 'steer')
+  const existingFollowUps = existing.filter((item) => item.mode !== 'steer')
+  store.setSessionQueuedMessages(sessionId, [
+    ...existingSteers,
+    {
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      mode: 'steer',
+      content: text,
+      attachments: attachments?.length ? attachments : undefined,
+      createdAt: Date.now()
+    },
+    ...existingFollowUps
+  ])
+  store.pushToast('已加入插话（Steer），当前步骤结束后立即生效', 'info')
 }
 
 export function followUpSession(
@@ -598,6 +657,7 @@ export function steerQueuedMessage(sessionId: string, queueId: string): boolean 
   const existing = store.sessions[sessionId]?.queuedMessages ?? []
   const target = existing.find((item) => item.id === queueId)
   if (!target) return false
+  if (target.mode === 'steer') return true
   store.setSessionQueuedMessages(
     sessionId,
     existing.filter((item) => item.id !== queueId)

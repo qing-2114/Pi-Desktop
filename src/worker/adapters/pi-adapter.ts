@@ -751,6 +751,7 @@ export function loadPersistedSessionSnapshot(
 interface PendingQueueEntry {
   id: string
   mode: 'steer' | 'follow_up'
+  deliveryMode?: 'steer' | 'follow_up' | 'background_task'
   content: string
   fullText: string
   attachments?: Attachment[]
@@ -773,6 +774,8 @@ export class PiSessionHandle {
   private pendingErrorMessage: string | null = null
   private wasAborted = false
   private pendingSteers: PendingQueueEntry[] = []
+  private deliveringSteers: PendingQueueEntry[] = []
+  private pendingSteerDeliveries = 0
   private pendingFollowUps: PendingQueueEntry[] = []
   private deliveringFollowUps: PendingQueueEntry[] = []
   private pendingFollowUpDeliveries = 0
@@ -970,7 +973,7 @@ export class PiSessionHandle {
   private toQueuedMessage(entry: PendingQueueEntry): QueuedMessage {
     return {
       id: entry.id,
-      mode: 'follow_up',
+      mode: entry.mode,
       content: entry.content,
       attachments: entry.attachments?.length ? entry.attachments : undefined,
       createdAt: entry.createdAt
@@ -978,7 +981,12 @@ export class PiSessionHandle {
   }
 
   getQueuedMessages(): QueuedMessage[] {
-    return this.pendingFollowUps.map((entry) => this.toQueuedMessage(entry))
+    return [
+      ...this.pendingSteers
+        .filter((entry) => entry.deliveryMode !== 'background_task')
+        .map((entry) => this.toQueuedMessage(entry)),
+      ...this.pendingFollowUps.map((entry) => this.toQueuedMessage(entry))
+    ]
   }
 
   private emitQueueState(): void {
@@ -999,17 +1007,29 @@ export class PiSessionHandle {
     })
   }
 
-  async steer(text: string, attachments?: Attachment[]): Promise<void> {
+  async steer(
+    text: string,
+    attachments?: Attachment[],
+    opts?: {
+      deliveryMode?: 'steer' | 'background_task'
+      displayContent?: string
+    }
+  ): Promise<QueuedMessage | null> {
     const { images, fileNotes } = parseAttachments(attachments)
     const fullText =
       fileNotes.length > 0 ? `${text}\n\n${fileNotes.join('\n')}` : text
-    const cleanDisplay = text
-      .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
-      .trimStart()
+    const cleanDisplay =
+      opts?.displayContent ??
+      (text
+        .replace(/^<feishu_context_preamble>[\s\S]*?<\/feishu_context_preamble>\s*/u, '')
+        .trimStart() ||
+        text)
+    const deliveryMode = opts?.deliveryMode ?? 'steer'
     const entry: PendingQueueEntry = {
-      id: `steer-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       mode: 'steer',
-      content: cleanDisplay || text,
+      deliveryMode,
+      content: cleanDisplay,
       fullText,
       attachments: attachments?.length ? attachments : undefined,
       createdAt: Date.now()
@@ -1024,10 +1044,15 @@ export class PiSessionHandle {
       if (disposition !== 'queued') {
         const idx = this.pendingSteers.findIndex((item) => item.id === entry.id)
         if (idx !== -1) this.pendingSteers.splice(idx, 1)
+        this.emitQueueState()
+        return null
       }
+      this.emitQueueState()
+      return deliveryMode === 'background_task' ? null : this.toQueuedMessage(entry)
     } catch (err) {
       const idx = this.pendingSteers.findIndex((item) => item.id === entry.id)
       if (idx !== -1) this.pendingSteers.splice(idx, 1)
+      this.emitQueueState()
       throw err
     }
   }
@@ -1074,6 +1099,15 @@ export class PiSessionHandle {
   }
 
   async removeQueuedMessage(queueId: string): Promise<QueuedMessage | null> {
+    const steerIdx = this.pendingSteers.findIndex(
+      (item) => item.id === queueId && item.deliveryMode !== 'background_task'
+    )
+    if (steerIdx !== -1) {
+      const [removed] = this.pendingSteers.splice(steerIdx, 1)
+      await this.rebuildSdkQueues()
+      this.emitQueueState()
+      return this.toQueuedMessage(removed)
+    }
     const idx = this.pendingFollowUps.findIndex((item) => item.id === queueId)
     if (idx === -1) return null
     const [removed] = this.pendingFollowUps.splice(idx, 1)
@@ -1123,6 +1157,8 @@ export class PiSessionHandle {
     try {
       this.session.clearQueue()
       this.pendingSteers = []
+      this.deliveringSteers = []
+      this.pendingSteerDeliveries = 0
       this.pendingFollowUps = []
       this.deliveringFollowUps = []
       this.pendingFollowUpDeliveries = 0
@@ -1641,6 +1677,7 @@ export class PiSessionHandle {
           this.pendingErrorMessage = null
           this.wasAborted = false
           this.hasAssistantContentInActiveMessage = false
+          this.pendingSteerDeliveries = 0
           this.pendingFollowUpDeliveries = 0
           this.blockIdsByIndex.clear()
           this.toolBlockIds.clear()
@@ -1663,10 +1700,12 @@ export class PiSessionHandle {
 
           const steerDequeued = this.lastSdkSteeringCount - nextSteerCount
           if (steerDequeued > 0) {
-            this.pendingSteers.splice(
+            this.pendingSteerDeliveries += steerDequeued
+            const moved = this.pendingSteers.splice(
               0,
               Math.min(steerDequeued, this.pendingSteers.length)
             )
+            this.deliveringSteers.push(...moved)
           }
 
           const followUpDequeued = this.lastSdkFollowUpCount - nextFollowUpCount
@@ -1687,13 +1726,22 @@ export class PiSessionHandle {
         case 'message_start': {
           const msg = event.message as unknown as Record<string, unknown>
           if (msg.role === 'user') {
+            const isSteer =
+              this.deliveringSteers.length > 0 ||
+              this.pendingSteerDeliveries > 0
             const isFollowUp =
-              this.deliveringFollowUps.length > 0 ||
-              this.pendingFollowUpDeliveries > 0
-            if (this.pendingFollowUpDeliveries > 0) {
+              !isSteer &&
+              (this.deliveringFollowUps.length > 0 ||
+                this.pendingFollowUpDeliveries > 0)
+            if (isSteer && this.pendingSteerDeliveries > 0) {
+              this.pendingSteerDeliveries--
+            } else if (isFollowUp && this.pendingFollowUpDeliveries > 0) {
               this.pendingFollowUpDeliveries--
             }
-            if (this.activeMessageId && this.hasAssistantContentInActiveMessage) {
+            if (
+              this.activeMessageId &&
+              (this.hasAssistantContentInActiveMessage || isSteer || isFollowUp)
+            ) {
               this.callbacks.onEvent({
                 type: 'turn.end',
                 sessionId: this.id,
@@ -1705,23 +1753,44 @@ export class PiSessionHandle {
               this.blockIdsByIndex.clear()
               this.toolBlockIds.clear()
             }
-            if (this.deliveringFollowUps.length > 0) {
-              const delivered = this.deliveringFollowUps.shift()!
+            if (isSteer) {
+              const delivered = this.deliveringSteers.shift()
               this.emitQueueState()
-              this.callbacks.onEvent({
-                type: 'message.user',
-                sessionId: this.id,
-                message: {
-                  id: delivered.id,
-                  role: 'user',
-                  content: delivered.content,
-                  attachments: delivered.attachments?.length
-                    ? delivered.attachments
-                    : undefined,
-                  createdAt: delivered.createdAt,
-                  deliveryMode: 'follow_up'
-                }
-              })
+              if (delivered) {
+                this.callbacks.onEvent({
+                  type: 'message.user',
+                  sessionId: this.id,
+                  message: {
+                    id: delivered.id,
+                    role: 'user',
+                    content: delivered.content,
+                    attachments: delivered.attachments?.length
+                      ? delivered.attachments
+                      : undefined,
+                    createdAt: delivered.createdAt,
+                    deliveryMode: delivered.deliveryMode ?? 'steer'
+                  }
+                })
+              }
+            } else if (isFollowUp) {
+              const delivered = this.deliveringFollowUps.shift()
+              this.emitQueueState()
+              if (delivered) {
+                this.callbacks.onEvent({
+                  type: 'message.user',
+                  sessionId: this.id,
+                  message: {
+                    id: delivered.id,
+                    role: 'user',
+                    content: delivered.content,
+                    attachments: delivered.attachments?.length
+                      ? delivered.attachments
+                      : undefined,
+                    createdAt: delivered.createdAt,
+                    deliveryMode: 'follow_up'
+                  }
+                })
+              }
             }
           } else if (msg.role === 'assistant') {
             this.blockIdsByIndex.clear()
@@ -1897,6 +1966,7 @@ export class PiSessionHandle {
         case 'tool_execution_start': {
           const messageId = this.ensureActiveMessage()
           this.markActiveTurnBranchBase()
+          this.hasAssistantContentInActiveMessage = true
           const blockId = `blk-tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
           const args =
             event.args && typeof event.args === 'object'
@@ -2097,6 +2167,7 @@ export class PiSessionHandle {
           if (
             this.pendingFollowUps.length > 0 ||
             this.pendingSteers.length > 0 ||
+            this.deliveringSteers.length > 0 ||
             this.deliveringFollowUps.length > 0 ||
             this.session.pendingMessageCount > 0
           ) {

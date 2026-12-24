@@ -253,7 +253,7 @@ export interface ToastNotice {
 
 export interface QueuedMessage {
   id: string
-  mode: 'follow_up'
+  mode: 'steer' | 'follow_up'
   content: string
   attachments?: Attachment[]
   createdAt: number

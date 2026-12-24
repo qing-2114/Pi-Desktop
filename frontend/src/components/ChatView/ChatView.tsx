@@ -614,6 +614,7 @@ const AssistantMessageView = memo(function AssistantMessageView({
   }, [isCompleted])
 
   if (msg.blocks.length === 0) {
+    if (isCompleted) return null
     return (
       <div className="flex items-center gap-2 py-2 text-xs text-[var(--text-muted)] animate-fade-pulse">
         <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] animate-pulse-dot" />

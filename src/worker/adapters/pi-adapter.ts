@@ -18,6 +18,7 @@ import {
   type ToolDefinition
 } from '@earendil-works/pi-coding-agent'
 import type {
+  AssistantBlock,
   AssistantMessage,
   Attachment,
   ChatMessage,
@@ -760,6 +761,9 @@ interface PendingQueueEntry {
 export class PiSessionHandle {
   private unsubscribe?: () => void
   private activeMessageId: string | null = null
+  private activeLiveMessage: AssistantMessage | null = null
+  private activeBlocksById = new Map<string, AssistantBlock>()
+  private activeTurnBranchBaseLen: number | null = null
   private hasAssistantContentInActiveMessage = false
   private blockIdsByIndex = new Map<
     number,
@@ -924,6 +928,29 @@ export class PiSessionHandle {
       this.session.sessionManager.getBranch(),
       this.callbacks.resolveModelDisplay
     )
+  }
+
+  getLiveMessages(): ChatMessage[] {
+    const branch = this.session.sessionManager.getBranch()
+    if (!this.activeMessageId || !this.activeLiveMessage) {
+      return reconstructMessagesFromEntries(
+        branch,
+        this.callbacks.resolveModelDisplay
+      )
+    }
+    const baseEntries =
+      this.activeTurnBranchBaseLen !== null
+        ? branch.slice(0, Math.min(this.activeTurnBranchBaseLen, branch.length))
+        : branch
+    const messages = reconstructMessagesFromEntries(
+      baseEntries,
+      this.callbacks.resolveModelDisplay
+    )
+    const liveAssistant = this.cloneActiveLiveMessage()
+    if (liveAssistant) {
+      messages.push(liveAssistant)
+    }
+    return messages
   }
 
   getUsage(): SessionUsage {
@@ -1571,10 +1598,67 @@ export class PiSessionHandle {
     this.session.dispose()
   }
 
+  private resetActiveMessageState(): void {
+    this.activeMessageId = null
+    this.activeLiveMessage = null
+    this.activeBlocksById.clear()
+    this.activeTurnBranchBaseLen = null
+    this.hasAssistantContentInActiveMessage = false
+  }
+
+  private markActiveTurnBranchBase(): void {
+    if (this.activeTurnBranchBaseLen === null) {
+      this.activeTurnBranchBaseLen = this.session.sessionManager.getBranch().length
+    }
+  }
+
+  private finishStreamingBlocksInActiveMessage(): void {
+    if (!this.activeLiveMessage) return
+    for (const b of this.activeLiveMessage.blocks) {
+      if ((b.type === 'thinking' || b.type === 'text') && b.isStreaming) {
+        b.isStreaming = false
+      }
+    }
+  }
+
+  private pushActiveBlock(block: AssistantBlock): void {
+    if (!this.activeLiveMessage) return
+    this.activeLiveMessage.blocks.push(block)
+    this.activeBlocksById.set(block.blockId, block)
+  }
+
+  private cloneActiveLiveMessage(): AssistantMessage | null {
+    if (!this.activeLiveMessage) return null
+    return {
+      ...this.activeLiveMessage,
+      model: this.activeLiveMessage.model
+        ? { ...this.activeLiveMessage.model }
+        : undefined,
+      blocks: this.activeLiveMessage.blocks.map((b) =>
+        b.type === 'tool_call'
+          ? {
+              ...b,
+              args: { ...b.args },
+              meta: b.meta ? { ...b.meta } : undefined
+            }
+          : { ...b }
+      )
+    }
+  }
+
   private ensureActiveMessage(): string {
     if (!this.activeMessageId) {
       this.activeMessageId = `msg-a-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
       this.hasAssistantContentInActiveMessage = false
+      this.activeTurnBranchBaseLen = null
+      this.activeBlocksById.clear()
+      this.activeLiveMessage = {
+        id: this.activeMessageId,
+        role: 'assistant',
+        model: this.currentModel,
+        blocks: [],
+        createdAt: Date.now()
+      }
       this.callbacks.onEvent({
         type: 'turn.start',
         sessionId: this.id,
@@ -1665,8 +1749,7 @@ export class PiSessionHandle {
                 reason: 'done',
                 continuation: isFollowUp ? 'follow_up' : 'steer'
               })
-              this.activeMessageId = null
-              this.hasAssistantContentInActiveMessage = false
+              this.resetActiveMessageState()
               this.blockIdsByIndex.clear()
               this.toolBlockIds.clear()
             }
@@ -1712,6 +1795,11 @@ export class PiSessionHandle {
           } else if (msg.role === 'assistant') {
             this.blockIdsByIndex.clear()
             this.ensureActiveMessage()
+            this.markActiveTurnBranchBase()
+            this.finishStreamingBlocksInActiveMessage()
+            if (this.activeLiveMessage && this.currentModel) {
+              this.activeLiveMessage.model = this.currentModel
+            }
             this.hasAssistantContentInActiveMessage = true
           }
           break
@@ -1720,6 +1808,7 @@ export class PiSessionHandle {
         case 'message_update': {
           const ev = event.assistantMessageEvent
           const messageId = this.ensureActiveMessage()
+          this.markActiveTurnBranchBase()
 
           if (ev.type === 'thinking_start') {
             const blockId = `blk-thinking-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
@@ -1727,6 +1816,12 @@ export class PiSessionHandle {
               blockId,
               type: 'thinking',
               startedAt: Date.now()
+            })
+            this.pushActiveBlock({
+              type: 'thinking',
+              blockId,
+              content: '',
+              isStreaming: true
             })
             this.callbacks.onEvent({
               type: 'assistant.block.start',
@@ -1741,6 +1836,12 @@ export class PiSessionHandle {
               const blockId = `blk-thinking-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
               entry = { blockId, type: 'thinking', startedAt: Date.now() }
               this.blockIdsByIndex.set(ev.contentIndex, entry)
+              this.pushActiveBlock({
+                type: 'thinking',
+                blockId,
+                content: '',
+                isStreaming: true
+              })
               this.callbacks.onEvent({
                 type: 'assistant.block.start',
                 sessionId: this.id,
@@ -1750,6 +1851,10 @@ export class PiSessionHandle {
               })
             }
             if (ev.delta) {
+              const blk = this.activeBlocksById.get(entry.blockId)
+              if (blk && blk.type === 'thinking') {
+                blk.content += ev.delta
+              }
               this.callbacks.onEvent({
                 type: 'assistant.delta',
                 sessionId: this.id,
@@ -1762,12 +1867,18 @@ export class PiSessionHandle {
           } else if (ev.type === 'thinking_end') {
             const entry = this.blockIdsByIndex.get(ev.contentIndex)
             if (entry) {
+              const durationMs = Math.max(100, Date.now() - entry.startedAt)
+              const blk = this.activeBlocksById.get(entry.blockId)
+              if (blk && blk.type === 'thinking') {
+                blk.isStreaming = false
+                blk.durationMs = durationMs
+              }
               this.callbacks.onEvent({
                 type: 'assistant.block.end',
                 sessionId: this.id,
                 messageId,
                 blockId: entry.blockId,
-                durationMs: Math.max(100, Date.now() - entry.startedAt)
+                durationMs
               })
             }
           } else if (ev.type === 'text_start') {
@@ -1776,6 +1887,12 @@ export class PiSessionHandle {
               blockId,
               type: 'text',
               startedAt: Date.now()
+            })
+            this.pushActiveBlock({
+              type: 'text',
+              blockId,
+              content: '',
+              isStreaming: true
             })
             this.callbacks.onEvent({
               type: 'assistant.block.start',
@@ -1790,6 +1907,12 @@ export class PiSessionHandle {
               const blockId = `blk-text-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
               entry = { blockId, type: 'text', startedAt: Date.now() }
               this.blockIdsByIndex.set(ev.contentIndex, entry)
+              this.pushActiveBlock({
+                type: 'text',
+                blockId,
+                content: '',
+                isStreaming: true
+              })
               this.callbacks.onEvent({
                 type: 'assistant.block.start',
                 sessionId: this.id,
@@ -1799,6 +1922,10 @@ export class PiSessionHandle {
               })
             }
             if (ev.delta) {
+              const blk = this.activeBlocksById.get(entry.blockId)
+              if (blk && blk.type === 'text') {
+                blk.content += ev.delta
+              }
               this.callbacks.onEvent({
                 type: 'assistant.delta',
                 sessionId: this.id,
@@ -1811,6 +1938,10 @@ export class PiSessionHandle {
           } else if (ev.type === 'text_end') {
             const entry = this.blockIdsByIndex.get(ev.contentIndex)
             if (entry) {
+              const blk = this.activeBlocksById.get(entry.blockId)
+              if (blk && blk.type === 'text') {
+                blk.isStreaming = false
+              }
               this.callbacks.onEvent({
                 type: 'assistant.block.end',
                 sessionId: this.id,
@@ -1834,9 +1965,24 @@ export class PiSessionHandle {
 
         case 'tool_execution_start': {
           const messageId = this.ensureActiveMessage()
+          this.markActiveTurnBranchBase()
           this.hasAssistantContentInActiveMessage = true
           const blockId = `blk-tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+          const args =
+            event.args && typeof event.args === 'object'
+              ? (event.args as Record<string, unknown>)
+              : {}
           this.toolBlockIds.set(event.toolCallId, blockId)
+          this.pushActiveBlock({
+            type: 'tool_call',
+            blockId,
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            args: { ...args },
+            status: 'running',
+            partialOutput: '',
+            startedAt: Date.now()
+          })
           this.callbacks.onEvent({
             type: 'session.status',
             sessionId: this.id,
@@ -1850,10 +1996,7 @@ export class PiSessionHandle {
             blockId,
             toolCallId: event.toolCallId,
             toolName: event.toolName,
-            args:
-              event.args && typeof event.args === 'object'
-                ? (event.args as Record<string, unknown>)
-                : {}
+            args
           })
           break
         }
@@ -1863,6 +2006,10 @@ export class PiSessionHandle {
           const blockId = this.toolBlockIds.get(event.toolCallId)
           if (blockId) {
             const { text } = extractToolResultText(event.partialResult)
+            const blk = this.activeBlocksById.get(blockId)
+            if (blk && blk.type === 'tool_call') {
+              blk.partialOutput = text
+            }
             this.callbacks.onEvent({
               type: 'tool.update',
               sessionId: this.id,
@@ -1886,6 +2033,15 @@ export class PiSessionHandle {
               : event.isError
                 ? 'error'
                 : 'success'
+            const blk = this.activeBlocksById.get(blockId)
+            if (blk && blk.type === 'tool_call') {
+              blk.status = status
+              blk.result = event.result
+              blk.resultText = text
+              blk.isError = event.isError
+              blk.meta = meta
+              blk.endedAt = Date.now()
+            }
             this.callbacks.onEvent({
               type: 'tool.end',
               sessionId: this.id,
@@ -1936,6 +2092,7 @@ export class PiSessionHandle {
           })
           // If Pi SDK scheduled an auto-retry, keep the turn alive and suppress the transient error card
           if (event.willRetry) {
+            this.finishStreamingBlocksInActiveMessage()
             break
           }
           if (this.pendingErrorMessage && !this.wasAborted && !this.hadError) {
@@ -1954,8 +2111,7 @@ export class PiSessionHandle {
               messageId: this.activeMessageId,
               reason: this.wasAborted ? 'aborted' : this.hadError ? 'error' : 'done'
             })
-            this.activeMessageId = null
-            this.hasAssistantContentInActiveMessage = false
+            this.resetActiveMessageState()
           }
           this.callbacks.onEvent({
             type: 'session.status',
@@ -1993,8 +2149,7 @@ export class PiSessionHandle {
                     ? 'error'
                     : 'done'
             })
-            this.activeMessageId = null
-            this.hasAssistantContentInActiveMessage = false
+            this.resetActiveMessageState()
           }
           this.blockIdsByIndex.clear()
           this.toolBlockIds.clear()
@@ -2048,11 +2203,21 @@ export class PiSessionHandle {
             sessionId: this.id,
             usage: this.getUsage()
           })
+          const stillRunning =
+            Boolean(event.willRetry) ||
+            this.session.isStreaming ||
+            Boolean(this.activeMessageId)
           this.callbacks.onEvent({
             type: 'session.status',
             sessionId: this.id,
-            status: 'idle',
-            statusText: event.aborted ? '已取消压缩' : 'Context compacted'
+            status: stillRunning ? 'streaming' : 'idle',
+            statusText: stillRunning
+              ? event.aborted
+                ? '已取消压缩，继续执行中...'
+                : '上下文已压缩，继续执行中...'
+              : event.aborted
+                ? '已取消压缩'
+                : 'Context compacted'
           })
           break
         }
@@ -2089,8 +2254,7 @@ export class PiSessionHandle {
                 messageId: this.activeMessageId,
                 reason: 'aborted'
               })
-              this.activeMessageId = null
-              this.hasAssistantContentInActiveMessage = false
+              this.resetActiveMessageState()
             }
             this.callbacks.onEvent({
               type: 'session.status',
@@ -2117,8 +2281,7 @@ export class PiSessionHandle {
               messageId: this.activeMessageId,
               reason: 'error'
             })
-            this.activeMessageId = null
-            this.hasAssistantContentInActiveMessage = false
+            this.resetActiveMessageState()
           }
           this.callbacks.onEvent({
             type: 'session.status',

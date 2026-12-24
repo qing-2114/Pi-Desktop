@@ -12,6 +12,7 @@ import type { AppEvent } from '@shared/protocol'
 import type {
   AssistantBlock,
   AssistantMessage,
+  ChatMessage,
   ModelInfo,
   SessionDetail,
   SystemNoticeMessage,
@@ -119,6 +120,214 @@ if (!isLiveRuntime) {
   }
 }
 
+function isSessionStreamingLike(sess: SessionDetail | undefined): boolean {
+  return Boolean(
+    sess &&
+      (sess.status === 'streaming' ||
+        sess.status === 'waiting_ui' ||
+        sess.status === 'compacting')
+  )
+}
+
+function hasOpenAssistantMessage(sess: SessionDetail): boolean {
+  const last = sess.messages[sess.messages.length - 1]
+  return Boolean(last && last.role === 'assistant' && !last.completedAt)
+}
+
+function countToolCallBlocks(sess: SessionDetail): number {
+  let count = 0
+  for (const m of sess.messages) {
+    if (m.role !== 'assistant') continue
+    for (const b of m.blocks) {
+      if (b.type === 'tool_call') count++
+    }
+  }
+  return count
+}
+
+function measureSessionProgress(sess: SessionDetail): {
+  messages: number
+  blocks: number
+  chars: number
+} {
+  let blocks = 0
+  let chars = 0
+  for (const m of sess.messages) {
+    if (m.role === 'assistant') {
+      blocks += m.blocks.length
+      for (const b of m.blocks) {
+        if (b.type === 'text' || b.type === 'thinking') {
+          chars += b.content.length
+        } else if (b.type === 'tool_call') {
+          chars += (b.resultText?.length ?? 0) + (b.partialOutput?.length ?? 0)
+        } else if (b.type === 'error') {
+          chars += b.message.length
+        }
+      }
+    } else {
+      chars += m.content.length
+    }
+  }
+  return { messages: sess.messages.length, blocks, chars }
+}
+
+function compareSessionProgress(
+  a: { messages: number; blocks: number; chars: number },
+  b: { messages: number; blocks: number; chars: number }
+): number {
+  if (a.messages !== b.messages) return a.messages - b.messages
+  if (a.blocks !== b.blocks) return a.blocks - b.blocks
+  return a.chars - b.chars
+}
+
+function createFallbackSubagentSession(
+  sessionId: string,
+  run?: SubagentRunRecord
+): SessionDetail {
+  const now = Date.now()
+  return {
+    id: sessionId,
+    workspaceId: '',
+    cwd: run?.cwd ?? '',
+    title: run ? `[${run.agentName}] ${run.title}` : 'Subagent',
+    status:
+      run?.status === 'running' || run?.status === 'pending' ? 'streaming' : 'idle',
+    model: run?.model,
+    thinkingLevel: 'medium',
+    messageCount: 0,
+    createdAt: run?.createdAt ?? now,
+    updatedAt: now,
+    messages: [],
+    usage: {
+      inputTokens: 0,
+      outputTokens: 0,
+      contextUsed: 0,
+      contextWindow: 200000
+    },
+    pendingUIRequest: null,
+    queuedMessages: [],
+    backgroundTasks: [],
+    statusText: run?.lastActivity ?? 'Ready'
+  }
+}
+
+function mergeMetadataOntoExisting(
+  existing: SessionDetail,
+  incoming: SessionDetail
+): SessionDetail {
+  const incomingTokens =
+    incoming.usage.inputTokens + incoming.usage.outputTokens
+  const existingTokens =
+    existing.usage.inputTokens + existing.usage.outputTokens
+  return {
+    ...existing,
+    workspaceId: existing.workspaceId || incoming.workspaceId,
+    cwd: existing.cwd || incoming.cwd,
+    title:
+      existing.title && existing.title !== 'Subagent'
+        ? existing.title
+        : incoming.title || existing.title,
+    model: existing.model ?? incoming.model,
+    thinkingLevel: existing.thinkingLevel || incoming.thinkingLevel,
+    createdAt: existing.createdAt || incoming.createdAt,
+    updatedAt: Math.max(existing.updatedAt, incoming.updatedAt),
+    usage: incomingTokens > existingTokens ? incoming.usage : existing.usage,
+    pendingUIRequest: existing.pendingUIRequest ?? incoming.pendingUIRequest,
+    queuedMessages:
+      existing.queuedMessages && existing.queuedMessages.length > 0
+        ? existing.queuedMessages
+        : incoming.queuedMessages,
+    backgroundTasks:
+      existing.backgroundTasks && existing.backgroundTasks.length > 0
+        ? existing.backgroundTasks
+        : incoming.backgroundTasks
+  }
+}
+
+function mergeSessionSnapshot(
+  existing: SessionDetail | undefined,
+  incoming: SessionDetail,
+  runStatus?: SubagentRunRecord['status']
+): SessionDetail {
+  if (!existing) return incoming
+
+  const existingActive =
+    isSessionStreamingLike(existing) || hasOpenAssistantMessage(existing)
+  const incomingActive =
+    isSessionStreamingLike(incoming) || hasOpenAssistantMessage(incoming)
+  const isRunTerminal =
+    runStatus === 'completed' ||
+    runStatus === 'failed' ||
+    runStatus === 'aborted'
+  const progressDiff = compareSessionProgress(
+    measureSessionProgress(incoming),
+    measureSessionProgress(existing)
+  )
+  const adoptIncoming = (): SessionDetail => ({
+    ...incoming,
+    pendingUIRequest: existing.pendingUIRequest ?? incoming.pendingUIRequest
+  })
+
+  if (isRunTerminal && !incomingActive) {
+    if (progressDiff >= 0 || existingActive) {
+      return adoptIncoming()
+    }
+    return mergeMetadataOntoExisting(existing, incoming)
+  }
+
+  if (existingActive) {
+    if (incomingActive) {
+      if (
+        progressDiff > 0 ||
+        (!hasOpenAssistantMessage(existing) && hasOpenAssistantMessage(incoming))
+      ) {
+        return adoptIncoming()
+      }
+      return mergeMetadataOntoExisting(existing, incoming)
+    }
+    return mergeMetadataOntoExisting(existing, incoming)
+  }
+
+  if (incomingActive || progressDiff >= 0) {
+    return adoptIncoming()
+  }
+  return mergeMetadataOntoExisting(existing, incoming)
+}
+
+function findAssistantMessageIndex(
+  messages: ChatMessage[],
+  messageId: string
+): number {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]
+    if (m.role === 'assistant' && m.id === messageId) return i
+  }
+  return -1
+}
+
+function ensureAssistantMessage(
+  messages: ChatMessage[],
+  messageId: string,
+  model?: SessionDetail['model'],
+  createdAt?: number
+): { messages: ChatMessage[]; index: number } {
+  const existingIdx = findAssistantMessageIndex(messages, messageId)
+  if (existingIdx !== -1) {
+    return { messages, index: existingIdx }
+  }
+  const created: AssistantMessage = {
+    id: messageId,
+    role: 'assistant',
+    model,
+    blocks: [],
+    createdAt: createdAt ?? Date.now()
+  }
+  return {
+    messages: [...messages, created],
+    index: messages.length
+  }
+}
+
 export const useSubagentStore = create<SubagentState>((set, get) => ({
   loaded: !isLiveRuntime,
   config: DEFAULT_CONFIG,
@@ -144,16 +353,23 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       for (const run of snap.runs ?? []) {
         nextRuns[run.id] = run
       }
-      set((s) => ({
-        loaded: true,
-        config: snap.config ?? s.config,
-        agents: snap.agents ?? s.agents,
-        runsById: nextRuns,
-        sessionsById: {
-          ...s.sessionsById,
-          ...(snap.sessions ?? {})
+      set((s) => {
+        const nextSessions: Record<string, SessionDetail> = { ...s.sessionsById }
+        for (const [id, incoming] of Object.entries(snap.sessions ?? {})) {
+          nextSessions[id] = mergeSessionSnapshot(
+            nextSessions[id],
+            incoming,
+            nextRuns[id]?.status
+          )
         }
-      }))
+        return {
+          loaded: true,
+          config: snap.config ?? s.config,
+          agents: snap.agents ?? s.agents,
+          runsById: nextRuns,
+          sessionsById: nextSessions
+        }
+      })
     } catch {
       set({ loaded: true })
     }
@@ -165,18 +381,11 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
     set((s) => {
       const nextSessions = { ...s.sessionsById }
       if (session) {
-        const existing = nextSessions[run.id]
-        if (!existing) {
-          nextSessions[run.id] = session
-        } else if (
-          existing.status !== 'streaming' &&
-          session.messages.length >= existing.messages.length
-        ) {
-          nextSessions[run.id] = {
-            ...session,
-            pendingUIRequest: existing.pendingUIRequest ?? session.pendingUIRequest
-          }
-        }
+        nextSessions[run.id] = mergeSessionSnapshot(
+          nextSessions[run.id],
+          session,
+          run.status
+        )
       }
       return {
         runsById: {
@@ -239,10 +448,25 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       }
     }))
 
-    // Ensure session detail is hydrated if missing
-    const existing = get().sessionsById[subagentId]
+    // Hydrate or safely re-sync when missing or potentially stale
+    const state = get()
+    const existing = state.sessionsById[subagentId]
+    const run = state.runsById[subagentId]
+    const needsSync =
+      !existing ||
+      existing.messages.length === 0 ||
+      Boolean(
+        run &&
+          ((run.status === 'running' &&
+            (!isSessionStreamingLike(existing) ||
+              !hasOpenAssistantMessage(existing))) ||
+            (run.status !== 'running' &&
+              run.status !== 'pending' &&
+              isSessionStreamingLike(existing)) ||
+            run.toolCallCount > countToolCallBlocks(existing))
+      )
     const api = getDesktopAPI()
-    if (!existing && api) {
+    if (needsSync && api) {
       try {
         const detail = await api.plugin.invoke<SessionDetail>(
           'pi-subagent',
@@ -253,7 +477,11 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
           set((s) => ({
             sessionsById: {
               ...s.sessionsById,
-              [subagentId]: detail
+              [subagentId]: mergeSessionSnapshot(
+                s.sessionsById[subagentId],
+                detail,
+                s.runsById[subagentId]?.status
+              )
             }
           }))
         }
@@ -534,23 +762,29 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       }
 
       for (const [sessionId, msgMap] of grouped.entries()) {
-        const sess = nextSessions[sessionId]
-        if (!sess) continue
+        const sess =
+          nextSessions[sessionId] ??
+          createFallbackSubagentSession(sessionId, s.runsById[sessionId])
         changed = true
         const baseMessages = sessionsWithNonEmptyDelta.has(sessionId)
           ? stripLiveCompactionNotices(sess.messages)
           : sess.messages
-        const nextMessages = baseMessages.map((m) => {
-          if (m.role !== 'assistant') return m
-          const blkMap = msgMap.get(m.id)
-          if (!blkMap) return m
+        let nextMessages = [...baseMessages]
 
-          const existingIds = new Set(m.blocks.map((b) => b.blockId))
-          const nextBlocks = m.blocks.map((b) => {
+        for (const [messageId, blkMap] of msgMap.entries()) {
+          const ensured = ensureAssistantMessage(
+            nextMessages,
+            messageId,
+            sess.model
+          )
+          nextMessages = ensured.messages
+          const target = nextMessages[ensured.index] as AssistantMessage
+          const existingIds = new Set(target.blocks.map((b) => b.blockId))
+          const nextBlocks = target.blocks.map((b) => {
             const item = blkMap.get(b.blockId)
             if (!item) return b
             if (b.type === 'thinking' || b.type === 'text') {
-              return { ...b, content: b.content + item.text }
+              return { ...b, content: b.content + item.text, isStreaming: true }
             }
             return b
           })
@@ -566,14 +800,19 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
             }
           }
 
-          return { ...m, blocks: nextBlocks }
-        })
+          nextMessages[ensured.index] = {
+            ...target,
+            completedAt: undefined,
+            blocks: nextBlocks
+          }
+        }
+
         nextSessions[sessionId] = {
           ...sess,
+          status: sess.status === 'idle' ? 'streaming' : sess.status,
           messages: nextMessages,
-          ...(baseMessages !== sess.messages
-            ? { messageCount: nextMessages.length }
-            : {})
+          messageCount: nextMessages.length,
+          updatedAt: Date.now()
         }
       }
 
@@ -585,9 +824,19 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
     if (!('sessionId' in event) || !event.sessionId) return
     const targetSessionId = event.sessionId
 
-    const updateSession = (updater: (sess: SessionDetail) => SessionDetail) => {
+    const updateSession = (
+      updater: (sess: SessionDetail) => SessionDetail,
+      createIfMissing = true
+    ) => {
       set((s) => {
-        const existing = s.sessionsById[targetSessionId]
+        const existing =
+          s.sessionsById[targetSessionId] ??
+          (createIfMissing
+            ? createFallbackSubagentSession(
+                targetSessionId,
+                s.runsById[targetSessionId]
+              )
+            : undefined)
         if (!existing) return s
         return {
           sessionsById: {
@@ -608,13 +857,27 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         const baseMessages = dismissCompactionNotice
           ? stripLiveCompactionNotices(sess.messages)
           : sess.messages
-        const nextMessages = baseMessages.map((m) => {
+        let matched = false
+        let nextMessages = baseMessages.map((m) => {
           if (m.role !== 'assistant' || m.id !== messageId) return m
+          const hasBlock = m.blocks.some((b) => b.blockId === blockId)
+          if (!hasBlock) return m
+          matched = true
           return {
             ...m,
             blocks: m.blocks.map((b) => (b.blockId === blockId ? fn(b) : b))
           }
         })
+        if (!matched) {
+          nextMessages = baseMessages.map((m) => {
+            if (m.role !== 'assistant') return m
+            if (!m.blocks.some((b) => b.blockId === blockId)) return m
+            return {
+              ...m,
+              blocks: m.blocks.map((b) => (b.blockId === blockId ? fn(b) : b))
+            }
+          })
+        }
         return {
           ...sess,
           messages: nextMessages,
@@ -638,6 +901,15 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         updateSession((sess) => ({
           ...sess,
           title: event.title
+        }))
+        break
+
+      case 'session.snapshot':
+        set((s) => ({
+          sessionsById: {
+            ...s.sessionsById,
+            [targetSessionId]: event.session
+          }
         }))
         break
 
@@ -668,6 +940,26 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
 
       case 'turn.start':
         updateSession((sess) => {
+          const existingIdx = findAssistantMessageIndex(
+            sess.messages,
+            event.messageId
+          )
+          if (existingIdx !== -1) {
+            const nextMessages = [...sess.messages]
+            const existingMsg = nextMessages[existingIdx] as AssistantMessage
+            nextMessages[existingIdx] = {
+              ...existingMsg,
+              model: event.model ?? existingMsg.model ?? sess.model,
+              completedAt: undefined
+            }
+            return {
+              ...sess,
+              status: sess.status === 'idle' ? 'streaming' : sess.status,
+              messages: nextMessages,
+              messageCount: nextMessages.length,
+              updatedAt: Date.now()
+            }
+          }
           const msg: AssistantMessage = {
             id: event.messageId,
             role: 'assistant',
@@ -677,6 +969,7 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
           }
           return {
             ...sess,
+            status: sess.status === 'idle' ? 'streaming' : sess.status,
             messages: [...sess.messages, msg],
             messageCount: sess.messages.length + 1,
             updatedAt: Date.now()
@@ -706,12 +999,23 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       case 'assistant.block.start':
         updateSession((sess) => {
           const baseMessages = stripLiveCompactionNotices(sess.messages)
-          const nextMessages = baseMessages.map((m) => {
-            if (m.role !== 'assistant' || m.id !== event.messageId) return m
-            return {
-              ...m,
+          const ensured = ensureAssistantMessage(
+            [...baseMessages],
+            event.messageId,
+            sess.model,
+            event.timestamp
+          )
+          const nextMessages = ensured.messages
+          const target = nextMessages[ensured.index] as AssistantMessage
+          const hasExisting = target.blocks.some(
+            (b) => b.blockId === event.blockId
+          )
+          if (!hasExisting) {
+            nextMessages[ensured.index] = {
+              ...target,
+              completedAt: undefined,
               blocks: [
-                ...m.blocks,
+                ...target.blocks,
                 {
                   type: event.blockType,
                   blockId: event.blockId,
@@ -720,13 +1024,13 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
                 }
               ]
             }
-          })
+          }
           return {
             ...sess,
+            status: sess.status === 'idle' ? 'streaming' : sess.status,
             messages: nextMessages,
-            ...(baseMessages !== sess.messages
-              ? { messageCount: nextMessages.length }
-              : {})
+            messageCount: nextMessages.length,
+            updatedAt: Date.now()
           }
         })
         break
@@ -750,40 +1054,69 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
       case 'tool.start':
         updateSession((sess) => {
           const baseMessages = stripLiveCompactionNotices(sess.messages)
-          const nextMessages = baseMessages.map((m) => {
-            if (m.role !== 'assistant' || m.id !== event.messageId) return m
-            return {
-              ...m,
-              blocks: [
-                ...m.blocks,
-                {
-                  type: 'tool_call' as const,
-                  blockId: event.blockId,
-                  toolCallId: event.toolCallId,
-                  toolName: event.toolName,
-                  args: event.args,
-                  status: 'running' as const,
-                  partialOutput: '',
-                  startedAt: event.timestamp
-                }
-              ]
-            }
-          })
+          const ensured = ensureAssistantMessage(
+            [...baseMessages],
+            event.messageId,
+            sess.model,
+            event.timestamp
+          )
+          const nextMessages = ensured.messages
+          const target = nextMessages[ensured.index] as AssistantMessage
+          const existingBlockIdx = target.blocks.findIndex(
+            (b) =>
+              b.blockId === event.blockId ||
+              (b.type === 'tool_call' && b.toolCallId === event.toolCallId)
+          )
+          const nextBlocks =
+            existingBlockIdx !== -1
+              ? target.blocks.map((b, i) =>
+                  i === existingBlockIdx && b.type === 'tool_call'
+                    ? {
+                        ...b,
+                        blockId: event.blockId,
+                        toolName: event.toolName,
+                        args: event.args,
+                        status: 'running' as const
+                      }
+                    : b
+                )
+              : [
+                  ...target.blocks,
+                  {
+                    type: 'tool_call' as const,
+                    blockId: event.blockId,
+                    toolCallId: event.toolCallId,
+                    toolName: event.toolName,
+                    args: event.args,
+                    status: 'running' as const,
+                    partialOutput: '',
+                    startedAt: event.timestamp
+                  }
+                ]
+          nextMessages[ensured.index] = {
+            ...target,
+            completedAt: undefined,
+            blocks: nextBlocks
+          }
           return {
             ...sess,
+            status: sess.status === 'idle' ? 'streaming' : sess.status,
             messages: nextMessages,
-            ...(baseMessages !== sess.messages
-              ? { messageCount: nextMessages.length }
-              : {})
+            messageCount: nextMessages.length,
+            updatedAt: Date.now()
           }
         })
         break
 
       case 'tool.update':
-        updateAssistantBlock(
-          event.messageId,
-          event.blockId,
-          (b) => {
+        updateSession((sess) => {
+          const baseMessages = event.partialOutput
+            ? stripLiveCompactionNotices(sess.messages)
+            : sess.messages
+          const matchesTool = (b: AssistantBlock) =>
+            b.type === 'tool_call' &&
+            (b.blockId === event.blockId || b.toolCallId === event.toolCallId)
+          const applyUpdate = (b: AssistantBlock): AssistantBlock => {
             if (b.type !== 'tool_call') return b
             return {
               ...b,
@@ -792,22 +1125,144 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
                   ? `${b.partialOutput ?? ''}${event.partialOutput}`
                   : event.partialOutput
             }
-          },
-          Boolean(event.partialOutput)
-        )
+          }
+
+          let updated = false
+          let nextMessages = baseMessages.map((m) => {
+            if (m.role !== 'assistant' || m.id !== event.messageId) return m
+            if (!m.blocks.some(matchesTool)) return m
+            updated = true
+            return {
+              ...m,
+              blocks: m.blocks.map((b) => (matchesTool(b) ? applyUpdate(b) : b))
+            }
+          })
+
+          if (!updated) {
+            nextMessages = baseMessages.map((m) => {
+              if (m.role !== 'assistant' || !m.blocks.some(matchesTool)) return m
+              updated = true
+              return {
+                ...m,
+                blocks: m.blocks.map((b) => (matchesTool(b) ? applyUpdate(b) : b))
+              }
+            })
+          }
+
+          if (!updated) {
+            const ensured = ensureAssistantMessage(
+              [...baseMessages],
+              event.messageId,
+              sess.model,
+              event.timestamp
+            )
+            nextMessages = ensured.messages
+            const target = nextMessages[ensured.index] as AssistantMessage
+            nextMessages[ensured.index] = {
+              ...target,
+              completedAt: undefined,
+              blocks: [
+                ...target.blocks,
+                {
+                  type: 'tool_call',
+                  blockId: event.blockId,
+                  toolCallId: event.toolCallId,
+                  toolName: 'tool',
+                  args: {},
+                  status: 'running',
+                  partialOutput: event.partialOutput,
+                  startedAt: event.timestamp
+                }
+              ]
+            }
+          }
+
+          return {
+            ...sess,
+            status: sess.status === 'idle' ? 'streaming' : sess.status,
+            messages: nextMessages,
+            messageCount: nextMessages.length,
+            updatedAt: Date.now()
+          }
+        })
         break
 
       case 'tool.end':
-        updateAssistantBlock(event.messageId, event.blockId, (b) => {
-          if (b.type !== 'tool_call') return b
+        updateSession((sess) => {
+          const matchesTool = (b: AssistantBlock) =>
+            b.type === 'tool_call' &&
+            (b.blockId === event.blockId || b.toolCallId === event.toolCallId)
+          const applyEnd = (b: AssistantBlock): AssistantBlock => {
+            if (b.type !== 'tool_call') return b
+            return {
+              ...b,
+              status: event.status,
+              result: event.result,
+              resultText: event.resultText,
+              isError: event.isError,
+              meta: event.meta,
+              endedAt: event.timestamp
+            }
+          }
+
+          let updated = false
+          let nextMessages = sess.messages.map((m) => {
+            if (m.role !== 'assistant' || m.id !== event.messageId) return m
+            if (!m.blocks.some(matchesTool)) return m
+            updated = true
+            return {
+              ...m,
+              blocks: m.blocks.map((b) => (matchesTool(b) ? applyEnd(b) : b))
+            }
+          })
+
+          if (!updated) {
+            nextMessages = sess.messages.map((m) => {
+              if (m.role !== 'assistant' || !m.blocks.some(matchesTool)) return m
+              updated = true
+              return {
+                ...m,
+                blocks: m.blocks.map((b) => (matchesTool(b) ? applyEnd(b) : b))
+              }
+            })
+          }
+
+          if (!updated) {
+            const ensured = ensureAssistantMessage(
+              [...sess.messages],
+              event.messageId,
+              sess.model,
+              event.timestamp
+            )
+            nextMessages = ensured.messages
+            const target = nextMessages[ensured.index] as AssistantMessage
+            nextMessages[ensured.index] = {
+              ...target,
+              blocks: [
+                ...target.blocks,
+                {
+                  type: 'tool_call',
+                  blockId: event.blockId,
+                  toolCallId: event.toolCallId,
+                  toolName: 'tool',
+                  args: {},
+                  status: event.status,
+                  result: event.result,
+                  resultText: event.resultText,
+                  isError: event.isError,
+                  meta: event.meta,
+                  startedAt: event.timestamp,
+                  endedAt: event.timestamp
+                }
+              ]
+            }
+          }
+
           return {
-            ...b,
-            status: event.status,
-            result: event.result,
-            resultText: event.resultText,
-            isError: event.isError,
-            meta: event.meta,
-            endedAt: event.timestamp
+            ...sess,
+            messages: nextMessages,
+            messageCount: nextMessages.length,
+            updatedAt: Date.now()
           }
         })
         break
@@ -848,10 +1303,12 @@ export const useSubagentStore = create<SubagentState>((set, get) => ({
         break
 
       case 'ui.cancel':
-        updateSession((sess) =>
-          sess.pendingUIRequest?.requestId === event.requestId
-            ? { ...sess, pendingUIRequest: null }
-            : sess
+        updateSession(
+          (sess) =>
+            sess.pendingUIRequest?.requestId === event.requestId
+              ? { ...sess, pendingUIRequest: null }
+              : sess,
+          false
         )
         break
 

@@ -15,6 +15,7 @@ import type {
 import type {
   AppToolDefinition,
   AppToolExecutionContext,
+  RunSessionPromptResult,
   WorkerPlugin,
   WorkerPluginContext
 } from '../../../shared/plugin-types'
@@ -200,6 +201,8 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
   let config: SubagentPluginConfig = { ...DEFAULT_CONFIG, customAgents: [] }
   const runsById = new Map<string, SubagentRunRecord>()
   const demoSessionsById = new Map<string, SessionDetail>()
+  const activeTaskSessionIds = new Set<string>()
+  const compactingSessionIds = new Set<string>()
 
   const seedDemoRunsIfNeeded = async (ctx: WorkerPluginContext): Promise<void> => {
     const demoParent = ctx.host
@@ -328,6 +331,11 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
               ...demoSeed,
               model: live.model ?? demoSeed.model,
               thinkingLevel: live.thinkingLevel ?? demoSeed.thinkingLevel
+            }
+          } else if (activeTaskSessionIds.has(run.id) && live.status === 'idle') {
+            sessions[run.id] = {
+              ...live,
+              status: compactingSessionIds.has(run.id) ? 'compacting' : 'streaming'
             }
           } else {
             sessions[run.id] = live
@@ -472,11 +480,18 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
       }
     }
 
-    const result = await ctx.host.runSessionPromptAndWait(
-      sessionDetail.id,
-      params.input.task,
-      params.signal
-    )
+    activeTaskSessionIds.add(sessionDetail.id)
+    let result: RunSessionPromptResult
+    try {
+      result = await ctx.host.runSessionPromptAndWait(
+        sessionDetail.id,
+        params.input.task,
+        params.signal
+      )
+    } finally {
+      activeTaskSessionIds.delete(sessionDetail.id)
+      compactingSessionIds.delete(sessionDetail.id)
+    }
 
     const latestRun = runsById.get(sessionDetail.id) ?? record
     latestRun.status = result.status
@@ -943,8 +958,22 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
 
       let changed = false
 
-      if (event.type === 'session.status') {
-        if (event.status === 'streaming' || event.status === 'waiting_ui') {
+      if (event.type === 'session.compaction') {
+        if (event.phase === 'start') {
+          compactingSessionIds.add(event.sessionId)
+          if (run.status === 'running') {
+            run.lastActivity = '正在压缩历史上下文...'
+            changed = true
+          }
+        } else {
+          compactingSessionIds.delete(event.sessionId)
+        }
+      } else if (event.type === 'session.status') {
+        if (
+          event.status === 'streaming' ||
+          event.status === 'waiting_ui' ||
+          event.status === 'compacting'
+        ) {
           if (run.status !== 'running') {
             run.status = 'running'
             run.endedAt = undefined
@@ -955,7 +984,11 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
             changed = true
           }
         } else if (event.status === 'idle') {
-          if (run.status === 'running') {
+          if (
+            run.status === 'running' &&
+            !activeTaskSessionIds.has(event.sessionId) &&
+            !compactingSessionIds.has(event.sessionId)
+          ) {
             run.status = event.error ? 'failed' : 'completed'
             run.endedAt = Date.now()
             if (event.error) run.errorMessage = event.error
@@ -1021,6 +1054,12 @@ export function createPiSubagentWorkerPlugin(): WorkerPlugin {
               ...demoSeed,
               model: live.model ?? demoSeed.model,
               thinkingLevel: live.thinkingLevel ?? demoSeed.thinkingLevel
+            }
+          }
+          if (activeTaskSessionIds.has(sid) && live.status === 'idle') {
+            return {
+              ...live,
+              status: compactingSessionIds.has(sid) ? 'compacting' : 'streaming'
             }
           }
           return live

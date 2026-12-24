@@ -2406,7 +2406,7 @@ export class SessionHub {
     const active = this.activeSessions.get(meta.id)
     let messageCount = 0
     if (active) {
-      messageCount = active.handle.getHistoryMessages().length
+      messageCount = active.handle.getLiveMessages().length
     } else if (meta.sessionFile && existsSync(meta.sessionFile)) {
       const snap = loadPersistedSessionSnapshot(
         meta.sessionFile,
@@ -2454,7 +2454,7 @@ export class SessionHub {
     }
 
     if (active) {
-      messages = active.handle.getHistoryMessages()
+      messages = active.handle.getLiveMessages()
       usage = active.lastUsage
     } else if (meta.sessionFile && existsSync(meta.sessionFile)) {
       const snap = loadPersistedSessionSnapshot(

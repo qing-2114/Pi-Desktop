@@ -647,6 +647,133 @@ export const useAppStore = create<AppState>((set, get) => ({
         break
       }
 
+      case 'session.deleted': {
+        set((s) => {
+          if (!s.sessions[event.sessionId]) return s
+          const nextSessions = { ...s.sessions }
+          delete nextSessions[event.sessionId]
+          const nextLoaded = { ...s.loadedSessionIds }
+          delete nextLoaded[event.sessionId]
+          const nextUnread = { ...s.unreadSessions }
+          delete nextUnread[event.sessionId]
+          const nextActiveId =
+            s.activeSessionId === event.sessionId
+              ? (Object.values(nextSessions).find((x) => !x.archived)?.id ?? '')
+              : s.activeSessionId
+          return {
+            sessions: nextSessions,
+            loadedSessionIds: nextLoaded,
+            unreadSessions: nextUnread,
+            activeSessionId: nextActiveId
+          }
+        })
+        break
+      }
+
+      case 'session.archived': {
+        set((s) => {
+          const sess = s.sessions[event.sessionId]
+          if (!sess) return s
+          const nextSessions = {
+            ...s.sessions,
+            [event.sessionId]: {
+              ...sess,
+              archived: event.archived,
+              archivedAt: event.archivedAt
+            }
+          }
+          const nextActiveId =
+            event.archived && s.activeSessionId === event.sessionId
+              ? (Object.values(nextSessions).find((x) => !x.archived)?.id ?? '')
+              : s.activeSessionId
+          return {
+            sessions: nextSessions,
+            activeSessionId: nextActiveId
+          }
+        })
+        break
+      }
+
+      case 'session.config': {
+        set((s) => {
+          const sess = s.sessions[event.sessionId]
+          if (!sess) return s
+          return {
+            sessions: {
+              ...s.sessions,
+              [event.sessionId]: {
+                ...sess,
+                ...(event.model ? { model: event.model } : {}),
+                ...(event.thinkingLevel ? { thinkingLevel: event.thinkingLevel } : {})
+              }
+            }
+          }
+        })
+        break
+      }
+
+      case 'workspace.added': {
+        set((s) => {
+          if (s.workspaces.some((w) => w.id === event.workspace.id)) return s
+          return {
+            workspaces: [...s.workspaces, event.workspace]
+          }
+        })
+        break
+      }
+
+      case 'workspace.removed': {
+        set((s) => {
+          const nextWorkspaces = s.workspaces.filter((w) => w.id !== event.workspaceId)
+          const nextSessions: Record<string, SessionDetail> = {}
+          const nextLoaded = { ...s.loadedSessionIds }
+          const nextUnread = { ...s.unreadSessions }
+          for (const [sid, sess] of Object.entries(s.sessions)) {
+            if (sess.workspaceId === event.workspaceId) {
+              delete nextLoaded[sid]
+              delete nextUnread[sid]
+            } else {
+              nextSessions[sid] = sess
+            }
+          }
+          const nextActiveId =
+            s.activeSessionId && !nextSessions[s.activeSessionId]
+              ? (Object.values(nextSessions).find((x) => !x.archived)?.id ?? '')
+              : s.activeSessionId
+          return {
+            workspaces: nextWorkspaces,
+            sessions: nextSessions,
+            loadedSessionIds: nextLoaded,
+            unreadSessions: nextUnread,
+            activeSessionId: nextActiveId
+          }
+        })
+        break
+      }
+
+      case 'settings.updated': {
+        set(() => {
+          const nextNotificationSoundEnabled =
+            event.settings.notificationSoundEnabled !== false
+          const nextDefaultMessageSendMode =
+            event.settings.defaultMessageSendMode === 'follow_up'
+              ? 'follow_up'
+              : 'steer'
+          const next: AppSettings = {
+            ...event.settings,
+            notificationSoundEnabled: nextNotificationSoundEnabled,
+            defaultMessageSendMode: nextDefaultMessageSendMode
+          }
+          saveSettings(next)
+          setNotificationSoundEnabled(nextNotificationSoundEnabled)
+          return {
+            settings: next,
+            streamingDeliveryMode: next.defaultMessageSendMode
+          }
+        })
+        break
+      }
+
       case 'worker.lifecycle': {
         set((s) => ({
           runtimeInfo: {

@@ -15,7 +15,7 @@ import {
   Wifi,
   WifiOff
 } from 'lucide-react'
-import type { PiImDomain } from '@shared/pi-im-types'
+import type { PiImDomain, PiImSummaryPreset } from '@shared/pi-im-types'
 import type { ThinkingLevel } from '@/types/models'
 import type { RendererPlugin, RendererPluginContext } from '@/types/plugin'
 import { useAppStore } from '@/stores/app-store'
@@ -38,6 +38,30 @@ const DOMAIN_OPTIONS: Array<SelectOption<PiImDomain>> = [
   { value: 'feishu', label: '飞书（中国大陆）' },
   { value: 'lark', label: 'Lark（国际版）' }
 ]
+
+const SUMMARY_PRESET_OPTIONS: Array<SelectOption<PiImSummaryPreset>> = [
+  { value: 'concise', label: '简洁（≤100 字 · 纯文本）' },
+  { value: 'standard', label: '标准（≤300 字 · 结构化）' },
+  { value: 'detailed', label: '详细（≤800 字 · 结构化）' },
+  { value: 'custom', label: '自定义' }
+]
+
+function formatSummaryBadgeText(
+  preset: PiImSummaryPreset | undefined,
+  maxChars: number | undefined
+): string {
+  switch (preset) {
+    case 'concise':
+      return '简洁 ≤100 字'
+    case 'detailed':
+      return '详细 ≤800 字'
+    case 'custom':
+      return `自定义 ≤${maxChars ?? 300} 字`
+    case 'standard':
+    default:
+      return '标准 ≤300 字'
+  }
+}
 
 const FOLLOW_APP_DEFAULT_MODEL = '__app_default__'
 
@@ -66,7 +90,7 @@ function PiImSidebarPresenceToggle(_props: { ctx: RendererPluginContext }) {
         title={
           isBound
             ? isConnected
-              ? '飞书已连接 · 摸鱼模式下会话完成将自动推送 50 字摘要'
+              ? `飞书已连接 · 摸鱼模式下会话完成将自动推送摘要（${formatSummaryBadgeText(snapshot.config.summaryPreset, snapshot.config.summaryMaxChars)}）`
               : `飞书状态：${snapshot.connectionState}`
             : '尚未绑定飞书 · 请前往「设置 → 飞书IM助理」扫码绑定'
         }
@@ -146,12 +170,19 @@ function PiImSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
   const [manualAppSecret, setManualAppSecret] = useState('')
   const [manualOpenId, setManualOpenId] = useState('')
   const [confirmUnbind, setConfirmUnbind] = useState(false)
+  const [customMaxCharsInput, setCustomMaxCharsInput] = useState('300')
+  const [customPromptInput, setCustomPromptInput] = useState('')
 
   useEffect(() => {
     void fetchStatus()
   }, [fetchStatus])
 
   const { config, connectionState, connectionError, qr } = snapshot
+
+  useEffect(() => {
+    setCustomMaxCharsInput(String(config.summaryMaxChars ?? 300))
+    setCustomPromptInput(config.summaryCustomPrompt ?? '')
+  }, [config.summaryMaxChars, config.summaryCustomPrompt])
   const isBound = Boolean(config.appId && config.hasAppSecret)
   const isQrActive =
     qr.status === 'pending' || qr.status === 'polling' || qr.status === 'slow_down'
@@ -541,17 +572,23 @@ function PiImSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
         </div>
       </div>
 
-      {/* Bidirectional Media Tip */}
-      <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
-        <span className="font-medium text-[var(--text-primary)]">双向图片与文件传输：</span>
-        支持从手机飞书直接发送图片、图文和文件给 AI，也可让 AI 将本地图片（≤10MB，超限或 SVG 自动改文件）与文件（≤30MB）直接推送到你的手机飞书。若此前已绑定过旧版机器人，请在飞书开放平台补充勾选{' '}
-        <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)]">
-          im:resource
-        </code>{' '}
-        权限并发布版本，或点击上方「重新扫码绑定飞书」。
+      {/* Bidirectional Media & Full-Control Tip */}
+      <div className="space-y-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/45 px-3 py-2 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+        <div>
+          <span className="font-medium text-[var(--text-primary)]">双向图片与文件传输：</span>
+          支持从手机飞书直接发送图片、图文和文件给 AI，也可让 AI 将本地图片（≤10MB，超限或 SVG 自动改文件）与文件（≤30MB）直接推送到你的手机飞书。若此前已绑定过旧版机器人，请在飞书开放平台补充勾选{' '}
+          <code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)]">
+            im:resource
+          </code>{' '}
+          权限并发布版本，或点击上方「重新扫码绑定飞书」。
+        </div>
+        <div>
+          <span className="font-medium text-[var(--text-primary)]">桌面全托管控制：</span>
+          已开放工作区增删、会话生命周期（停止/归档/删除/切换模型与思考强度）、工作区定时任务管理、应用全局设置与插件启停、全局指令（AGENTS.md）读写，以及交互确认弹窗（<code className="rounded bg-[var(--bg-canvas)] px-1 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)]">ui.request</code>）飞书远程直接确认。
+        </div>
       </div>
 
-      {/* Execution Defaults: Workspace, Model, Thinking Level */}
+      {/* Execution Defaults: Workspace, Model, Thinking Level, Summary */}
       <div className="space-y-3 border-t border-[var(--border-subtle)] pt-3.5">
         <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
           飞书任务与摸鱼摘要执行配置
@@ -584,7 +621,7 @@ function PiImSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
               默认模型
             </div>
             <div className="text-[11px] text-[var(--text-secondary)]">
-              用于飞书远程执行任务及「摸鱼」50 字结果摘要
+              用于飞书远程执行任务及独立摘要 API 总结（全量输入总结，不占用总控会话上下文）
             </div>
           </div>
           <CustomSelect
@@ -616,6 +653,123 @@ function PiImSettingsTab({ ctx }: { ctx: RendererPluginContext }) {
             }
             className="min-w-[116px]"
           />
+        </div>
+
+        {/* Summary Style Preset */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              推送摘要风格
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              控制任务完成推送到飞书卡片的篇幅与排版（也可在飞书发 <code className="font-mono">/summary</code> 随时切换）
+            </div>
+          </div>
+          <CustomSelect
+            ariaLabel="飞书推送摘要风格"
+            value={config.summaryPreset ?? 'standard'}
+            options={SUMMARY_PRESET_OPTIONS}
+            onChange={(summaryPreset) => void updateConfig({ summaryPreset })}
+            className="min-w-[180px] max-w-[240px]"
+            menuMinWidth={220}
+          />
+        </div>
+
+        {/* Custom Summary Options */}
+        {(config.summaryPreset ?? 'standard') === 'custom' && (
+          <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-[var(--text-primary)]">
+                  自定义字数上限
+                </div>
+                <div className="text-[11px] text-[var(--text-secondary)]">
+                  范围 50–2000 字（≥150 字自动启用结构化 Markdown 排版）
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={50}
+                  max={2000}
+                  step={50}
+                  value={customMaxCharsInput}
+                  onChange={(e) => setCustomMaxCharsInput(e.target.value)}
+                  className="h-8 w-24 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 text-xs text-[var(--text-primary)] tabular-nums focus:border-[var(--accent)] focus:outline-none"
+                />
+                <span className="text-[11px] text-[var(--text-secondary)]">字</span>
+              </div>
+            </div>
+
+            <div className="space-y-1">
+              <div className="text-xs font-medium text-[var(--text-primary)]">
+                自定义摘要要求（可选）
+              </div>
+              <textarea
+                rows={2}
+                value={customPromptInput}
+                onChange={(e) => setCustomPromptInput(e.target.value)}
+                placeholder="例如：重点列出改动的文件路径、核心结论、报错原因和下一步建议"
+                className="w-full resize-none rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent)] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex justify-end">
+              <button
+                type="button"
+                disabled={busyAction === 'updateConfig'}
+                onClick={async () => {
+                  const parsed = Math.min(
+                    2000,
+                    Math.max(50, Math.round(Number(customMaxCharsInput) || 300))
+                  )
+                  setCustomMaxCharsInput(String(parsed))
+                  await updateConfig({
+                    summaryPreset: 'custom',
+                    summaryMaxChars: parsed,
+                    summaryCustomPrompt: customPromptInput.trim()
+                  })
+                  ctx.notify(`已保存自定义摘要配置（上限 ${parsed} 字）`, 'success')
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-lg bg-[var(--accent)] px-3 text-[11px] font-medium text-[var(--accent-foreground)] hover:opacity-90 disabled:opacity-60"
+              >
+                <span>保存自定义摘要配置</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Direct Bypass Toggle */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-xs font-medium text-[var(--text-primary)]">
+              短回复免总结直发
+            </div>
+            <div className="text-[11px] text-[var(--text-secondary)]">
+              助手回复不超过当前字数上限时直接推送原文，省去一次摘要模型调用与延迟
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={config.summaryDirectBypass !== false}
+            onClick={() =>
+              void updateConfig({
+                summaryDirectBypass: config.summaryDirectBypass === false
+              })
+            }
+            className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition-colors ${
+              config.summaryDirectBypass !== false
+                ? 'bg-[var(--accent)]'
+                : 'bg-[var(--border-strong)]'
+            }`}
+          >
+            <span
+              className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                config.summaryDirectBypass !== false ? 'translate-x-4.5' : 'translate-x-1'
+              }`}
+            />
+          </button>
         </div>
       </div>
     </div>

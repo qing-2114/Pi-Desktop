@@ -64,6 +64,7 @@ async function bootstrap(): Promise<void> {
   await providerService.initializeRuntime()
 
   let hub!: SessionHub
+  let workspaceScheduler!: WorkspaceScheduler
 
   let mainRpcSeq = 0
   const pendingMainRpc = new Map<
@@ -110,8 +111,34 @@ async function bootstrap(): Promise<void> {
     () => ({
       getAgentDir: () => hub.getAgentDir(),
       listWorkspaces: () => hub.listWorkspaces(),
+      addWorkspace: (path, name) => hub.addWorkspace(path, name),
+      removeWorkspace: async (workspaceId) => {
+        await hub.removeWorkspace(workspaceId)
+        workspaceScheduler.handleWorkspaceRemoved(workspaceId)
+      },
       listModels: () => providerService.listModels(),
       getSettings: () => hub.getSettings(),
+      updateSettings: (patch) => hub.updateSettings(patch),
+      getGlobalInstructions: () => hub.getGlobalInstructions(),
+      saveGlobalInstructions: (content) => hub.saveGlobalInstructions(content),
+      listPlugins: () => pluginHost.list(),
+      setPluginEnabled: async (pluginId, enabled) => {
+        await pluginHost.setEnabled(pluginId, enabled)
+        await hub.disposeIdleSessions()
+        hub.emit({
+          type: 'settings.updated',
+          settings: hub.getSettings()
+        })
+      },
+      listScheduledTasks: () => workspaceScheduler.listTasks(),
+      createScheduledTask: (input) => workspaceScheduler.createTask(input),
+      updateScheduledTask: (taskId, patch) => workspaceScheduler.updateTask(taskId, patch),
+      deleteScheduledTask: (taskId) => workspaceScheduler.deleteTask(taskId),
+      setScheduledTaskEnabled: (taskId, enabled) =>
+        workspaceScheduler.setTaskEnabled(taskId, enabled),
+      runScheduledTaskNow: (taskId) => workspaceScheduler.runTaskNow(taskId),
+      listPendingUIRequests: () => hub.listPendingUIRequests(),
+      respondUI: (requestId, response) => hub.respondUI(requestId, response),
       listSessions: (workspaceId) => hub.listSessions(workspaceId),
       getSession: (sessionId) => hub.getSession(sessionId),
       getSessionUsage: (sessionId) => hub.getSessionUsage(sessionId),
@@ -119,6 +146,9 @@ async function bootstrap(): Promise<void> {
       createSubagentSession: (req) => hub.createSubagentSession(req),
       disposeSession: (sessionId) => hub.disposeSession(sessionId),
       deleteSession: (sessionId) => hub.deleteSession(sessionId),
+      renameSession: (sessionId, title) => hub.renameSession(sessionId, title),
+      setSessionArchived: (sessionId, archived) =>
+        hub.setSessionArchived(sessionId, archived),
       compactSession: (sessionId, customInstructions) =>
         hub.compact(sessionId, customInstructions),
       setSessionModel: (sessionId, provider, modelId) =>
@@ -162,7 +192,7 @@ async function bootstrap(): Promise<void> {
   await pluginHost.activateEnabledPlugins()
 
   const workspaceTaskStore = new WorkspaceScheduledTaskStore(paths.scheduledTasksPath)
-  const workspaceScheduler = new WorkspaceScheduler(hub, workspaceTaskStore)
+  workspaceScheduler = new WorkspaceScheduler(hub, workspaceTaskStore)
   workspaceScheduler.start()
 
   const handleMethod = async (method: string, params: unknown): Promise<unknown> => {

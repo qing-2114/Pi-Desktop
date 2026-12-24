@@ -9,7 +9,14 @@ import { homedir } from 'node:os'
 import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import * as lark from '@larksuiteoapi/node-sdk'
 import QRCode from 'qrcode'
-import type { Attachment, ChatMessage, ThinkingLevel } from '../../../shared/models'
+import type {
+  AppSettings,
+  Attachment,
+  ChatMessage,
+  ThinkingLevel,
+  UIRequest,
+  UIResponse
+} from '../../../shared/models'
 import {
   dmChatId,
   groupChatId,
@@ -24,8 +31,15 @@ import type {
   PiImPresenceMode,
   PiImPublicConfig,
   PiImQrState,
-  PiImStatusSnapshot
+  PiImStatusSnapshot,
+  PiImSummaryPreset
 } from '../../../shared/pi-im-types'
+import type {
+  WorkspaceScheduledTaskInput,
+  WorkspaceScheduledTaskPatch,
+  WorkspaceScheduleType,
+  WorkspaceSessionMode
+} from '../../../shared/scheduled-task-types'
 import type {
   AppToolDefinition,
   WorkerPlugin,
@@ -45,6 +59,10 @@ interface StoredPiImConfig {
   defaultModel?: { provider: string; id: string }
   defaultThinkingLevel: ThinkingLevel
   presence: PiImPresenceMode
+  summaryPreset: PiImSummaryPreset
+  summaryMaxChars: number
+  summaryCustomPrompt?: string
+  summaryDirectBypass: boolean
   activeSessionId?: string
   botName?: string
 }
@@ -84,8 +102,16 @@ const DEFAULT_STORED_CONFIG: StoredPiImConfig = {
   domain: 'feishu',
   defaultWorkspaceId: '',
   defaultThinkingLevel: 'medium',
-  presence: 'working'
+  presence: 'working',
+  summaryPreset: 'standard',
+  summaryMaxChars: 300,
+  summaryCustomPrompt: '',
+  summaryDirectBypass: true
 }
+
+const SUMMARY_MIN_CHARS = 50
+const SUMMARY_MAX_CHARS = 2000
+const COMMAND_CENTER_DIGEST_MAX_CHARS = 180
 
 const MAX_NOTICE_META_ENTRIES = 300
 const MAX_PENDING_NOTIFICATIONS_PER_SESSION = 30
@@ -419,11 +445,314 @@ function generatePairingCode(): string {
   return String(Math.floor(100000 + Math.random() * 900000))
 }
 
+function clampSummaryMaxChars(val: unknown, fallback = 300): number {
+  const num = Number(val)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(SUMMARY_MAX_CHARS, Math.max(SUMMARY_MIN_CHARS, Math.round(num)))
+}
+
+function normalizeSummaryPreset(val: unknown): PiImSummaryPreset {
+  if (val === 'concise' || val === 'standard' || val === 'detailed' || val === 'custom') {
+    return val
+  }
+  return 'standard'
+}
+
+interface ResolvedSummaryProfile {
+  preset: PiImSummaryPreset
+  label: string
+  maxChars: number
+  structured: boolean
+  maxTokens: number
+  customPrompt: string
+}
+
+function resolveSummaryProfile(cfg: {
+  summaryPreset?: PiImSummaryPreset
+  summaryMaxChars?: number
+  summaryCustomPrompt?: string
+}): ResolvedSummaryProfile {
+  const preset = normalizeSummaryPreset(cfg.summaryPreset)
+  switch (preset) {
+    case 'concise':
+      return {
+        preset: 'concise',
+        label: '简洁',
+        maxChars: 100,
+        structured: false,
+        maxTokens: 260,
+        customPrompt: ''
+      }
+    case 'detailed':
+      return {
+        preset: 'detailed',
+        label: '详细',
+        maxChars: 800,
+        structured: true,
+        maxTokens: 1400,
+        customPrompt: ''
+      }
+    case 'custom': {
+      const maxChars = clampSummaryMaxChars(cfg.summaryMaxChars, 300)
+      return {
+        preset: 'custom',
+        label: '自定义',
+        maxChars,
+        structured: maxChars >= 150,
+        maxTokens: Math.min(2400, Math.max(260, Math.ceil(maxChars * 2))),
+        customPrompt: String(cfg.summaryCustomPrompt ?? '').trim()
+      }
+    }
+    case 'standard':
+    default:
+      return {
+        preset: 'standard',
+        label: '标准',
+        maxChars: 300,
+        structured: true,
+        maxTokens: 600,
+        customPrompt: ''
+      }
+  }
+}
+
 function truncateChars(text: string, maxChars: number): string {
   const clean = text.replace(/\s+/g, ' ').trim()
   const chars = Array.from(clean)
   if (chars.length <= maxChars) return clean
   return `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`
+}
+
+function cleanMarkdownText(text: string): string {
+  return text
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.trimEnd())
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+function truncateMarkdownPreservingLines(text: string, maxChars: number): string {
+  const clean = cleanMarkdownText(text)
+  const chars = Array.from(clean)
+  if (chars.length <= maxChars) return clean
+  let sliced = chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()
+  // Avoid leaving an unclosed trailing "**" bold marker in Feishu lark_md
+  const boldCount = (sliced.match(/\*\*/g) ?? []).length
+  if (boldCount % 2 === 1) {
+    const lastIdx = sliced.lastIndexOf('**')
+    if (lastIdx !== -1) {
+      sliced = `${sliced.slice(0, lastIdx)}${sliced.slice(lastIdx + 2)}`.trimEnd()
+    }
+  }
+  return `${sliced}…`
+}
+
+function stripOuterSummaryWrappers(raw: string): string {
+  let text = raw.trim()
+  const fenceMatch = /^```(?:markdown|md|text)?\s*\n([\s\S]*?)\n```$/i.exec(text)
+  if (fenceMatch?.[1]) {
+    text = fenceMatch[1].trim()
+  }
+  if (
+    (text.startsWith('"') && text.endsWith('"')) ||
+    (text.startsWith("'") && text.endsWith("'")) ||
+    (text.startsWith('「') && text.endsWith('」')) ||
+    (text.startsWith('『') && text.endsWith('』'))
+  ) {
+    text = text.slice(1, -1).trim()
+  }
+  return text
+}
+
+function formatUiRequestFeishuCard(
+  request: UIRequest,
+  workspaceName: string,
+  sessionTitle: string
+): { card: Record<string, unknown>; fallbackText: string } {
+  const p = request.payload
+  const shortId = request.requestId.slice(-6)
+  const isDestructive = p.kind === 'confirm' && Boolean(p.destructive)
+  const headerTitle = `⚠️ 等待交互确认 · ${workspaceName}`
+
+  const lines: string[] = [`**${p.title}**`]
+  if (p.message?.trim()) {
+    lines.push(p.message.trim())
+  }
+
+  let guideLine = ''
+  if (p.kind === 'confirm') {
+    const okLabel = p.confirmLabel || '确认'
+    const cancelLabel = p.cancelLabel || '取消'
+    guideLine = `👉 **引用本消息回复** \`确认\`（${okLabel}）或 \`取消\`（${cancelLabel}）；也可发送 \`/confirm\` / \`/cancel\` 或直接告诉我帮你处理。`
+  } else if (p.kind === 'select') {
+    const optLines = p.options.map((opt, idx) => {
+      const desc = opt.description ? ` — ${opt.description}` : ''
+      const defMark = p.defaultValue && opt.value === p.defaultValue ? ' *(默认)*' : ''
+      return `${idx + 1}. **${opt.label}**${defMark}${desc}`
+    })
+    lines.push(optLines.join('\n'))
+    guideLine =
+      '👉 **引用本消息回复**对应序号（如 `1`）或选项名称，或回复 `取消`；也可发送 `/reply 1` 或直接告诉我选哪项。'
+  } else if (p.kind === 'input') {
+    if (p.placeholder) lines.push(`提示：${p.placeholder}`)
+    if (p.defaultValue) lines.push(`默认值：\`${p.defaultValue}\``)
+    guideLine =
+      '👉 **引用本消息回复**你要输入的内容，或回复 `取消`；也可发送 `/reply 你的内容`。'
+  } else if (p.kind === 'editor') {
+    if (p.initialText) {
+      lines.push(`当前初始文本预览：\n${truncateMarkdownPreservingLines(p.initialText, 300)}`)
+    }
+    guideLine =
+      '👉 **引用本消息回复**修改后的完整文本，或回复 `取消`；也可发送 `/reply 文本内容`。'
+  }
+
+  if (guideLine) {
+    lines.push(guideLine)
+  }
+
+  const bodyMd = lines.join('\n\n')
+  const card = {
+    config: { wide_screen_mode: true },
+    header: {
+      title: { tag: 'plain_text', content: headerTitle },
+      template: isDestructive ? 'red' : 'orange'
+    },
+    elements: [
+      {
+        tag: 'div',
+        text: {
+          tag: 'lark_md',
+          content: bodyMd
+        }
+      },
+      {
+        tag: 'note',
+        elements: [
+          {
+            tag: 'plain_text',
+            content: `会话：${sessionTitle} · 请求 ID：${shortId} · 支持在飞书直接远程确认`
+          }
+        ]
+      }
+    ]
+  }
+
+  const fallbackText = `${headerTitle}\n${bodyMd}\n（会话：${sessionTitle} · 请求 ID：${shortId}）`
+  return { card, fallbackText }
+}
+
+function parseUiReplyFromText(
+  request: UIRequest,
+  rawText: string
+): { response?: UIResponse; summary?: string; error?: string } {
+  const trimmed = rawText.trim()
+  const lower = trimmed.toLowerCase()
+  const p = request.payload
+
+  const cancelSet = new Set([
+    '取消',
+    '拒绝',
+    '否',
+    '不',
+    '不同意',
+    '算了',
+    'cancel',
+    'no',
+    'n',
+    'reject',
+    'deny',
+    '/cancel'
+  ])
+
+  if (p.kind === 'confirm') {
+    const confirmSet = new Set([
+      '确认',
+      '同意',
+      '是',
+      '好',
+      '好的',
+      '行',
+      '确定',
+      '批准',
+      '允许',
+      '通过',
+      'ok',
+      'yes',
+      'y',
+      'confirm',
+      'approve',
+      '1',
+      '/confirm',
+      ...(p.confirmLabel ? [p.confirmLabel.trim().toLowerCase()] : [])
+    ])
+    const confirmCancelSet = new Set([
+      ...cancelSet,
+      '0',
+      ...(p.cancelLabel ? [p.cancelLabel.trim().toLowerCase()] : [])
+    ])
+    if (confirmSet.has(lower)) {
+      return {
+        response: { cancelled: false, value: true },
+        summary: `已同意「${p.title}」`
+      }
+    }
+    if (confirmCancelSet.has(lower)) {
+      return {
+        response: { cancelled: true },
+        summary: `已取消「${p.title}」`
+      }
+    }
+    return {
+      error: `当前请求「${p.title}」需要确认，请回复「确认」或「取消」。`
+    }
+  }
+
+  if (p.kind === 'select') {
+    if (cancelSet.has(lower) || lower === '0') {
+      return {
+        response: { cancelled: true },
+        summary: `已取消选择「${p.title}」`
+      }
+    }
+    const idxNum = Number(trimmed)
+    if (Number.isInteger(idxNum) && idxNum >= 1 && idxNum <= p.options.length) {
+      const picked = p.options[idxNum - 1]
+      return {
+        response: { cancelled: false, value: picked.value },
+        summary: `已为「${p.title}」选择：${picked.label}`
+      }
+    }
+    const matched =
+      p.options.find((o) => o.value.toLowerCase() === lower || o.label.toLowerCase() === lower) ??
+      p.options.find(
+        (o) =>
+          o.label.toLowerCase().includes(lower) || o.value.toLowerCase().includes(lower)
+      )
+    if (matched) {
+      return {
+        response: { cancelled: false, value: matched.value },
+        summary: `已为「${p.title}」选择：${matched.label}`
+      }
+    }
+    const listText = p.options.map((o, i) => `${i + 1}. ${o.label}`).join(' / ')
+    return {
+      error: `未匹配到选项，请回复序号 1-${p.options.length} 或选项名称（${listText}），或回复「取消」。`
+    }
+  }
+
+  // input / editor
+  if (lower === '取消' || lower === 'cancel' || lower === '/cancel') {
+    return {
+      response: { cancelled: true },
+      summary: `已取消输入「${p.title}」`
+    }
+  }
+  return {
+    response: { cancelled: false, value: trimmed },
+    summary: `已提交「${p.title}」的输入内容`
+  }
 }
 
 function splitLongText(text: string, limit = FEISHU_TEXT_CHUNK_LIMIT): string[] {
@@ -702,15 +1031,23 @@ function buildFallbackSummary(
   title: string,
   assistantText: string,
   toolSummary: string,
-  reason: 'done' | 'aborted' | 'error'
+  reason: 'done' | 'aborted' | 'error',
+  maxChars = 300,
+  structured = true
 ): string {
-  const cleanTitle = truncateChars(title || '任务', 14)
+  const cleanTitle = truncateChars(title || '任务', 24)
   if (reason === 'error') {
     const errText = assistantText || '执行异常'
-    return truncateChars(`${cleanTitle}失败：${errText}`, 50)
+    if (structured) {
+      return truncateMarkdownPreservingLines(`**${cleanTitle}（异常）**\n${errText}`, maxChars)
+    }
+    return truncateChars(`${cleanTitle}失败：${errText}`, maxChars)
   }
   const body = assistantText || (toolSummary ? `已执行 ${toolSummary}` : '已完成')
-  return truncateChars(`${cleanTitle}：${body}`, 50)
+  if (structured) {
+    return truncateMarkdownPreservingLines(`**${cleanTitle}**\n${body}`, maxChars)
+  }
+  return truncateChars(`${cleanTitle}：${body}`, maxChars)
 }
 
 function formatNotificationPreamble(
@@ -834,6 +1171,11 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
   const lastBotForwardAtByChat = new Map<string, number>()
   const dispatchedBotChats = new Map<string, number>()
   const DISPATCHED_BOT_CHAT_TTL_MS = 15 * 60_000
+  const pendingUiNoticeByMsgId = new Map<string, string>()
+  const pendingUiMetaByReqId = new Map<
+    string,
+    { request: UIRequest; sessionTitle: string; workspaceName: string; feishuMessageId?: string }
+  >()
 
   const markBotChatDispatchedFromFeishu = (chatId: string): void => {
     dispatchedBotChats.set(chatId, Date.now())
@@ -945,7 +1287,11 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     defaultWorkspaceId: config.defaultWorkspaceId,
     defaultModel: config.defaultModel ? { ...config.defaultModel } : undefined,
     defaultThinkingLevel: config.defaultThinkingLevel,
-    presence: config.presence
+    presence: config.presence,
+    summaryPreset: normalizeSummaryPreset(config.summaryPreset),
+    summaryMaxChars: clampSummaryMaxChars(config.summaryMaxChars, 300),
+    summaryCustomPrompt: config.summaryCustomPrompt ?? '',
+    summaryDirectBypass: config.summaryDirectBypass !== false
   })
 
   const getSnapshot = (): PiImStatusSnapshot => ({
@@ -999,6 +1345,10 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       defaultThinkingLevel: appSettings.defaultThinkingLevel ?? 'medium',
       ...(saved ?? {})
     }
+    config.summaryPreset = normalizeSummaryPreset(config.summaryPreset)
+    config.summaryMaxChars = clampSummaryMaxChars(config.summaryMaxChars, 300)
+    config.summaryCustomPrompt = String(config.summaryCustomPrompt ?? '')
+    config.summaryDirectBypass = config.summaryDirectBypass !== false
     if (
       config.defaultWorkspaceId &&
       !workspaces.some((w) => w.id === config.defaultWorkspaceId)
@@ -1644,11 +1994,14 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           '🤖 Pi Desktop 飞书总控助手指令：',
           '/new [任务] - 开启全新飞书总控会话（可选直接执行任务）',
           '/stop - 中止当前飞书会话运行中的任务',
-          '/status - 查看工作/摸鱼状态、默认配置与当前飞书会话',
+          '/status - 查看工作/摸鱼状态、摘要设置与当前飞书会话',
           '/mode work | slack - 切换「工作 / 摸鱼」状态（也可用 /工作、/摸鱼）',
+          '/summary [简洁|标准|详细|自定义 <字数>] - 查看或切换推送摘要风格（支持 /summary 直发 开|关）',
+          '/ui - 查看当前等待远程确认的交互弹窗',
+          '/confirm [ID] | /cancel [ID] | /reply [ID:]<内容> - 远程响应交互确认弹窗（也可直接引用确认卡片回复）',
           '',
           '📎 双向图片与文件：可直接向机器人发图片、图文或文件，也可让助手把本地图片/截图/文档发送到你的手机飞书。',
-          '💡 所有交流与摸鱼任务完成通知均汇总在同一飞书会话中，可直接追问任意项目细节或让助手派发任务到指定项目。'
+          '🛠️ 全托管控制：可直接用自然语言让助手增删工作区、管理/切换会话模型与思考强度、管理定时任务、修改应用设置/全局指令/插件，以及远程确认弹窗。'
         ].join('\n')
       )
       return true
@@ -1661,16 +2014,252 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       const activeFeishu = ctx.host
         .listSessions()
         .find((s) => s.id === config.activeSessionId && s.source === 'feishu' && !s.archived)
+      const summaryProfile = resolveSummaryProfile(config)
+      const pendingUiCount = ctx.host.listPendingUIRequests().length
       await sendFeishuText(
         { chatId, replyToMessageId: messageId },
         [
           `状态：${config.presence === 'slacking' ? '🐟 摸鱼（桌面任务完成将自动推送摘要）' : '💼 工作（桌面模式）'}`,
+          `推送摘要：${summaryProfile.label}（≤${summaryProfile.maxChars} 字${summaryProfile.structured ? ' · 结构化' : ' · 纯文本'} · 短回复直发：${config.summaryDirectBypass !== false ? '开' : '关'}）`,
           `默认工作区：${wsName}`,
           `默认模型：${config.defaultModel ? `${config.defaultModel.provider} / ${config.defaultModel.id}` : '跟随应用默认'}`,
           `思考强度：${config.defaultThinkingLevel}`,
           `当前飞书总控会话：${activeFeishu ? `${activeFeishu.title} (${activeFeishu.status})` : '尚未创建，发消息自动新建'}`,
-          `本地项目数：${workspaces.length} 个`
+          `本地项目数：${workspaces.length} 个 · 待确认弹窗：${pendingUiCount} 个`
         ].join('\n')
+      )
+      return true
+    }
+
+    if (cmd === '/summary' || cmd === '/摘要') {
+      const profile = resolveSummaryProfile(config)
+      if (!arg) {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          [
+            `当前推送摘要配置：${profile.label}（≤${profile.maxChars} 字${profile.structured ? ' · 结构化 Markdown' : ' · 纯文本'}）`,
+            `短回复免总结直发：${config.summaryDirectBypass !== false ? '已开启' : '已关闭'}`,
+            ...(profile.customPrompt ? [`自定义要求：${profile.customPrompt}`] : []),
+            '',
+            '快捷用法：',
+            '- /summary 简洁（100字） / 标准（300字） / 详细（800字）',
+            '- /summary 自定义 500 [可选：自定义摘要要求]',
+            '- /summary 直发 开 | 关'
+          ].join('\n')
+        )
+        return true
+      }
+
+      const tokens = arg.split(/\s+/)
+      const sub = (tokens[0] ?? '').toLowerCase()
+      const rest = arg.slice(tokens[0].length).trim()
+
+      if (sub === 'bypass' || sub === 'direct' || sub === '直发') {
+        const val = (tokens[1] ?? '').toLowerCase()
+        if (val === 'on' || val === 'true' || val === '1' || val === '开' || val === '开启') {
+          config.summaryDirectBypass = true
+        } else if (val === 'off' || val === 'false' || val === '0' || val === '关' || val === '关闭') {
+          config.summaryDirectBypass = false
+        } else {
+          await sendFeishuText(
+            { chatId, replyToMessageId: messageId },
+            '用法：/summary 直发 开 或 /summary 直发 关'
+          )
+          return true
+        }
+        await persistConfig()
+        emitStatus()
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          `✅ 短回复免总结直发已${config.summaryDirectBypass ? '开启（原文不超过字数上限时直接发送，省去一次摘要调用）' : '关闭（所有任务完成均调用摘要模型总结）'}。`
+        )
+        return true
+      }
+
+      if (sub === 'concise' || sub === '简洁') {
+        config.summaryPreset = 'concise'
+      } else if (sub === 'standard' || sub === '标准') {
+        config.summaryPreset = 'standard'
+      } else if (sub === 'detailed' || sub === '详细') {
+        config.summaryPreset = 'detailed'
+      } else if (sub === 'custom' || sub === '自定义') {
+        config.summaryPreset = 'custom'
+        if (tokens[1]) {
+          const parsedChars = Number(tokens[1])
+          if (!Number.isFinite(parsedChars)) {
+            await sendFeishuText(
+              { chatId, replyToMessageId: messageId },
+              `用法：/summary 自定义 <${SUMMARY_MIN_CHARS}-${SUMMARY_MAX_CHARS}> [可选自定义要求]`
+            )
+            return true
+          }
+          config.summaryMaxChars = clampSummaryMaxChars(parsedChars, config.summaryMaxChars)
+          const extraPrompt = rest.slice(tokens[1].length).trim()
+          if (extraPrompt) {
+            config.summaryCustomPrompt = extraPrompt
+          }
+        }
+      } else if (/^\d+$/.test(sub)) {
+        config.summaryPreset = 'custom'
+        config.summaryMaxChars = clampSummaryMaxChars(Number(sub), config.summaryMaxChars)
+        if (rest) {
+          config.summaryCustomPrompt = rest
+        }
+      } else {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          '用法：/summary 简洁 | 标准 | 详细 | 自定义 <字数> [自定义要求] | 直发 开/关'
+        )
+        return true
+      }
+
+      await persistConfig()
+      emitStatus()
+      const updated = resolveSummaryProfile(config)
+      await sendFeishuText(
+        { chatId, replyToMessageId: messageId },
+        `✅ 已切换飞书推送摘要为「${updated.label}」（上限 ${updated.maxChars} 字${updated.structured ? ' · 结构化 Markdown' : ' · 纯文本'}）${updated.customPrompt ? `\n自定义要求：${updated.customPrompt}` : ''}`
+      )
+      return true
+    }
+
+    if (cmd === '/ui') {
+      const list = ctx.host.listPendingUIRequests()
+      if (list.length === 0) {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          '当前没有等待确认的交互弹窗。'
+        )
+        return true
+      }
+      const sessions = ctx.host.listSessions()
+      const lines = list.map((req, idx) => {
+        const sess = sessions.find((s) => s.id === req.sessionId)
+        const shortId = req.requestId.slice(-6)
+        const kindLabel =
+          req.payload.kind === 'confirm'
+            ? '确认'
+            : req.payload.kind === 'select'
+              ? '单选'
+              : req.payload.kind === 'input'
+                ? '输入'
+                : '文本编辑'
+        const extra =
+          req.payload.kind === 'select'
+            ? `\n   选项：${req.payload.options.map((o, i) => `${i + 1}.${o.label}`).join(' / ')}`
+            : ''
+        return `${idx + 1}. [${kindLabel}] 「${req.payload.title}」 (ID: ${shortId} · 会话: ${sess?.title ?? req.sessionId})${extra}`
+      })
+      await sendFeishuText(
+        { chatId, replyToMessageId: messageId },
+        [
+          `当前有 ${list.length} 个待处理交互请求：`,
+          ...lines,
+          '',
+          '用法：直接引用对应通知卡片回复，或发 /confirm [ID]、/cancel [ID]、/reply [ID:]<内容>。'
+        ].join('\n')
+      )
+      return true
+    }
+
+    if (cmd === '/confirm' || cmd === '/cancel' || cmd === '/reply') {
+      const pendingList = ctx.host.listPendingUIRequests()
+      if (pendingList.length === 0) {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          '当前没有等待确认的交互请求。'
+        )
+        return true
+      }
+
+      const pickRequest = (idHint?: string): UIRequest | undefined => {
+        const cleanHint = (idHint ?? '').trim()
+        if (cleanHint) {
+          return (
+            pendingList.find((r) => r.requestId === cleanHint) ??
+            pendingList.find(
+              (r) => r.requestId.endsWith(cleanHint) || r.requestId.includes(cleanHint)
+            )
+          )
+        }
+        if (pendingList.length === 1) return pendingList[0]
+        return undefined
+      }
+
+      if (cmd === '/confirm' || cmd === '/cancel') {
+        const targetReq = pickRequest(arg)
+        if (!targetReq) {
+          await sendFeishuText(
+            { chatId, replyToMessageId: messageId },
+            pendingList.length > 1
+              ? `当前有 ${pendingList.length} 个待确认请求，请附带请求 ID 后 6 位（如 ${cmd} ${pendingList[pendingList.length - 1].requestId.slice(-6)}），或先发 /ui 查看列表。`
+              : `未找到 ID 匹配的待确认请求：${arg}`
+          )
+          return true
+        }
+        if (cmd === '/confirm' && targetReq.payload.kind !== 'confirm') {
+          await sendFeishuText(
+            { chatId, replyToMessageId: messageId },
+            `请求「${targetReq.payload.title}」类型为 ${targetReq.payload.kind}，请使用 /reply <内容> 或引用原卡片回复。`
+          )
+          return true
+        }
+        const ok = ctx.host.respondUI(
+          targetReq.requestId,
+          cmd === '/confirm' ? { cancelled: false, value: true } : { cancelled: true }
+        )
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          ok
+            ? `✅ ${cmd === '/confirm' ? '已同意' : '已取消'}「${targetReq.payload.title}」。`
+            : '该交互请求已过期或已在桌面端处理。'
+        )
+        return true
+      }
+
+      // /reply [idPrefix:]<text>
+      if (!arg) {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          '用法：/reply <选项序号或输入内容>（多个请求时可用 /reply <ID后6位>:<内容>）'
+        )
+        return true
+      }
+      let targetReq: UIRequest | undefined
+      let replyBody = arg
+      const colonIdx = arg.indexOf(':')
+      if (colonIdx > 0 && colonIdx <= 24) {
+        const maybeId = arg.slice(0, colonIdx).trim()
+        const matched = pickRequest(maybeId)
+        if (matched) {
+          targetReq = matched
+          replyBody = arg.slice(colonIdx + 1).trim()
+        }
+      }
+      if (!targetReq) {
+        targetReq = pickRequest()
+      }
+      if (!targetReq) {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          `当前有 ${pendingList.length} 个待处理请求，请用 /reply <ID后6位>:<内容> 指定目标，或先发 /ui 查看。`
+        )
+        return true
+      }
+      const parsedReply = parseUiReplyFromText(targetReq, replyBody)
+      if (!parsedReply.response) {
+        await sendFeishuText(
+          { chatId, replyToMessageId: messageId },
+          `⚠️ ${parsedReply.error ?? '回复内容无效'}`
+        )
+        return true
+      }
+      const ok = ctx.host.respondUI(targetReq.requestId, parsedReply.response)
+      await sendFeishuText(
+        { chatId, replyToMessageId: messageId },
+        ok
+          ? `✅ ${parsedReply.summary ?? '已提交响应'}。`
+          : '该交互请求已过期或已在桌面端处理。'
       )
       return true
     }
@@ -1698,10 +2287,11 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       config.presence = nextMode
       await persistConfig()
       emitStatus()
+      const summaryProfile = resolveSummaryProfile(config)
       await sendFeishuText(
         { chatId, replyToMessageId: messageId },
         nextMode === 'slacking'
-          ? '🐟 已切换为「摸鱼」模式：任意项目会话完成后将自动推送 50 字以内摘要到本对话。'
+          ? `🐟 已切换为「摸鱼」模式：任意项目会话完成后将自动推送「${summaryProfile.label}（≤${summaryProfile.maxChars} 字）」摘要到本对话。`
           : '💼 已切换为「工作」模式：暂停桌面会话完成摘要推送（通过飞书派发的任务完成后仍会汇报）。'
       )
       return true
@@ -1834,6 +2424,36 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       config.boundChatId = msg.chat_id
       await persistConfig()
       emitStatus()
+    }
+
+    // 1.5 Direct quote-reply to a pending ui.request card -> resolve immediately without LLM round-trip
+    if (parsed.resources.length === 0 && parsed.text) {
+      const quotedUiReqId =
+        (msg.parent_id ? pendingUiNoticeByMsgId.get(msg.parent_id) : undefined) ??
+        (msg.root_id ? pendingUiNoticeByMsgId.get(msg.root_id) : undefined)
+      if (quotedUiReqId) {
+        const activeReq = ctx.host
+          .listPendingUIRequests()
+          .find((r) => r.requestId === quotedUiReqId)
+        if (activeReq) {
+          const parsedReply = parseUiReplyFromText(activeReq, parsed.text)
+          if (!parsedReply.response) {
+            await sendFeishuText(
+              { chatId: msg.chat_id, replyToMessageId: msg.message_id },
+              `⚠️ ${parsedReply.error ?? '未能识别你的回复内容'}`
+            )
+            return
+          }
+          const ok = ctx.host.respondUI(activeReq.requestId, parsedReply.response)
+          await sendFeishuText(
+            { chatId: msg.chat_id, replyToMessageId: msg.message_id },
+            ok
+              ? `✅ ${parsedReply.summary ?? '已远程完成交互确认'}，目标会话已继续执行。`
+              : '该交互确认请求已过期或已在桌面端处理。'
+          )
+          return
+        }
+      }
     }
 
     // 2. Slash commands (text-only messages)
@@ -2017,43 +2637,83 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       reason: 'done' | 'aborted' | 'error'
     }
   ): Promise<string> => {
+    const profile = resolveSummaryProfile(config)
     const fallback = buildFallbackSummary(
       params.sessionTitle,
       params.assistantText,
       params.toolSummary,
-      params.reason
+      params.reason,
+      profile.maxChars,
+      profile.structured
     )
 
+    // Smart direct bypass: if the assistant's reply itself already fits within maxChars, push directly without a second LLM call
+    const rawAssistantText = cleanMarkdownText(params.assistantText || '')
+    if (config.summaryDirectBypass !== false && rawAssistantText) {
+      const directCandidate =
+        params.reason === 'error' &&
+        !/失败|错误|异常|error/i.test(rawAssistantText)
+          ? `⚠️ 执行异常：\n${rawAssistantText}`
+          : rawAssistantText
+      if (Array.from(directCandidate).length <= profile.maxChars) {
+        return profile.structured
+          ? directCandidate
+          : directCandidate.replace(/\s+/g, ' ').trim()
+      }
+    }
+
     try {
-      const resultSnippet = truncateChars(
-        params.assistantText || params.toolSummary || '任务已结束',
-        1200
-      )
-      const promptSnippet = truncateChars(params.userPrompt || params.sessionTitle, 400)
+      // Full injection into a standalone summary API call (never pollutes the Feishu Command Center conversation)
+      const fullResultText =
+        params.assistantText.trim() || params.toolSummary || '任务已结束'
+      const fullPromptText = params.userPrompt.trim() || params.sessionTitle
+
+      const customExtra = profile.customPrompt
+        ? `附加要求：${profile.customPrompt}`
+        : ''
+
+      const systemPrompt = profile.structured
+        ? [
+            '你是任务结果摘要助手。请根据给定的完整任务与执行结果，生成一份适合手机飞书卡片阅读的 Markdown 摘要（使用飞书 lark_md 语法）。',
+            `硬性要求：1）总字数严格控制在 ${profile.maxChars} 字以内；2）第一行用 **粗体** 概括核心结论（做了什么 + 最终状态/成败）；3）随后用 2～6 条简洁要点（以 "- " 开头）提炼关键改动、涉及文件、核心结果、报错原因或后续建议；4）不要输出外层引号、代码块包裹或多余寒暄。`,
+            customExtra
+          ]
+            .filter(Boolean)
+            .join('\n')
+        : [
+            '你是任务结果摘要助手。请根据给定的完整任务与执行结果，用 1～2 句简洁自然的中文总结「什么任务 + 返回了什么核心结果/报错」。',
+            `硬性要求：1）总字数严格控制在 ${profile.maxChars} 字以内；2）纯文本单段输出，不要使用 Markdown、换行、引号或前缀说明。`,
+            customExtra
+          ]
+            .filter(Boolean)
+            .join('\n')
+
+      const promptLines = [
+        `工作区：${params.workspaceName}`,
+        `会话标题：${params.sessionTitle}`,
+        `状态：${params.reason === 'error' ? '执行出错' : '执行完成'}`,
+        `用户任务：\n${fullPromptText}`
+      ]
+      if (params.toolSummary) {
+        promptLines.push(`工具调用概览：${params.toolSummary}`)
+      }
+      promptLines.push(`完整执行结果：\n${fullResultText}`)
 
       const raw = await ctx.host.completeText({
         providerId: config.defaultModel?.provider,
         modelId: config.defaultModel?.id,
         thinkingLevel: config.defaultThinkingLevel,
-        systemPrompt:
-          '你是任务结果摘要助手。请根据给定的任务与结果，用一句简洁自然的中文总结「什么任务 + 返回了什么结果」。硬性要求：1）必须严格控制在 50 个字以内；2）纯文本单行输出，不要使用 Markdown、换行、引号或前缀说明。',
-        prompt: [
-          `工作区：${params.workspaceName}`,
-          `会话标题：${params.sessionTitle}`,
-          `状态：${params.reason === 'error' ? '执行出错' : '执行完成'}`,
-          `用户任务：${promptSnippet}`,
-          `执行结果：${resultSnippet}`
-        ].join('\n'),
-        maxTokens: 160,
-        timeoutMs: 25_000
+        systemPrompt,
+        prompt: promptLines.join('\n\n'),
+        maxTokens: profile.maxTokens,
+        timeoutMs: 45_000
       })
 
-      const cleaned = raw
-        .replace(/^["'「『【\s]+|["'」』】\s]+$/g, '')
-        .replace(/\s+/g, ' ')
-        .trim()
-      if (!cleaned) return fallback
-      return truncateChars(cleaned, 50)
+      const unwrapped = stripOuterSummaryWrappers(raw)
+      if (!unwrapped) return fallback
+      return profile.structured
+        ? truncateMarkdownPreservingLines(unwrapped, profile.maxChars)
+        : truncateChars(unwrapped, profile.maxChars)
     } catch (err) {
       console.warn('[pi-im] Summary generation failed, using fallback:', err)
       return fallback
@@ -2171,6 +2831,11 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       reason
     })
 
+    const commandCenterDigest = truncateChars(
+      summary.replace(/\s+/g, ' ').trim(),
+      COMMAND_CENTER_DIGEST_MAX_CHARS
+    )
+
     const digest: NotificationDigest = {
       timestamp: Date.now(),
       workspaceId: detail.workspaceId,
@@ -2179,10 +2844,10 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       sessionId: detail.id,
       sessionTitle: detail.title,
       status: reason === 'error' ? 'error' : 'done',
-      summary
+      summary: commandCenterDigest
     }
 
-    // Inject notification context into the single unified Feishu Command Center session
+    // Inject compact notification digest into the single unified Feishu Command Center session
     await enqueueNotificationForFeishuSession(ctx, digest)
 
     const statusIcon = reason === 'error' ? '⚠️' : wasDispatchedFromFeishu ? '✅' : '🐟'
@@ -2202,7 +2867,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           tag: 'div',
           text: {
             tag: 'lark_md',
-            content: `**${summary}**`
+            content: summary
           }
         },
         {
@@ -2377,7 +3042,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       name: 'im_dispatch_task',
       label: '向项目会话派发任务',
       description:
-        '将任务派发给指定项目的真实会话在后台执行。传 sessionId 时会在原会话中继续执行（保留原上下文）；不传 sessionId 而传 workspaceId 或 workspaceName 时，会在目标项目下新建一个独立会话执行。派发后立即返回，任务完成后会自动向飞书推送 ≤50 字摘要并同步到本总控会话。',
+        '将任务派发给指定项目的真实会话在后台执行。传 sessionId 时会在原会话中继续执行（保留原上下文）；不传 sessionId 而传 workspaceId 或 workspaceName 时，会在目标项目下新建一个独立会话执行。派发后立即返回，任务完成后会自动按配置的摘要风格向飞书推送卡片摘要并同步到本总控会话。',
       scope: 'all',
       matchSession(meta) {
         return meta.source === 'feishu' || meta.source === 'pi-bot'
@@ -3113,6 +3778,1037 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           }
         }
       }
+    },
+    {
+      name: 'im_list_models',
+      label: '列出可用模型目录',
+      description:
+        '列出 Pi Desktop 当前已配置的所有可用模型（含 provider、providerId、id、name、reasoning、isDefault），用于在切换会话模型或默认模型前获取准确的 provider 和 modelId。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          query: {
+            type: 'string',
+            description: '可选：按模型名/ID/提供商模糊过滤'
+          }
+        }
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const query = String(args.query ?? '').trim().toLowerCase()
+        const models = pluginCtx.host.listModels().filter((m) => {
+          if (!query) return true
+          return (
+            m.id.toLowerCase().includes(query) ||
+            (m.name ?? '').toLowerCase().includes(query) ||
+            m.provider.toLowerCase().includes(query) ||
+            (m.providerId ?? '').toLowerCase().includes(query)
+          )
+        })
+        return {
+          content: JSON.stringify(
+            {
+              count: models.length,
+              models: models.map((m) => ({
+                provider: m.provider,
+                providerId: m.providerId ?? m.provider,
+                id: m.id,
+                name: m.name,
+                reasoning: m.reasoning,
+                isDefault: Boolean(m.isDefault)
+              }))
+            },
+            null,
+            2
+          ),
+          details: { count: models.length }
+        }
+      }
+    },
+    {
+      name: 'im_manage_workspace',
+      label: '管理本地工作区（增删查）',
+      description:
+        '列出、添加或移除 Pi Desktop 中的本地项目工作区（workspace）。移除工作区会同步清理其归属会话与该工作区下的定时任务。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'add', 'remove'],
+            description: '操作类型：list（列出）、add（添加目录为工作区）、remove（移除工作区）'
+          },
+          path: {
+            type: 'string',
+            description: 'action=add 时必填：本地文件夹路径（支持绝对路径或 ~/ 路径）'
+          },
+          name: {
+            type: 'string',
+            description: 'action=add 时可选：工作区显示名称（留空则默认取目录名）'
+          },
+          workspaceId: {
+            type: 'string',
+            description: 'action=remove 时可选：目标工作区 ID'
+          },
+          workspaceName: {
+            type: 'string',
+            description: 'action=remove 时可选：目标工作区名称（未传 workspaceId 时按名称匹配）'
+          }
+        },
+        required: ['action']
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const action = String(args.action ?? '').trim()
+        const workspaces = pluginCtx.host.listWorkspaces()
+
+        if (action === 'list') {
+          return {
+            content: JSON.stringify({ count: workspaces.length, workspaces }, null, 2),
+            details: { count: workspaces.length }
+          }
+        }
+
+        if (action === 'add') {
+          const rawPath = String(args.path ?? '').trim()
+          if (!rawPath) {
+            return { content: '缺少 path 参数（本地目录路径）', isError: true }
+          }
+          const resolved = resolveLocalMediaPath(rawPath)
+          if (!existsSync(resolved)) {
+            return { content: `目录不存在：${resolved}`, isError: true }
+          }
+          try {
+            if (!statSync(resolved).isDirectory()) {
+              return { content: `路径不是目录：${resolved}`, isError: true }
+            }
+          } catch (err) {
+            return {
+              content: `无法读取目录信息：${err instanceof Error ? err.message : String(err)}`,
+              isError: true
+            }
+          }
+          const name = typeof args.name === 'string' && args.name.trim() ? args.name.trim() : undefined
+          const ws = pluginCtx.host.addWorkspace(resolved, name)
+          return {
+            content: JSON.stringify({ ok: true, workspace: ws }, null, 2),
+            details: { workspaceId: ws.id, name: ws.name, path: ws.path }
+          }
+        }
+
+        if (action === 'remove') {
+          const targetId = String(args.workspaceId ?? '').trim()
+          const targetName = String(args.workspaceName ?? '').trim().toLowerCase()
+          const matched =
+            (targetId ? workspaces.find((w) => w.id === targetId) : undefined) ??
+            (targetName
+              ? workspaces.find((w) => w.name.toLowerCase() === targetName) ??
+                workspaces.find((w) => w.name.toLowerCase().includes(targetName))
+              : undefined)
+          if (!matched) {
+            return {
+              content: `未找到目标工作区。可用工作区：${workspaces.map((w) => `${w.name}(${w.id})`).join('、') || '无'}`,
+              isError: true
+            }
+          }
+          await pluginCtx.host.removeWorkspace(matched.id)
+          if (config.defaultWorkspaceId === matched.id) {
+            const remaining = pluginCtx.host.listWorkspaces()
+            config.defaultWorkspaceId = remaining[0]?.id ?? ''
+            await persistConfig()
+            emitStatus()
+          }
+          return {
+            content: JSON.stringify(
+              { ok: true, removedWorkspace: { id: matched.id, name: matched.name, path: matched.path } },
+              null,
+              2
+            ),
+            details: { workspaceId: matched.id, name: matched.name }
+          }
+        }
+
+        return { content: `不支持的 action：${action}`, isError: true }
+      }
+    },
+    {
+      name: 'im_manage_session',
+      label: '管理项目会话生命周期与配置',
+      description:
+        '对 Pi Desktop 中的指定会话执行控制操作：停止生成（stop）、归档（archive）、取消归档（unarchive）、删除（delete）、重命名（rename）、切换模型（set_model）、切换思考强度（set_thinking）或压缩上下文（compact）。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: [
+              'stop',
+              'archive',
+              'unarchive',
+              'delete',
+              'rename',
+              'set_model',
+              'set_thinking',
+              'compact'
+            ],
+            description: '操作类型'
+          },
+          sessionId: {
+            type: 'string',
+            description: '目标会话 ID（可先通过 im_list_projects_and_sessions 获取）'
+          },
+          title: {
+            type: 'string',
+            description: 'action=rename 时必填：新会话标题'
+          },
+          provider: {
+            type: 'string',
+            description: 'action=set_model 时可选：模型提供商名称或 providerId（不传时按 modelId 自动匹配）'
+          },
+          modelId: {
+            type: 'string',
+            description: 'action=set_model 时必填：目标模型 ID（可先调 im_list_models 查看）'
+          },
+          thinkingLevel: {
+            type: 'string',
+            enum: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+            description: 'action=set_thinking 时必填：思考强度档位'
+          },
+          customInstructions: {
+            type: 'string',
+            description: 'action=compact 时可选：压缩上下文的附加指令'
+          }
+        },
+        required: ['action', 'sessionId']
+      },
+      async execute(args, toolCtx) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const action = String(args.action ?? '').trim()
+        const sessionId = String(args.sessionId ?? '').trim()
+        if (!sessionId) {
+          return { content: '缺少 sessionId 参数', isError: true }
+        }
+
+        const targetSummary = pluginCtx.host.listSessions().find((s) => s.id === sessionId)
+        if (!targetSummary) {
+          return { content: `未找到会话：${sessionId}`, isError: true }
+        }
+
+        try {
+          if (action === 'stop') {
+            await pluginCtx.host.abort(sessionId)
+            return {
+              content: JSON.stringify({ ok: true, action, sessionId, title: targetSummary.title }, null, 2),
+              details: { action, sessionId }
+            }
+          }
+
+          if (action === 'archive' || action === 'unarchive') {
+            if (action === 'archive' && sessionId === toolCtx.sessionId) {
+              return {
+                content: '不能在当前飞书总控会话运行中归档自身；如需切换新会话请使用 /new。',
+                isError: true
+              }
+            }
+            const archived = action === 'archive'
+            await pluginCtx.host.setSessionArchived(sessionId, archived)
+            return {
+              content: JSON.stringify(
+                { ok: true, action, sessionId, title: targetSummary.title, archived },
+                null,
+                2
+              ),
+              details: { action, sessionId, archived }
+            }
+          }
+
+          if (action === 'delete') {
+            if (sessionId === toolCtx.sessionId) {
+              return {
+                content: '不能删除当前正在对话的飞书总控会话自身。',
+                isError: true
+              }
+            }
+            await pluginCtx.host.deleteSession(sessionId)
+            return {
+              content: JSON.stringify(
+                { ok: true, action, deletedSessionId: sessionId, title: targetSummary.title },
+                null,
+                2
+              ),
+              details: { action, sessionId }
+            }
+          }
+
+          if (action === 'rename') {
+            const title = String(args.title ?? '').trim()
+            if (!title) {
+              return { content: '缺少 title 参数', isError: true }
+            }
+            await pluginCtx.host.renameSession(sessionId, title)
+            return {
+              content: JSON.stringify({ ok: true, action, sessionId, title }, null, 2),
+              details: { action, sessionId, title }
+            }
+          }
+
+          if (action === 'set_model') {
+            const rawModelId = String(args.modelId ?? '').trim()
+            const rawProvider = String(args.provider ?? '').trim()
+            if (!rawModelId) {
+              return { content: '缺少 modelId 参数', isError: true }
+            }
+            const models = pluginCtx.host.listModels()
+            const matched =
+              models.find(
+                (m) =>
+                  m.id === rawModelId &&
+                  (!rawProvider ||
+                    m.providerId === rawProvider ||
+                    m.provider.toLowerCase() === rawProvider.toLowerCase())
+              ) ??
+              models.find(
+                (m) =>
+                  m.id.toLowerCase() === rawModelId.toLowerCase() ||
+                  (m.name ?? '').toLowerCase() === rawModelId.toLowerCase()
+              )
+            const providerToUse = rawProvider || matched?.providerId || matched?.provider
+            const modelIdToUse = matched?.id ?? rawModelId
+            if (!providerToUse) {
+              return {
+                content: `未找到模型「${rawModelId}」，请先调用 im_list_models 查看可用模型与 provider。`,
+                isError: true
+              }
+            }
+            await pluginCtx.host.setSessionModel(sessionId, providerToUse, modelIdToUse)
+            return {
+              content: JSON.stringify(
+                {
+                  ok: true,
+                  action,
+                  sessionId,
+                  title: targetSummary.title,
+                  model: { provider: providerToUse, id: modelIdToUse, name: matched?.name ?? modelIdToUse }
+                },
+                null,
+                2
+              ),
+              details: { action, sessionId, provider: providerToUse, modelId: modelIdToUse }
+            }
+          }
+
+          if (action === 'set_thinking') {
+            const level = String(args.thinkingLevel ?? '').trim() as ThinkingLevel
+            const allowed: ThinkingLevel[] = [
+              'off',
+              'minimal',
+              'low',
+              'medium',
+              'high',
+              'xhigh',
+              'max'
+            ]
+            if (!allowed.includes(level)) {
+              return {
+                content: `无效的 thinkingLevel：${level}，可选值为 ${allowed.join(' / ')}`,
+                isError: true
+              }
+            }
+            await pluginCtx.host.setSessionThinking(sessionId, level)
+            return {
+              content: JSON.stringify(
+                { ok: true, action, sessionId, title: targetSummary.title, thinkingLevel: level },
+                null,
+                2
+              ),
+              details: { action, sessionId, thinkingLevel: level }
+            }
+          }
+
+          if (action === 'compact') {
+            const customInstructions =
+              typeof args.customInstructions === 'string' && args.customInstructions.trim()
+                ? args.customInstructions.trim()
+                : undefined
+            await pluginCtx.host.compactSession(sessionId, customInstructions)
+            return {
+              content: JSON.stringify({ ok: true, action, sessionId, title: targetSummary.title }, null, 2),
+              details: { action, sessionId }
+            }
+          }
+
+          return { content: `不支持的 action：${action}`, isError: true }
+        } catch (err) {
+          return {
+            content: `操作会话失败：${err instanceof Error ? err.message : String(err)}`,
+            isError: true
+          }
+        }
+      }
+    },
+    {
+      name: 'im_manage_scheduled_tasks',
+      label: '管理工作区定时任务',
+      description:
+        '增删改查、启停或立即触发 Pi Desktop 的工作区定时任务（Scheduled Tasks）。支持 cron（5段：分 时 日 月 周）、interval（固定分钟间隔）和 once（单次定时）。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'create', 'update', 'delete', 'toggle', 'run_now'],
+            description: '操作类型'
+          },
+          taskId: {
+            type: 'string',
+            description: 'update / delete / toggle / run_now 时必填：定时任务 ID'
+          },
+          workspaceId: {
+            type: 'string',
+            description: '所属工作区 ID（create 必填或传 workspaceName；list 时可选过滤）'
+          },
+          workspaceName: {
+            type: 'string',
+            description: '所属工作区名称（未传 workspaceId 时按名称匹配）'
+          },
+          title: {
+            type: 'string',
+            description: '任务标题'
+          },
+          prompt: {
+            type: 'string',
+            description: '触发时发送给 AI 执行的任务提示词'
+          },
+          enabled: {
+            type: 'boolean',
+            description: '是否启用（toggle 时必填，create 时默认 true）'
+          },
+          scheduleType: {
+            type: 'string',
+            enum: ['cron', 'interval', 'once'],
+            description: '调度类型：cron / interval / once'
+          },
+          cronExpr: {
+            type: 'string',
+            description: 'scheduleType=cron 时必填：5 段 Cron 表达式（分 时 日 月 周，如 "0 9 * * *"）'
+          },
+          intervalMinutes: {
+            type: 'integer',
+            description: 'scheduleType=interval 时必填：间隔分钟数（≥1）'
+          },
+          runAt: {
+            type: 'string',
+            description: 'scheduleType=once 时必填：触发时间（毫秒时间戳或 ISO 时间字符串，如 "2026-12-25T09:00:00+08:00"）'
+          },
+          sessionMode: {
+            type: 'string',
+            enum: ['new_session', 'reuse_session'],
+            description: '会话策略：new_session（每次新建，默认）或 reuse_session（复用固定会话）'
+          },
+          targetSessionId: {
+            type: 'string',
+            description: 'sessionMode=reuse_session 时可选：复用的目标会话 ID'
+          },
+          modelProvider: {
+            type: 'string',
+            description: '可选：指定执行模型 provider（传入空字符串可清除覆盖，跟随默认）'
+          },
+          modelId: {
+            type: 'string',
+            description: '可选：指定执行模型 ID'
+          },
+          thinkingLevel: {
+            type: 'string',
+            enum: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+            description: '可选：指定思考强度'
+          },
+          forwardToFeishu: {
+            type: 'boolean',
+            description: '是否在执行完成后转发摘要到飞书（默认 true）'
+          }
+        },
+        required: ['action']
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const action = String(args.action ?? '').trim()
+        const workspaces = pluginCtx.host.listWorkspaces()
+        const resolveWsId = (): string | undefined => {
+          const id = String(args.workspaceId ?? '').trim()
+          if (id) return id
+          const name = String(args.workspaceName ?? '').trim().toLowerCase()
+          if (!name) return undefined
+          return (
+            workspaces.find((w) => w.name.toLowerCase() === name)?.id ??
+            workspaces.find((w) => w.name.toLowerCase().includes(name))?.id
+          )
+        }
+        const parseRunAt = (val: unknown): number | undefined => {
+          if (val === undefined || val === null || val === '') return undefined
+          const num = Number(val)
+          if (Number.isFinite(num) && num > 0) return num
+          const ts = Date.parse(String(val))
+          return Number.isFinite(ts) ? ts : undefined
+        }
+
+        try {
+          if (action === 'list') {
+            const filterWsId = resolveWsId()
+            const tasks = pluginCtx.host
+              .listScheduledTasks()
+              .filter((t) => (!filterWsId ? true : t.workspaceId === filterWsId))
+            const wsMap = new Map(workspaces.map((w) => [w.id, w.name]))
+            return {
+              content: JSON.stringify(
+                {
+                  count: tasks.length,
+                  tasks: tasks.map((t) => ({
+                    ...t,
+                    workspaceName: wsMap.get(t.workspaceId) ?? t.workspaceId
+                  }))
+                },
+                null,
+                2
+              ),
+              details: { count: tasks.length }
+            }
+          }
+
+          if (action === 'create') {
+            const wsId = resolveWsId() ?? config.defaultWorkspaceId
+            if (!wsId) {
+              return { content: '请指定 workspaceId 或 workspaceName', isError: true }
+            }
+            const scheduleType = (String(args.scheduleType ?? 'cron').trim() ||
+              'cron') as WorkspaceScheduleType
+            const sessionMode = (String(args.sessionMode ?? 'new_session').trim() ||
+              'new_session') as WorkspaceSessionMode
+            const modelProvider =
+              typeof args.modelProvider === 'string' ? args.modelProvider.trim() : ''
+            const modelId = typeof args.modelId === 'string' ? args.modelId.trim() : ''
+
+            const input: WorkspaceScheduledTaskInput = {
+              workspaceId: wsId,
+              title: String(args.title ?? '').trim(),
+              prompt: String(args.prompt ?? '').trim(),
+              enabled: args.enabled !== undefined ? Boolean(args.enabled) : true,
+              scheduleType,
+              cronExpr: typeof args.cronExpr === 'string' ? args.cronExpr.trim() : undefined,
+              intervalMinutes:
+                args.intervalMinutes !== undefined ? Number(args.intervalMinutes) : undefined,
+              runAt: parseRunAt(args.runAt),
+              sessionMode,
+              targetSessionId:
+                typeof args.targetSessionId === 'string' && args.targetSessionId.trim()
+                  ? args.targetSessionId.trim()
+                  : undefined,
+              model:
+                modelProvider && modelId
+                  ? { provider: modelProvider, id: modelId }
+                  : undefined,
+              thinkingLevel:
+                typeof args.thinkingLevel === 'string' && args.thinkingLevel.trim()
+                  ? (args.thinkingLevel.trim() as ThinkingLevel)
+                  : undefined,
+              forwardToFeishu:
+                args.forwardToFeishu !== undefined ? Boolean(args.forwardToFeishu) : true
+            }
+            const created = pluginCtx.host.createScheduledTask(input)
+            return {
+              content: JSON.stringify({ ok: true, task: created }, null, 2),
+              details: { taskId: created.id, title: created.title }
+            }
+          }
+
+          const taskId = String(args.taskId ?? '').trim()
+          if (!taskId) {
+            return { content: '缺少 taskId 参数', isError: true }
+          }
+
+          if (action === 'update') {
+            const patch: WorkspaceScheduledTaskPatch = {}
+            const wsId = resolveWsId()
+            if (wsId) patch.workspaceId = wsId
+            if (typeof args.title === 'string') patch.title = args.title.trim()
+            if (typeof args.prompt === 'string') patch.prompt = args.prompt.trim()
+            if (typeof args.enabled === 'boolean') patch.enabled = args.enabled
+            if (typeof args.scheduleType === 'string') {
+              patch.scheduleType = args.scheduleType.trim() as WorkspaceScheduleType
+            }
+            if (typeof args.cronExpr === 'string') patch.cronExpr = args.cronExpr.trim()
+            if (args.intervalMinutes !== undefined) {
+              patch.intervalMinutes = Number(args.intervalMinutes)
+            }
+            if (args.runAt !== undefined) patch.runAt = parseRunAt(args.runAt)
+            if (typeof args.sessionMode === 'string') {
+              patch.sessionMode = args.sessionMode.trim() as WorkspaceSessionMode
+            }
+            if (typeof args.targetSessionId === 'string') {
+              patch.targetSessionId = args.targetSessionId.trim() || null
+            }
+            if (args.modelProvider !== undefined || args.modelId !== undefined) {
+              const mp = String(args.modelProvider ?? '').trim()
+              const mi = String(args.modelId ?? '').trim()
+              patch.model = mp && mi ? { provider: mp, id: mi } : null
+            }
+            if (typeof args.thinkingLevel === 'string') {
+              patch.thinkingLevel = (args.thinkingLevel.trim() as ThinkingLevel) || null
+            }
+            if (typeof args.forwardToFeishu === 'boolean') {
+              patch.forwardToFeishu = args.forwardToFeishu
+            }
+            const updated = pluginCtx.host.updateScheduledTask(taskId, patch)
+            return {
+              content: JSON.stringify({ ok: true, task: updated }, null, 2),
+              details: { taskId: updated.id, title: updated.title }
+            }
+          }
+
+          if (action === 'delete') {
+            const deleted = pluginCtx.host.deleteScheduledTask(taskId)
+            return {
+              content: JSON.stringify({ ok: deleted, taskId }, null, 2),
+              isError: !deleted,
+              details: { taskId, deleted }
+            }
+          }
+
+          if (action === 'toggle') {
+            if (typeof args.enabled !== 'boolean') {
+              return { content: 'action=toggle 时必须传入布尔值 enabled', isError: true }
+            }
+            const updated = pluginCtx.host.setScheduledTaskEnabled(taskId, args.enabled)
+            return {
+              content: JSON.stringify({ ok: true, task: updated }, null, 2),
+              details: { taskId: updated.id, enabled: updated.enabled }
+            }
+          }
+
+          if (action === 'run_now') {
+            const result = await pluginCtx.host.runScheduledTaskNow(taskId)
+            return {
+              content: JSON.stringify({ ok: result.status !== 'error', result }, null, 2),
+              isError: result.status === 'error',
+              details: { taskId, status: result.status }
+            }
+          }
+
+          return { content: `不支持的 action：${action}`, isError: true }
+        } catch (err) {
+          return {
+            content: `定时任务操作失败：${err instanceof Error ? err.message : String(err)}`,
+            isError: true
+          }
+        }
+      }
+    },
+    {
+      name: 'im_manage_app_settings',
+      label: '查看与修改 Pi Desktop 全局设置',
+      description:
+        '查看或修改 Pi Desktop 的应用级全局设置（主题、字号、发送快捷键、忙碌消息模式 steer/follow_up、默认模型、默认思考强度、思考折叠、运行中工具展开、提示音开关等）。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['get', 'update'],
+            description: '操作类型：get 查看当前设置，update 修改设置'
+          },
+          theme: {
+            type: 'string',
+            enum: ['light', 'dark', 'system'],
+            description: '应用主题'
+          },
+          fontSize: {
+            type: 'string',
+            enum: ['sm', 'md', 'lg'],
+            description: '字号'
+          },
+          sendShortcut: {
+            type: 'string',
+            enum: ['enter', 'mod+enter'],
+            description: '发送快捷键'
+          },
+          defaultMessageSendMode: {
+            type: 'string',
+            enum: ['steer', 'follow_up'],
+            description: '流式输出期间发消息模式：steer（插话引导）或 follow_up（排队等待）'
+          },
+          defaultModelProvider: {
+            type: 'string',
+            description: '默认模型提供商（传空字符串可清除）'
+          },
+          defaultModelId: {
+            type: 'string',
+            description: '默认模型 ID（可先调 im_list_models 查看）'
+          },
+          defaultThinkingLevel: {
+            type: 'string',
+            enum: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+            description: '默认思考强度'
+          },
+          autoCollapseThinking: {
+            type: 'boolean',
+            description: '是否自动折叠思考过程'
+          },
+          autoExpandRunningTool: {
+            type: 'boolean',
+            description: '是否自动展开运行中的工具卡片'
+          },
+          notificationSoundEnabled: {
+            type: 'boolean',
+            description: '是否开启桌面提示音'
+          }
+        },
+        required: ['action']
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const action = String(args.action ?? '').trim()
+        if (action === 'get') {
+          return {
+            content: JSON.stringify(
+              {
+                appSettings: pluginCtx.host.getSettings(),
+                feishuConfig: toPublicConfig()
+              },
+              null,
+              2
+            )
+          }
+        }
+        if (action === 'update') {
+          const patch: Partial<AppSettings> = {}
+          if (args.theme === 'light' || args.theme === 'dark' || args.theme === 'system') {
+            patch.theme = args.theme
+          }
+          if (args.fontSize === 'sm' || args.fontSize === 'md' || args.fontSize === 'lg') {
+            patch.fontSize = args.fontSize
+          }
+          if (args.sendShortcut === 'enter' || args.sendShortcut === 'mod+enter') {
+            patch.sendShortcut = args.sendShortcut
+          }
+          if (
+            args.defaultMessageSendMode === 'steer' ||
+            args.defaultMessageSendMode === 'follow_up'
+          ) {
+            patch.defaultMessageSendMode = args.defaultMessageSendMode
+          }
+          if (args.defaultModelProvider !== undefined || args.defaultModelId !== undefined) {
+            const mp = String(args.defaultModelProvider ?? '').trim()
+            const mi = String(args.defaultModelId ?? '').trim()
+            if (!mp && !mi) {
+              patch.defaultModel = undefined
+            } else {
+              const models = pluginCtx.host.listModels()
+              const matched = models.find(
+                (m) =>
+                  m.id === mi &&
+                  (!mp || m.providerId === mp || m.provider.toLowerCase() === mp.toLowerCase())
+              )
+              const resolvedProvider = mp || matched?.providerId || matched?.provider
+              if (!resolvedProvider || !mi) {
+                return {
+                  content: '修改默认模型需要有效的 defaultModelProvider 和 defaultModelId（可先调 im_list_models）',
+                  isError: true
+                }
+              }
+              patch.defaultModel = { provider: resolvedProvider, id: matched?.id ?? mi }
+            }
+          }
+          if (typeof args.defaultThinkingLevel === 'string') {
+            patch.defaultThinkingLevel = args.defaultThinkingLevel as ThinkingLevel
+          }
+          if (typeof args.autoCollapseThinking === 'boolean') {
+            patch.autoCollapseThinking = args.autoCollapseThinking
+          }
+          if (typeof args.autoExpandRunningTool === 'boolean') {
+            patch.autoExpandRunningTool = args.autoExpandRunningTool
+          }
+          if (typeof args.notificationSoundEnabled === 'boolean') {
+            patch.notificationSoundEnabled = args.notificationSoundEnabled
+          }
+
+          const updated = pluginCtx.host.updateSettings(patch)
+          return {
+            content: JSON.stringify({ ok: true, settings: updated }, null, 2),
+            details: { updatedKeys: Object.keys(patch) }
+          }
+        }
+        return { content: `不支持的 action：${action}`, isError: true }
+      }
+    },
+    {
+      name: 'im_manage_global_instructions',
+      label: '读写全局指令（AGENTS.md）',
+      description:
+        '查看或更新 Pi Desktop 的全局指令文件（AGENTS.md），该指令会影响后续所有会话的全局行为规范。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['get', 'save'],
+            description: '操作类型：get 读取当前全局指令，save 保存新内容（全量写入，建议先 get 再改）'
+          },
+          content: {
+            type: 'string',
+            description: 'action=save 时必填：要写入 AGENTS.md 的完整文本内容'
+          }
+        },
+        required: ['action']
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const action = String(args.action ?? '').trim()
+        if (action === 'get') {
+          const data = pluginCtx.host.getGlobalInstructions()
+          return {
+            content: JSON.stringify(data, null, 2),
+            details: { path: data.path, exists: data.exists }
+          }
+        }
+        if (action === 'save') {
+          if (typeof args.content !== 'string') {
+            return { content: '缺少字符串类型的 content 参数', isError: true }
+          }
+          const saved = await pluginCtx.host.saveGlobalInstructions(args.content)
+          return {
+            content: JSON.stringify({ ok: true, ...saved }, null, 2),
+            details: { path: saved.path, length: saved.content.length }
+          }
+        }
+        return { content: `不支持的 action：${action}`, isError: true }
+      }
+    },
+    {
+      name: 'im_manage_plugins',
+      label: '查看与启停插件',
+      description:
+        '列出 Pi Desktop 所有插件的启用状态，或开启/停用指定插件。注意：停用 pi-im 自身会立即断开飞书连接，需显式传 confirmSelfDisable=true 才允许执行。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['list', 'enable', 'disable'],
+            description: '操作类型：list / enable / disable'
+          },
+          pluginId: {
+            type: 'string',
+            description: 'enable / disable 时必填：目标插件 ID（如 pi-memory、pi-web-search、pi-browser-control、pi-image-gen、pi-subagent、pi-bot 等）'
+          },
+          confirmSelfDisable: {
+            type: 'boolean',
+            description: '仅在明确需要停用 pi-im 自身（会立刻断开飞书）时传 true'
+          }
+        },
+        required: ['action']
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const action = String(args.action ?? '').trim()
+        const plugins = pluginCtx.host.listPlugins()
+
+        if (action === 'list') {
+          return {
+            content: JSON.stringify({ count: plugins.length, plugins }, null, 2),
+            details: { count: plugins.length }
+          }
+        }
+
+        const pluginId = String(args.pluginId ?? '').trim()
+        if (!pluginId) {
+          return { content: '缺少 pluginId 参数', isError: true }
+        }
+        const target = plugins.find((p) => p.id === pluginId)
+        if (!target) {
+          return {
+            content: `未找到插件「${pluginId}」。可用插件：${plugins.map((p) => `${p.id}(${p.name})`).join('、')}`,
+            isError: true
+          }
+        }
+
+        if (action === 'disable' && pluginId === 'pi-im' && !args.confirmSelfDisable) {
+          return {
+            content:
+              '安全保护：停用 pi-im 插件会立即断开飞书机器人连接，请确认用户明确要求停用后再传 confirmSelfDisable=true。',
+            isError: true
+          }
+        }
+
+        if (action === 'enable' || action === 'disable') {
+          const enabled = action === 'enable'
+          await pluginCtx.host.setPluginEnabled(pluginId, enabled)
+          return {
+            content: JSON.stringify(
+              { ok: true, pluginId, name: target.name, enabled },
+              null,
+              2
+            ),
+            details: { pluginId, enabled }
+          }
+        }
+
+        return { content: `不支持的 action：${action}`, isError: true }
+      }
+    },
+    {
+      name: 'im_list_pending_ui_requests',
+      label: '查看待确认交互弹窗',
+      description:
+        '列出 Pi Desktop 中所有正在等待用户确认的交互弹窗请求（confirm / select / input / editor），包含 requestId、所属会话、标题、说明与选项列表。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {}
+      },
+      async execute() {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const list = pluginCtx.host.listPendingUIRequests()
+        const sessions = pluginCtx.host.listSessions()
+        const workspaces = pluginCtx.host.listWorkspaces()
+        const wsMap = new Map(workspaces.map((w) => [w.id, w.name]))
+        const items = list.map((req) => {
+          const sess = sessions.find((s) => s.id === req.sessionId)
+          return {
+            requestId: req.requestId,
+            shortId: req.requestId.slice(-6),
+            sessionId: req.sessionId,
+            sessionTitle: sess?.title ?? req.sessionId,
+            workspaceName: (sess?.workspaceId ? wsMap.get(sess.workspaceId) : undefined) ?? '独立对话',
+            payload: req.payload,
+            createdAt: new Date(req.createdAt).toLocaleString('zh-CN')
+          }
+        })
+        return {
+          content: JSON.stringify({ count: items.length, requests: items }, null, 2),
+          details: { count: items.length }
+        }
+      }
+    },
+    {
+      name: 'im_respond_ui_request',
+      label: '远程响应交互确认弹窗',
+      description:
+        '替用户在飞书端远程响应 Pi Desktop 中某个等待确认的交互弹窗（ui.request），桌面端弹窗会自动关闭且目标会话立即继续执行。',
+      scope: 'feishu',
+      parameters: {
+        type: 'object',
+        properties: {
+          requestId: {
+            type: 'string',
+            description: '目标交互请求的 requestId 或其后 6 位短 ID（若当前仅有 1 个待处理请求可省略）'
+          },
+          cancelled: {
+            type: 'boolean',
+            description: '是否取消/拒绝该交互请求（默认 false）'
+          },
+          confirmed: {
+            type: 'boolean',
+            description: 'confirm 类型弹窗时使用：true 表示同意确认，false 表示拒绝'
+          },
+          value: {
+            type: 'string',
+            description: 'select / input / editor 类型弹窗时提交的值（select 可传 option.value、选项名或 1-based 序号）'
+          }
+        }
+      },
+      async execute(args) {
+        if (!pluginCtx) {
+          return { content: 'pi-im 插件尚未初始化', isError: true }
+        }
+        const list = pluginCtx.host.listPendingUIRequests()
+        if (list.length === 0) {
+          return { content: '当前没有任何等待确认的交互弹窗。', isError: true }
+        }
+        const idHint = String(args.requestId ?? '').trim()
+        const target = idHint
+          ? list.find((r) => r.requestId === idHint) ??
+            list.find((r) => r.requestId.endsWith(idHint) || r.requestId.includes(idHint))
+          : list.length === 1
+            ? list[0]
+            : undefined
+        if (!target) {
+          return {
+            content:
+              list.length > 1
+                ? `当前存在 ${list.length} 个待确认请求，请指定 requestId（可先调用 im_list_pending_ui_requests 查看）。`
+                : `未找到匹配的交互请求：${idHint}`,
+            isError: true
+          }
+        }
+
+        const cancelled = Boolean(args.cancelled)
+        let response: UIResponse
+        if (cancelled) {
+          response = { cancelled: true }
+        } else if (target.payload.kind === 'confirm') {
+          const okVal = args.confirmed !== undefined ? Boolean(args.confirmed) : true
+          response = okVal ? { cancelled: false, value: true } : { cancelled: true }
+        } else if (target.payload.kind === 'select') {
+          const rawVal = String(args.value ?? '').trim()
+          if (!rawVal) {
+            return {
+              content: `select 类型请求「${target.payload.title}」需要传入 value（选项值、名称或序号）。`,
+              isError: true
+            }
+          }
+          const parsed = parseUiReplyFromText(target, rawVal)
+          if (!parsed.response) {
+            return { content: parsed.error ?? '未匹配到有效选项', isError: true }
+          }
+          response = parsed.response
+        } else {
+          if (typeof args.value !== 'string') {
+            return {
+              content: `${target.payload.kind} 类型请求「${target.payload.title}」需要传入字符串 value。`,
+              isError: true
+            }
+          }
+          response = { cancelled: false, value: args.value }
+        }
+
+        const resolved = pluginCtx.host.respondUI(target.requestId, response)
+        return {
+          content: JSON.stringify(
+            {
+              ok: resolved,
+              requestId: target.requestId,
+              title: target.payload.title,
+              response
+            },
+            null,
+            2
+          ),
+          isError: !resolved,
+          details: { requestId: target.requestId, resolved }
+        }
+      }
     }
   ]
 
@@ -3166,10 +4862,19 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         '3. Pi-Bot 智能体团队与群聊读写、直接派发（你拥有完整权限）：当用户提到某个 Bot（如总管Bot、写作助手、选题助手）或 Bot 群聊（如「公众号」群），或者要求“让 XX Bot 根据刚才的反馈重写/继续处理”时：',
         '   - 先调用 `im_list_bots` 确认准确的 Bot ID / 群聊 ID，再调用 `im_read_bot_chat` 读取完整的聊天记录、原稿与反馈（通知里的摘要是被截断的，务必用 `im_read_bot_chat` 读全文，不要说“读不到原稿”或让用户自己去群里发）；',
         '   - 接着调用 `im_send_bot_message` 直接向对应群聊或 Bot 单聊发出指令（如果是在群聊中指派给某位 Bot，传入 `groupId`/`groupName` 并传 `botName` 或在正文里 `@成员名` 即可直接触发该 Bot 公开接手）；派发成功后简短告知用户已发送给哪个群/Bot，等待对方完成后自动把结果回传到飞书。',
-        '4. 双向图片与文件传输（已原生支持）：',
+        '4. 工作区与会话全生命周期控制（最高权限）：',
+        '   - 可调用 `im_manage_workspace` 列出、新增或移除本地项目工作区；',
+        '   - 可调用 `im_manage_session` 对任意会话执行停止（stop）、归档/取消归档（archive/unarchive）、删除（delete）、重命名（rename）、切换模型（set_model）、切换思考强度（set_thinking）或压缩上下文（compact）；切换模型前可先调用 `im_list_models` 获取准确模型 ID。',
+        '5. 工作区定时任务管理：可调用 `im_manage_scheduled_tasks` 查看、创建、修改、删除、启停或立即执行工作区定时任务。',
+        '6. 应用级设置、全局指令与插件管理：',
+        '   - 可调用 `im_manage_app_settings` 查看与修改 Pi Desktop 全局设置（主题、字号、默认模型/思考强度、忙碌发送模式、提示音等）；',
+        '   - 可调用 `im_manage_global_instructions` 读取与更新全局指令（AGENTS.md，修改前先读取全文以免误删原有内容）；',
+        '   - 可调用 `im_manage_plugins` 查看插件状态并开启/停用插件。',
+        '7. 远程交互弹窗确认（ui.request）：当本地会话弹出需要确认的交互窗口时，你可以调用 `im_list_pending_ui_requests` 查看详情，并按用户意图调用 `im_respond_ui_request` 直接在飞书端远程确认/选择/输入或取消（无需用户回到电脑前操作）。',
+        '8. 双向图片与文件传输（已原生支持）：',
         '   - 发给用户手机：当用户要求发送本地图片、截图、生成的图表或任意文档/代码/压缩包到飞书时，直接调用 `im_send_image`（图片消息，≤10MB，超限或 SVG 自动改文件）或 `im_send_file`（文件消息，≤30MB），发送成功后简洁确认即可。',
         '   - 接收用户手机发来的附件：用户从飞书发来的图片、富文本配图与文件会自动下载到本地收件箱并在上下文中附带本地路径（图片同时以多模态视觉附件传入），你可以直接查看内容或用工具读写处理，也可把路径转交给项目会话或 Bot 继续加工。',
-        '5. 手机端阅读友好：回复尽量简洁、有条理，避免无意义的冗长铺垫。'
+        '9. 手机端阅读友好：回复尽量简洁、有条理，避免无意义的冗长铺垫；对删除工作区/删除会话/改写全局指令等不可逆操作，在意图明确时直接执行并清晰汇报结果，意图模糊时先向用户简短确认。'
       ].join('\n')
     },
 
@@ -3525,19 +5230,48 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           const workspaces = ctx.host.listWorkspaces()
           const wsName =
             workspaces.find((w) => w.id === sess?.workspaceId)?.name ?? '独立对话'
-          const sentId = await sendFeishuText(
+          const sessionTitle = sess?.title ?? event.sessionId
+          const { card, fallbackText } = formatUiRequestFeishuCard(
+            event.request,
+            wsName,
+            sessionTitle
+          )
+          const sentId = await sendFeishuCard(
             {
               chatId: pending?.chatId ?? config.boundChatId,
               openId: config.boundOpenId
             },
-            `⚠️ 项目「${wsName}」会话「${sess?.title ?? event.sessionId}」正在等待确认：${event.request.payload.title}\n请回到 Pi Desktop 完成交互确认。`
+            card,
+            fallbackText
           )
+          pendingUiMetaByReqId.set(event.request.requestId, {
+            request: event.request,
+            sessionTitle,
+            workspaceName: wsName,
+            feishuMessageId: sentId
+          })
+          if (sentId) {
+            pendingUiNoticeByMsgId.set(sentId, event.request.requestId)
+            if (pendingUiNoticeByMsgId.size > 100) {
+              const oldest = pendingUiNoticeByMsgId.keys().next().value
+              if (oldest) pendingUiNoticeByMsgId.delete(oldest)
+            }
+          }
           await recordNoticeMeta(sentId, {
             sessionId: event.sessionId,
             workspaceName: wsName,
-            sessionTitle: sess?.title ?? event.sessionId
+            sessionTitle
           })
         }
+        return
+      }
+
+      if (event.type === 'ui.cancel') {
+        const meta = pendingUiMetaByReqId.get(event.requestId)
+        if (meta?.feishuMessageId) {
+          pendingUiNoticeByMsgId.delete(meta.feishuMessageId)
+        }
+        pendingUiMetaByReqId.delete(event.requestId)
         return
       }
 
@@ -3589,6 +5323,22 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         if (patch.domain !== undefined && patch.domain !== config.domain) {
           config.domain = patch.domain
           shouldReconnect = Boolean(config.appId && config.appSecret)
+        }
+        if (patch.summaryPreset !== undefined) {
+          config.summaryPreset = normalizeSummaryPreset(patch.summaryPreset)
+        }
+        if (patch.summaryMaxChars !== undefined) {
+          config.summaryMaxChars = clampSummaryMaxChars(
+            patch.summaryMaxChars,
+            config.summaryMaxChars
+          )
+        }
+        if (patch.summaryCustomPrompt !== undefined) {
+          config.summaryCustomPrompt =
+            patch.summaryCustomPrompt === null ? '' : String(patch.summaryCustomPrompt)
+        }
+        if (patch.summaryDirectBypass !== undefined) {
+          config.summaryDirectBypass = Boolean(patch.summaryDirectBypass)
         }
 
         await persistConfig()
@@ -3826,6 +5576,8 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         pendingFeishuTurns.clear()
         liveTurnBuffers.clear()
         dispatchedTaskSessions.clear()
+        pendingUiNoticeByMsgId.clear()
+        pendingUiMetaByReqId.clear()
         await persistConfig()
         await persistPendingNotifications()
         await persistNoticeMetaMap()

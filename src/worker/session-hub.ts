@@ -170,7 +170,12 @@ export class SessionHub {
   }
 
   updateSettings(patch: Partial<AppSettings>): AppSettings {
-    return this.stateStore.updateSettings(patch)
+    const updated = this.stateStore.updateSettings(patch)
+    this.emit({
+      type: 'settings.updated',
+      settings: updated
+    })
+    return updated
   }
 
   listWorkspaces(): Workspace[] {
@@ -178,7 +183,12 @@ export class SessionHub {
   }
 
   addWorkspace(path: string, name?: string): Workspace {
-    return this.stateStore.addWorkspace(path, name)
+    const workspace = this.stateStore.addWorkspace(path, name)
+    this.emit({
+      type: 'workspace.added',
+      workspace
+    })
+    return workspace
   }
 
   async removeWorkspace(workspaceId: string): Promise<void> {
@@ -755,6 +765,10 @@ export class SessionHub {
       meta?.sessionFile,
       activeFile
     ])
+    this.emit({
+      type: 'session.deleted',
+      sessionId
+    })
   }
 
   private cleanupSessionFilesOnDisk(
@@ -856,6 +870,12 @@ export class SessionHub {
     meta.archived = archived
     meta.archivedAt = archived ? Date.now() : undefined
     this.stateStore.upsertSessionMeta(meta)
+    this.emit({
+      type: 'session.archived',
+      sessionId,
+      archived,
+      archivedAt: meta.archivedAt
+    })
   }
 
   async clearSession(sessionId: string): Promise<SessionDetail> {
@@ -1440,6 +1460,15 @@ export class SessionHub {
         usage
       })
     }
+    this.emit({
+      type: 'session.config',
+      sessionId,
+      model: {
+        provider: display.provider,
+        id: display.id,
+        name: display.name
+      }
+    })
   }
 
   async setThinking(sessionId: string, level: ThinkingLevel): Promise<void> {
@@ -1453,6 +1482,11 @@ export class SessionHub {
 
     const runtime = this.activeSessions.get(sessionId)
     runtime?.handle.setThinkingLevel(level)
+    this.emit({
+      type: 'session.config',
+      sessionId,
+      thinkingLevel: level
+    })
   }
 
   async compact(sessionId: string, customInstructions?: string): Promise<void> {
@@ -1785,13 +1819,19 @@ export class SessionHub {
   // Extension UI Response
   // ============================================================================
 
-  respondUI(requestId: string, response: UIResponse): void {
+  listPendingUIRequests(): UIRequest[] {
+    return Array.from(this.pendingUI.values()).map((r) => r.request)
+  }
+
+  respondUI(requestId: string, response: UIResponse): boolean {
     const record = this.pendingUI.get(requestId)
-    if (!record) return
+    if (!record) return false
     record.cleanup()
     const runtime = this.activeSessions.get(record.sessionId)
     if (runtime) {
-      runtime.pendingUIRequest = null
+      if (runtime.pendingUIRequest?.requestId === requestId) {
+        runtime.pendingUIRequest = null
+      }
       runtime.status = runtime.handle.isStreaming ? 'streaming' : 'idle'
       runtime.statusText = runtime.handle.isStreaming ? '继续执行中...' : 'Ready'
       this.emit({
@@ -1801,7 +1841,14 @@ export class SessionHub {
         statusText: runtime.statusText
       })
     }
+    this.emit({
+      type: 'ui.cancel',
+      sessionId: record.sessionId,
+      requestId,
+      reason: 'resolved'
+    })
     record.resolve(response)
+    return true
   }
 
   // ============================================================================

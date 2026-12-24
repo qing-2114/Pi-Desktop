@@ -122,7 +122,7 @@ export type SessionEventPayload =
       summary?: string
     }
   | { type: 'ui.request'; sessionId: string; request: UIRequest }
-  | { type: 'ui.cancel'; sessionId: string; requestId: string; reason: 'aborted' | 'disposed' | 'timeout' }
+  | { type: 'ui.cancel'; sessionId: string; requestId: string; reason: 'aborted' | 'disposed' | 'timeout' | 'resolved' }
   | {
       type: 'ui.notify'
       sessionId?: string
@@ -154,7 +154,17 @@ export interface SetBadgeCountPayload {
 
 export type GlobalEventPayload =
   | { type: 'session.created'; session: SessionDetail }
+  | { type: 'session.deleted'; sessionId: string }
+  | { type: 'session.archived'; sessionId: string; archived: boolean; archivedAt?: number }
+  | {
+      type: 'session.config'
+      sessionId: string
+      model?: Pick<ModelInfo, 'provider' | 'id' | 'name'>
+      thinkingLevel?: ThinkingLevel
+    }
+  | { type: 'workspace.added'; workspace: Workspace }
   | { type: 'workspace.removed'; workspaceId: string }
+  | { type: 'settings.updated'; settings: AppSettings }
   | { type: 'plugin.event'; pluginId: string; event: string; payload: unknown; sessionId?: string }
   | { type: 'desktop.notify'; payload: DesktopNotificationPayload }
   | { type: 'scheduler.updated'; tasks: WorkspaceScheduledTask[] }

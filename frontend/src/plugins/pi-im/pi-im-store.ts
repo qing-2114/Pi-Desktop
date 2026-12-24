@@ -18,7 +18,11 @@ const DEFAULT_SNAPSHOT: PiImStatusSnapshot = {
     domain: 'feishu',
     defaultWorkspaceId: '',
     defaultThinkingLevel: 'medium',
-    presence: 'working'
+    presence: 'working',
+    summaryPreset: 'standard',
+    summaryMaxChars: 300,
+    summaryCustomPrompt: '',
+    summaryDirectBypass: true
   },
   connectionState: 'disconnected',
   qr: { status: 'idle' }
@@ -169,7 +173,19 @@ export const usePiImStore = create<PiImStoreState>((set, get) => ({
             ? { defaultThinkingLevel: patch.defaultThinkingLevel }
             : {}),
           ...(patch.presence !== undefined ? { presence: patch.presence } : {}),
-          ...(patch.domain !== undefined ? { domain: patch.domain } : {})
+          ...(patch.domain !== undefined ? { domain: patch.domain } : {}),
+          ...(patch.summaryPreset !== undefined
+            ? { summaryPreset: patch.summaryPreset }
+            : {}),
+          ...(patch.summaryMaxChars !== undefined
+            ? { summaryMaxChars: patch.summaryMaxChars }
+            : {}),
+          ...(patch.summaryCustomPrompt !== undefined
+            ? { summaryCustomPrompt: patch.summaryCustomPrompt ?? '' }
+            : {}),
+          ...(patch.summaryDirectBypass !== undefined
+            ? { summaryDirectBypass: patch.summaryDirectBypass }
+            : {})
         }
       }
       saveMockSnapshot(next)

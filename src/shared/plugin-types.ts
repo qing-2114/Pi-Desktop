@@ -8,14 +8,23 @@ import type {
   SessionUsage,
   SystemNoticeMessage,
   ThinkingLevel,
+  UIRequest,
+  UIResponse,
   Workspace
 } from './models'
 import type {
   AppEvent,
   CreateSessionRequest,
   DesktopNotificationPayload,
+  GlobalInstructionsData,
   SendPromptRequest
 } from './protocol'
+import type {
+  WorkspaceScheduledTask,
+  WorkspaceScheduledTaskInput,
+  WorkspaceScheduledTaskPatch,
+  WorkspaceScheduledTaskRunResult
+} from './scheduled-task-types'
 
 export interface JsonSchemaProperty {
   type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object'
@@ -116,8 +125,26 @@ export interface RunSessionPromptResult {
 export interface WorkerPluginHostAPI {
   getAgentDir(): string
   listWorkspaces(): Workspace[]
+  addWorkspace(path: string, name?: string): Workspace
+  removeWorkspace(workspaceId: string): Promise<void>
   listModels(): ModelInfo[]
   getSettings(): AppSettings
+  updateSettings(patch: Partial<AppSettings>): AppSettings
+  getGlobalInstructions(): GlobalInstructionsData
+  saveGlobalInstructions(content: string): Promise<GlobalInstructionsData>
+  listPlugins(): Array<PluginManifest & { enabled: boolean }>
+  setPluginEnabled(pluginId: string, enabled: boolean): Promise<void>
+  listScheduledTasks(): WorkspaceScheduledTask[]
+  createScheduledTask(input: WorkspaceScheduledTaskInput): WorkspaceScheduledTask
+  updateScheduledTask(
+    taskId: string,
+    patch: WorkspaceScheduledTaskPatch
+  ): WorkspaceScheduledTask
+  deleteScheduledTask(taskId: string): boolean
+  setScheduledTaskEnabled(taskId: string, enabled: boolean): WorkspaceScheduledTask
+  runScheduledTaskNow(taskId: string): Promise<WorkspaceScheduledTaskRunResult>
+  listPendingUIRequests(): UIRequest[]
+  respondUI(requestId: string, response: UIResponse): boolean
   listSessions(workspaceId?: string): SessionSummary[]
   getSession(sessionId: string): Promise<SessionDetail>
   getSessionUsage(sessionId: string): Promise<SessionUsage | null>
@@ -125,6 +152,8 @@ export interface WorkerPluginHostAPI {
   createSubagentSession(req: CreateSubagentSessionRequest): Promise<SessionDetail>
   disposeSession(sessionId: string): Promise<void>
   deleteSession(sessionId: string): Promise<void>
+  renameSession(sessionId: string, title: string): Promise<void>
+  setSessionArchived(sessionId: string, archived: boolean): Promise<void>
   compactSession(sessionId: string, customInstructions?: string): Promise<void>
   setSessionModel(sessionId: string, provider: string, modelId: string): Promise<void>
   setSessionThinking(sessionId: string, level: ThinkingLevel): Promise<void>

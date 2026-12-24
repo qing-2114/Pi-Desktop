@@ -11,6 +11,8 @@ export type PiImConnectionState =
 
 export type PiImDomain = 'feishu' | 'lark'
 
+export type PiImSummaryPreset = 'concise' | 'standard' | 'detailed' | 'custom'
+
 export interface PiImQrState {
   status: 'idle' | 'pending' | 'polling' | 'slow_down' | 'success' | 'error' | 'expired'
   url?: string
@@ -30,6 +32,10 @@ export interface PiImPublicConfig {
   defaultModel?: { provider: string; id: string }
   defaultThinkingLevel: ThinkingLevel
   presence: PiImPresenceMode
+  summaryPreset: PiImSummaryPreset
+  summaryMaxChars: number
+  summaryCustomPrompt?: string
+  summaryDirectBypass: boolean
 }
 
 export interface PiImStatusSnapshot {
@@ -47,6 +53,10 @@ export interface PiImConfigPatch {
   defaultThinkingLevel?: ThinkingLevel
   presence?: PiImPresenceMode
   domain?: PiImDomain
+  summaryPreset?: PiImSummaryPreset
+  summaryMaxChars?: number
+  summaryCustomPrompt?: string | null
+  summaryDirectBypass?: boolean
 }
 
 export interface PiImManualBindPayload {

@@ -386,7 +386,8 @@ interface AppState {
   completeAssistantTurn: (
     sessionId: string,
     messageId: string,
-    reason?: 'done' | 'aborted' | 'error'
+    reason?: 'done' | 'aborted' | 'error',
+    continuation?: 'steer' | 'follow_up'
   ) => void
   appendAssistantBlock: (
     sessionId: string,
@@ -714,7 +715,12 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
 
       case 'turn.end': {
-        state.completeAssistantTurn(event.sessionId, event.messageId, event.reason)
+        state.completeAssistantTurn(
+          event.sessionId,
+          event.messageId,
+          event.reason,
+          event.continuation
+        )
         break
       }
 
@@ -2263,35 +2269,51 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
     }),
 
-  completeAssistantTurn: (sessionId, messageId, reason = 'done') => {
+  completeAssistantTurn: (
+    sessionId,
+    messageId,
+    reason = 'done',
+    continuation
+  ) => {
     const state = get()
     const sess = state.sessions[sessionId]
     if (!sess) return
+    const targetMsg = sess.messages.find(
+      (m): m is AssistantMessage => m.role === 'assistant' && m.id === messageId
+    )
+    const isEmptyPlaceholder = Boolean(targetMsg && targetMsg.blocks.length === 0)
     const isViewingSessionFocused =
       state.activeMainViewId === null &&
       !state.scheduledTasksOpen &&
       state.activeSessionId === sessionId &&
       isWindowFocused()
     const shouldMarkUnread =
-      reason !== 'aborted' && !sess.archived && !isViewingSessionFocused
+      reason !== 'aborted' &&
+      continuation !== 'steer' &&
+      !isEmptyPlaceholder &&
+      !sess.archived &&
+      !isViewingSessionFocused
     set((s) => {
       const cur = s.sessions[sessionId]
       if (!cur) return s
-      const nextMessages = cur.messages.map((m) => {
-        if (m.id !== messageId || m.role !== 'assistant') return m
-        return {
-          ...m,
-          completedAt: Date.now(),
-          blocks: m.blocks.map((b) => {
-            if (b.type === 'thinking' || b.type === 'text') {
-              return { ...b, isStreaming: false }
-            }
-            if (b.type === 'tool_call' && b.status === 'running') {
-              return { ...b, status: 'aborted' as const, endedAt: Date.now() }
-            }
-            return b
-          })
-        }
+      const nextMessages = cur.messages.flatMap((m) => {
+        if (m.id !== messageId || m.role !== 'assistant') return [m]
+        if (m.blocks.length === 0) return []
+        return [
+          {
+            ...m,
+            completedAt: Date.now(),
+            blocks: m.blocks.map((b) => {
+              if (b.type === 'thinking' || b.type === 'text') {
+                return { ...b, isStreaming: false }
+              }
+              if (b.type === 'tool_call' && b.status === 'running') {
+                return { ...b, status: 'aborted' as const, endedAt: Date.now() }
+              }
+              return b
+            })
+          }
+        ]
       })
       return {
         sessions: {
@@ -2299,6 +2321,7 @@ export const useAppStore = create<AppState>((set, get) => ({
           [sessionId]: {
             ...cur,
             messages: nextMessages,
+            messageCount: nextMessages.length,
             updatedAt: Date.now()
           }
         },

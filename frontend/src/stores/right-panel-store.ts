@@ -830,6 +830,7 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
 
       case 'turn.start':
         updateSession((sess) => {
+          if (sess.messages.some((m) => m.id === event.messageId)) return sess
           const msg: AssistantMessage = {
             id: event.messageId,
             role: 'assistant',
@@ -847,22 +848,33 @@ export const useRightPanelStore = create<RightPanelState>((set, get) => ({
         break
 
       case 'turn.end':
-        updateSession((sess) => ({
-          ...sess,
-          updatedAt: Date.now(),
-          messages: sess.messages.map((m) => {
-            if (m.role !== 'assistant' || m.id !== event.messageId) return m
-            return {
-              ...m,
-              completedAt: Date.now(),
-              blocks: m.blocks.map((b) =>
-                b.type === 'thinking' || b.type === 'text'
-                  ? { ...b, isStreaming: false }
-                  : b
-              )
-            }
+        updateSession((sess) => {
+          const nextMessages = sess.messages.flatMap((m) => {
+            if (m.role !== 'assistant' || m.id !== event.messageId) return [m]
+            if (m.blocks.length === 0) return []
+            return [
+              {
+                ...m,
+                completedAt: Date.now(),
+                blocks: m.blocks.map((b) => {
+                  if (b.type === 'thinking' || b.type === 'text') {
+                    return { ...b, isStreaming: false }
+                  }
+                  if (b.type === 'tool_call' && b.status === 'running') {
+                    return { ...b, status: 'aborted' as const, endedAt: Date.now() }
+                  }
+                  return b
+                })
+              }
+            ]
           })
-        }))
+          return {
+            ...sess,
+            updatedAt: Date.now(),
+            messages: nextMessages,
+            messageCount: nextMessages.length
+          }
+        })
         break
 
       case 'assistant.block.start':

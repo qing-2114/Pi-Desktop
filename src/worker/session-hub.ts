@@ -1162,26 +1162,21 @@ export class SessionHub {
       })
       return
     }
-    const userMsg: UserMessage = {
-      id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      role: 'user',
-      content: cleanText || text,
-      attachments: attachments?.length ? attachments : undefined,
-      createdAt: Date.now(),
-      deliveryMode: 'steer'
+    const queued = await runtime.handle.steer(text, attachments)
+    if (queued) {
+      // Guard against the turn settling right before steer() reached the agent queue
+      if (!runtime.handle.isStreaming) {
+        void runtime.handle.continueIfQueued().catch((err) => {
+          console.error('[session-hub] continueIfQueued failed:', err)
+        })
+      }
+      this.emit({
+        type: 'ui.notify',
+        sessionId,
+        level: 'info',
+        message: '已加入插话（Steer），当前步骤结束后立即生效'
+      })
     }
-    this.emit({
-      type: 'message.user',
-      sessionId,
-      message: userMsg
-    })
-    await runtime.handle.steer(text, attachments)
-    this.emit({
-      type: 'ui.notify',
-      sessionId,
-      level: 'info',
-      message: '已向运行中的 Agent 注入插话（Steer）'
-    })
   }
 
   async followUp(
@@ -1200,13 +1195,21 @@ export class SessionHub {
       })
       return
     }
-    await runtime.handle.followUp(text, attachments)
-    this.emit({
-      type: 'ui.notify',
-      sessionId,
-      level: 'info',
-      message: '已加入排队，当前轮次结束后自动发送'
-    })
+    const queued = await runtime.handle.followUp(text, attachments)
+    if (queued) {
+      // Guard against the turn settling right before followUp() reached the agent queue
+      if (!runtime.handle.isStreaming) {
+        void runtime.handle.continueIfQueued().catch((err) => {
+          console.error('[session-hub] continueIfQueued failed:', err)
+        })
+      }
+      this.emit({
+        type: 'ui.notify',
+        sessionId,
+        level: 'info',
+        message: '已加入排队，当前轮次结束后自动发送'
+      })
+    }
   }
 
   async removeQueuedMessage(sessionId: string, queueId: string): Promise<boolean> {
@@ -1219,6 +1222,11 @@ export class SessionHub {
   async steerQueuedMessage(sessionId: string, queueId: string): Promise<boolean> {
     const runtime = this.activeSessions.get(sessionId)
     if (!runtime) return false
+    const existing = runtime.handle
+      .getQueuedMessages()
+      .find((item) => item.id === queueId)
+    if (!existing) return false
+    if (existing.mode === 'steer') return true
     const removed = await runtime.handle.removeQueuedMessage(queueId)
     if (!removed) return false
     await this.steer(sessionId, removed.content, removed.attachments)
@@ -1306,6 +1314,20 @@ export class SessionHub {
     const { payload, displayText, attachments } = buildBackgroundCallbackPayload(tasks)
     const normalizedAttachments = attachments.length > 0 ? attachments : undefined
 
+    if (runtime.handle.isStreaming) {
+      await runtime.handle.steer(payload, normalizedAttachments, {
+        deliveryMode: 'background_task',
+        displayContent: displayText
+      })
+      // Guard against the turn settling right before steer() reached the agent queue
+      if (!runtime.handle.isStreaming) {
+        void runtime.handle.continueIfQueued().catch((err) => {
+          console.error('[session-hub] continueIfQueued failed:', err)
+        })
+      }
+      return
+    }
+
     const callbackMsg: UserMessage = {
       id: `msg-u-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       role: 'user',
@@ -1319,17 +1341,6 @@ export class SessionHub {
       sessionId,
       message: callbackMsg
     })
-
-    if (runtime.handle.isStreaming) {
-      await runtime.handle.steer(payload, normalizedAttachments)
-      // Guard against the turn settling right before steer() reached the agent queue
-      if (!runtime.handle.isStreaming) {
-        void runtime.handle.continueIfQueued().catch((err) => {
-          console.error('[session-hub] continueIfQueued failed:', err)
-        })
-      }
-      return
-    }
 
     const current = runtime.handle.currentModel
     if (

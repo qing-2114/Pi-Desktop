@@ -17,8 +17,6 @@ research/
 /skills/.seeded-defaults.json
 /skills/code-agent/*
 !/skills/code-agent/.gitkeep
-/skills/bots/*
-!/skills/bots/.gitkeep
 /skills/general/*
 !/skills/general/.gitkeep
 !/skills/general/writing-for-agents/

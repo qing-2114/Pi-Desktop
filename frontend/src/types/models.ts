@@ -88,7 +88,7 @@ export interface SessionUsage {
   contextWindow: number
 }
 
-export type SessionSource = 'desktop' | 'feishu' | 'pi-bot'
+export type SessionSource = 'desktop' | 'feishu'
 
 export interface SessionSummary {
   id: string

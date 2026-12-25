@@ -8,7 +8,6 @@ import type {
   ToolCardProps
 } from '@/types/plugin'
 import { demoChecklistPlugin } from './_demo-checklist'
-import { piBotPlugin } from './pi-bot'
 import { piBrowserControlPlugin } from './pi-browser-control'
 import { piImPlugin } from './pi-im'
 import { piImageGenPlugin } from './pi-image-gen'
@@ -57,7 +56,6 @@ const promptSnippetsPlugin: RendererPlugin = {
 }
 
 export const ALL_PLUGINS: RendererPlugin[] = [
-  piBotPlugin,
   piMemoryPlugin,
   piSubagentPlugin,
   piImPlugin,

@@ -50,7 +50,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): AppToolDefinition[] {
     label: '检索工程记忆索引',
     description:
       '【Layer 1 紧凑索引检索】按关键词、类型、作用域或文件名检索当前工作区及全局的长期工程记忆。返回紧凑索引表格（ID、类型、日期、标题、涉及文件、预估 Token），省 Token 且支持中英文混合检索。后续可配合 memory_timeline 或 memory_get_observations 按需展开全文。',
-    scope: 'non_bot',
+    scope: 'all',
     parameters: {
       type: 'object',
       properties: {
@@ -182,7 +182,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): AppToolDefinition[] {
     label: '查看记忆时间线脉络',
     description:
       '【Layer 2 脉络层】围绕指定记忆条目 anchorId，按时间顺序展示同一工作区前后关联的记忆索引及所属会话接续摘要。',
-    scope: 'non_bot',
+    scope: 'all',
     parameters: {
       type: 'object',
       properties: {
@@ -292,7 +292,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): AppToolDefinition[] {
     label: '读取工程记忆全文',
     description:
       '【Layer 3 详情层】按 ID 列表精确获取完整记忆内容（含原子事实 facts、详细背景 narrative、读写文件清单与关键词）。单次最多 10 条。',
-    scope: 'non_bot',
+    scope: 'all',
     parameters: {
       type: 'object',
       properties: {
@@ -386,7 +386,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): AppToolDefinition[] {
     label: '保存工程记忆',
     description:
       '【显式写入/置顶记忆】当用户明确说“记住 XXX”、确立重要架构/规范结论、或需要跨会话保留个人偏好时调用。立即同步落盘到 PI-Memory SQLite 并可在右侧记忆面板实时查看。子会话与临时会话禁止写入。',
-    scope: 'main_only_non_bot',
+    scope: 'main_only',
     parameters: {
       type: 'object',
       properties: {
@@ -436,7 +436,7 @@ export function createMemoryTools(deps: MemoryToolsDeps): AppToolDefinition[] {
       if (!canWriteOrCaptureMemory(meta, config.includeFeishu)) {
         return {
           content:
-            '当前会话处于只读或隔离模式（如子代理、侧边临时询问或 pi-bot 会话），禁止写入 PI-Memory。',
+            '当前会话处于只读或隔离模式（如子代理或侧边临时询问会话），禁止写入 PI-Memory。',
           isError: true
         }
       }

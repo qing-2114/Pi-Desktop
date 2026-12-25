@@ -139,8 +139,6 @@ export interface DesktopNotificationPayload {
   pluginId?: string
   navigateTo?: {
     mainViewId?: string
-    chatId?: string
-    botId?: string
     sessionId?: string
     workspaceId?: string
   }

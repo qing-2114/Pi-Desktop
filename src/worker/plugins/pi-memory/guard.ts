@@ -8,15 +8,6 @@ export interface MemoryAccessMeta {
   isEphemeral?: boolean
 }
 
-export function isPiBotSource(source?: unknown): boolean {
-  return String(source ?? '').trim().toLowerCase() === 'pi-bot'
-}
-
-export function isPiBotSessionId(sessionId?: string): boolean {
-  if (!sessionId) return false
-  return sessionId.toLowerCase().startsWith('pibot-')
-}
-
 export function isMemoryToolName(toolName: string): boolean {
   return toolName.trim().toLowerCase().startsWith('memory_')
 }
@@ -30,9 +21,7 @@ export function isEphemeralSessionId(sessionId?: string): boolean {
   )
 }
 
-export function canReadMemory(meta?: MemoryAccessMeta): boolean {
-  if (!meta) return true
-  if (isPiBotSource(meta.source) || isPiBotSessionId(meta.sessionId)) return false
+export function canReadMemory(_meta?: MemoryAccessMeta): boolean {
   return true
 }
 
@@ -41,7 +30,6 @@ export function canWriteOrCaptureMemory(
   includeFeishu: boolean
 ): boolean {
   if (!meta) return false
-  if (isPiBotSource(meta.source) || isPiBotSessionId(meta.sessionId)) return false
   if (meta.isSubagent || meta.isEphemeral) return false
   if (isEphemeralSessionId(meta.sessionId)) return false
   const src = String(meta.source ?? 'desktop').toLowerCase()

@@ -10,7 +10,6 @@ import type {
   WorkerPluginHostAPI
 } from '../shared/plugin-types'
 import type { AppEvent, GlobalEventPayload } from '../shared/protocol'
-import { createPiBotWorkerPlugin } from './plugins/pi-bot'
 import { createPiBrowserControlWorkerPlugin } from './plugins/pi-browser-control'
 import { createPiImWorkerPlugin } from './plugins/pi-im'
 import { createPiImageGenWorkerPlugin } from './plugins/pi-image-gen'
@@ -202,10 +201,6 @@ export class WorkerPluginHost {
   }
 
   private registerBuiltins(): void {
-    const piBotPlugin = createPiBotWorkerPlugin()
-    this.plugins.set(piBotPlugin.manifest.id, piBotPlugin)
-    this.contexts.set(piBotPlugin.manifest.id, this.buildContext(piBotPlugin.manifest.id))
-
     const piSubagentPlugin = createPiSubagentWorkerPlugin()
     this.plugins.set(piSubagentPlugin.manifest.id, piSubagentPlugin)
     this.contexts.set(
@@ -427,22 +422,12 @@ export class WorkerPluginHost {
       if (plugin.tools?.length) {
         for (const tool of plugin.tools) {
           if (tool.scope === 'feishu' && meta?.source !== 'feishu') continue
-          if (tool.scope === 'pi-bot' && meta?.source !== 'pi-bot') continue
           if (
-            meta?.source === 'pi-bot' &&
-            tool.scope !== 'pi-bot' &&
-            tool.scope !== 'all'
+            tool.scope === 'main_only' &&
+            (meta?.isSubagent || meta?.isEphemeral)
           ) {
             continue
           }
-          if (tool.scope === 'non_bot' && meta?.source === 'pi-bot') continue
-          if (
-            tool.scope === 'main_only_non_bot' &&
-            (meta?.source === 'pi-bot' || meta?.isSubagent || meta?.isEphemeral)
-          ) {
-            continue
-          }
-          if (tool.scope === 'main_only' && meta?.isSubagent) continue
           if (tool.matchSession && meta && !tool.matchSession(meta)) continue
           tools.push(tool)
         }

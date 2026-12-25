@@ -88,7 +88,7 @@ interface PendingUIRecord {
 
 interface EphemeralSessionMeta extends PersistedSessionMeta {
   ephemeral: true
-  ephemeralKind: 'side' | 'subagent' | 'bot'
+  ephemeralKind: 'side' | 'subagent'
   parentSessionId?: string
   syncedParentMsgCount: number
   subagentRole?: string
@@ -321,9 +321,7 @@ export class SessionHub {
   // ============================================================================
 
   listSessions(workspaceId?: string): SessionSummary[] {
-    const metas = this.stateStore
-      .listSessionMetas(workspaceId)
-      .filter((m) => m.source !== 'pi-bot')
+    const metas = this.stateStore.listSessionMetas(workspaceId)
     if (workspaceId === undefined) {
       const emptyMetas = metas
         .filter(
@@ -358,9 +356,9 @@ export class SessionHub {
       return this.createEphemeralSession(req)
     }
 
-    // Only keep the latest untouched empty session per source (desktop vs feishu); skip cleanup for pi-bot
+    // Only keep the latest untouched empty session per source (desktop vs feishu)
     const targetSource = req.source ?? 'desktop'
-    if (targetSource !== 'pi-bot' && !req.skipEmptyCleanup) {
+    if (!req.skipEmptyCleanup) {
       const staleEmptyMetas = this.stateStore
         .listSessionMetas()
         .filter(
@@ -417,19 +415,18 @@ export class SessionHub {
     }
 
     const now = Date.now()
-    const idPrefix = req.source === 'pi-bot' ? 'pibot-' : ''
-    let id = `${idPrefix}${randomUUID()}`
+    let id = randomUUID()
     while (this.stateStore.getSessionMeta(id)) {
-      id = `${idPrefix}${randomUUID()}`
+      id = randomUUID()
     }
     const thinkingLevel =
       req.thinkingLevel ?? this.stateStore.getSettings().defaultThinkingLevel
 
     const meta: PersistedSessionMeta = {
       id,
-      workspaceId: req.source === 'pi-bot' ? '_pi-bot' : resolvedWsId,
+      workspaceId: resolvedWsId,
       cwd: resolvedCwd,
-      title: req.title?.trim() || (req.source === 'pi-bot' ? 'Bot 会话' : '新会话'),
+      title: req.title?.trim() || '新会话',
       source: req.source,
       model: selectedModel,
       thinkingLevel,
@@ -2030,8 +2027,7 @@ export class SessionHub {
     }
 
     const now = Date.now()
-    const isBotEphemeral = req.source === 'pi-bot'
-    const id = isBotEphemeral ? `pibot-side-${randomUUID()}` : `side-${randomUUID()}`
+    const id = `side-${randomUUID()}`
     const thinkingLevel =
       req.thinkingLevel ??
       parentMeta?.thinkingLevel ??
@@ -2039,16 +2035,16 @@ export class SessionHub {
 
     const meta: EphemeralSessionMeta = {
       id,
-      workspaceId: isBotEphemeral ? '_pi-bot' : '',
+      workspaceId: '',
       cwd: resolvedCwd,
-      title: req.title?.trim() || (isBotEphemeral ? 'Bot 子任务' : '侧边询问'),
+      title: req.title?.trim() || '侧边询问',
       source: req.source,
       model: selectedModel,
       thinkingLevel,
       createdAt: now,
       updatedAt: now,
       ephemeral: true,
-      ephemeralKind: isBotEphemeral ? 'bot' : 'side',
+      ephemeralKind: 'side',
       parentSessionId: req.parentSessionId,
       syncedParentMsgCount: 0,
       subagentTools: req.tools,
@@ -2159,13 +2155,6 @@ export class SessionHub {
 
     const isSubagent = ephemeral?.ephemeralKind === 'subagent'
     const isEphemeral = Boolean(ephemeral)
-    const parentMeta = ephemeral?.parentSessionId
-      ? this.getSessionMetaAny(ephemeral.parentSessionId)
-      : undefined
-    const isBotSession =
-      meta.source === 'pi-bot' ||
-      ephemeral?.ephemeralKind === 'bot' ||
-      parentMeta?.source === 'pi-bot'
     const sessionMetaForPlugin = {
       sessionId,
       workspaceId: meta.workspaceId,
@@ -2177,7 +2166,6 @@ export class SessionHub {
       ...this.pluginHost.getSystemPromptSections(cwd, sessionMetaForPlugin),
       ...(!isSubagent ? [this.backgroundTasks.getSystemPromptSection()] : [])
     ]
-    let baseSystemPrompt: string | undefined
 
     if (ephemeral?.ephemeralKind === 'side') {
       const parentSnap = ephemeral.parentSessionId
@@ -2215,15 +2203,6 @@ export class SessionHub {
           .filter(Boolean)
           .join('\n')
       )
-    } else if (isBotSession) {
-      const botPrompt = (
-        ephemeral?.ephemeralKind === 'bot'
-          ? ephemeral.customSystemPrompt
-          : this.customSystemPrompts.get(sessionId)
-      )?.trim()
-      baseSystemPrompt =
-        botPrompt ||
-        '你是一个运行在 Pi-Bot 工作区中的智能助手，请以自然、专业、简洁的方式完成用户交付的任务。'
     } else {
       const customPrompt = this.customSystemPrompts.get(sessionId)
       if (customPrompt) {
@@ -2234,17 +2213,12 @@ export class SessionHub {
     const persistentToolFilter = this.sessionToolFilters.get(sessionId)
     const resolvedTools = isSubagent
       ? ephemeral.subagentTools
-      : ephemeral?.ephemeralKind === 'bot'
-        ? ephemeral.subagentTools
-        : persistentToolFilter?.tools
+      : persistentToolFilter?.tools
     const resolvedExcludeTools = isSubagent
       ? ephemeral.subagentExcludeTools
-      : ephemeral?.ephemeralKind === 'bot'
-        ? ephemeral.subagentExcludeTools
-        : persistentToolFilter?.excludeTools
+      : persistentToolFilter?.excludeTools
 
     const skillPaths = resolveSessionSkillPaths(this.paths, {
-      isBotSession,
       cwd
     })
 
@@ -2269,18 +2243,14 @@ export class SessionHub {
       excludeTools: resolvedExcludeTools,
       customTools: combinedCustomTools,
       skillPaths,
-      systemPrompt: baseSystemPrompt,
       systemPromptAdditions,
-      noContextFiles: isBotSession,
-      getGlobalAgentsFile: isBotSession
-        ? undefined
-        : () => {
-            const latest = this.getGlobalInstructions()
-            return {
-              path: latest.path,
-              content: latest.content
-            }
-          },
+      getGlobalAgentsFile: () => {
+        const latest = this.getGlobalInstructions()
+        return {
+          path: latest.path,
+          content: latest.content
+        }
+      },
       callbacks: {
         onEvent: (ev) => {
           if (ev.type === 'session.status') {

@@ -35,8 +35,6 @@
   --slider-label: #0070f3;
   --slider-dot-inactive: rgba(0, 0, 0, 0.22);
   --unread-dot: #0084ff;
-  --mention-text: #4338ca;
-  --mention-bg: rgba(79, 70, 229, 0.09);
   color-scheme: light;
 }
 
@@ -76,7 +74,5 @@
   --slider-label: #74b9ff;
   --slider-dot-inactive: rgba(255, 255, 255, 0.26);
   --unread-dot: #3b9eff;
-  --mention-text: #a5b4fc;
-  --mention-bg: rgba(99, 102, 241, 0.16);
   color-scheme: dark;
 }

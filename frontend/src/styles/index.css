@@ -209,27 +209,6 @@
   color: var(--text-primary);
 }
 
-.pi-mention {
-  display: inline;
-  font-weight: 700;
-  color: var(--mention-text);
-  background: var(--mention-bg);
-  border-radius: 5px;
-  padding: 0.05em 0.35em;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-
-.pi-mention-on-accent {
-  display: inline;
-  font-weight: 700;
-  background: color-mix(in srgb, var(--accent-foreground) 14%, transparent);
-  border-radius: 5px;
-  padding: 0.05em 0.32em;
-  box-decoration-break: clone;
-  -webkit-box-decoration-break: clone;
-}
-
 /* Shiki code container resets */
 .shiki-wrap pre {
   margin: 0 !important;
@@ -323,89 +302,6 @@
 .pi-markdown-streaming li,
 .pi-markdown-streaming tr {
   animation: stream-fade-in 260ms ease-out both;
-}
-
-/* Pi-Bot minimalist flat blob avatar organic animations */
-@keyframes pibot-jelly-breathe {
-  0%,
-  100% {
-    transform: translateY(0px) scale(1, 1);
-  }
-  50% {
-    transform: translateY(-1px) scale(1.025, 0.975);
-  }
-}
-
-@keyframes pibot-blink {
-  0%,
-  90%,
-  100% {
-    transform: scaleY(1);
-  }
-  95% {
-    transform: scaleY(0.1);
-  }
-}
-
-@keyframes pibot-thinking-sway {
-  0%,
-  100% {
-    transform: rotate(-4deg) translateY(0px);
-  }
-  50% {
-    transform: rotate(5deg) translateY(-1.5px);
-  }
-}
-
-@keyframes pibot-thinking-gaze {
-  0%,
-  100% {
-    transform: translate(-1.5px, -3px);
-  }
-  50% {
-    transform: translate(2.5px, -3.5px);
-  }
-}
-
-@keyframes pibot-working-hop {
-  0%,
-  100% {
-    transform: translateY(0px) scale(1, 1);
-  }
-  30% {
-    transform: translateY(-2.8px) scale(0.95, 1.06);
-  }
-  65% {
-    transform: translateY(0.6px) scale(1.05, 0.94);
-  }
-}
-
-.pibot-body-breathe {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: pibot-jelly-breathe 3.6s ease-in-out infinite;
-}
-
-.pibot-eyes-blink {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: pibot-blink 4.8s ease-in-out infinite;
-}
-
-.pibot-avatar-thinking {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: pibot-thinking-sway 2.2s ease-in-out infinite;
-}
-
-.pibot-eyes-thinking {
-  animation: pibot-thinking-gaze 2.2s ease-in-out infinite;
-}
-
-.pibot-avatar-working {
-  transform-box: fill-box;
-  transform-origin: center bottom;
-  animation: pibot-working-hop 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {

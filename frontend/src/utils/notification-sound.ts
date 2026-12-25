@@ -3,8 +3,8 @@
  *
  * Design goals:
  * - No heavy audio assets / dependencies; a short, soft two-tone chime.
- * - Built-in cooldown debounce so bursty bot group messages or multiple
- *   finishing turns never stack into an annoying overlapping cacophony.
+ * - Built-in cooldown debounce so multiple finishing turns never stack into
+ *   an annoying overlapping cacophony.
  * - Centralized enable flag mirrored from AppSettings.notificationSoundEnabled.
  */
 

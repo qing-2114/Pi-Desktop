@@ -354,10 +354,10 @@ export class WorkerHost {
           win.show()
           win.focus()
         }
-        if (payload.navigateTo) {
+        if (payload.navigateTo && payload.pluginId) {
           this.broadcastEvent({
             type: 'plugin.event',
-            pluginId: payload.pluginId ?? 'pi-bot',
+            pluginId: payload.pluginId,
             event: 'notification.clicked',
             payload: payload.navigateTo,
             seq: 0,

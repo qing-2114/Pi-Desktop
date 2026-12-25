@@ -7,6 +7,5 @@
   CreateDirectory "$PROFILE\.pi_desktop\sessions"
   CreateDirectory "$PROFILE\.pi_desktop\skills"
   CreateDirectory "$PROFILE\.pi_desktop\skills\code-agent"
-  CreateDirectory "$PROFILE\.pi_desktop\skills\bots"
   CreateDirectory "$PROFILE\.pi_desktop\skills\general"
 !macroend

@@ -586,7 +586,7 @@ export function Sidebar() {
       style={{ width: `${width}px` }}
       className="relative flex h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] select-none"
     >
-      {/* Primary Main View Switcher (only shown when a plugin registers mainViews, e.g. pi-bot) */}
+      {/* Primary Main View Switcher (only shown when a plugin registers mainViews) */}
       {(() => {
         const mainViews = getMainViews(
           settings.enabledPlugins,
@@ -612,8 +612,8 @@ export function Sidebar() {
         </button>
       </div>
 
-      {/* Unified Scheduled Tasks Center entry (works even when pi-im is disabled) */}
-      <ScheduledTasksSidebarEntry tab="workspace" />
+      {/* Scheduled Tasks Center entry (works even when pi-im is disabled) */}
+      <ScheduledTasksSidebarEntry />
 
       {/* Plugin Sidebar Top Slots (e.g. pi-im 工作 | 摸鱼 toggle) */}
       {sidebarTopSlots.map(({ pluginId, component: SlotComp }) => (

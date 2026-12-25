@@ -139,15 +139,15 @@ export function PiMemorySettingsTab({ ctx }: { ctx: RendererPluginContext }) {
 
   return (
     <div className="space-y-4">
-      {/* Hard Isolation Banner */}
+      {/* Read-only Isolation Banner */}
       <div className="flex items-start gap-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs">
         <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
         <div className="space-y-0.5">
           <div className="font-semibold text-[var(--text-primary)]">
-            双向硬隔离已启用（只读保护声明）
+            子会话只读保护已启用
           </div>
           <p className="text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-            <code className="font-mono">pi-bot</code> 插件会话已启用双向硬隔离，不会读取或写入本记忆库；子代理（Subagent）与侧边临时询问仅允许只读检索，绝不产生自动写入。
+            子代理（Subagent）与侧边临时询问仅允许只读检索本记忆库，绝不产生自动写入或污染主会话记忆。
           </p>
         </div>
       </div>
@@ -235,7 +235,7 @@ export function PiMemorySettingsTab({ ctx }: { ctx: RendererPluginContext }) {
               接入飞书（pi-im）总控会话
             </div>
             <div className="text-[11px] text-[var(--text-secondary)]">
-              允许通过飞书触发的工作区会话共享并沉淀工程记忆（仍与 pi-bot 严格隔离）
+              允许通过飞书触发的工作区会话共享并沉淀工程记忆
             </div>
           </div>
           <input

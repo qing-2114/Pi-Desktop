@@ -37,7 +37,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoExpandRunningTool: true,
   notificationSoundEnabled: true,
   enabledPlugins: {
-    'pi-bot': true,
     'pi-subagent': true,
     'pi-im': true,
     'pi-without-tun': true,

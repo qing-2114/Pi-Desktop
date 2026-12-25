@@ -263,7 +263,6 @@ interface AppState {
   // Layout & UI State
   activeMainViewId: string | null
   scheduledTasksOpen: boolean
-  scheduledTasksTab: 'workspace' | 'bots'
   sidebarOpen: boolean
   sidebarWidth: number
   rightDrawerOpen: boolean
@@ -313,9 +312,8 @@ interface AppState {
 
   // Layout actions
   setActiveMainViewId: (viewId: string | null) => void
-  setScheduledTasksOpen: (open: boolean, tab?: 'workspace' | 'bots') => void
-  toggleScheduledTasksOpen: (tab?: 'workspace' | 'bots') => void
-  setScheduledTasksTab: (tab: 'workspace' | 'bots') => void
+  setScheduledTasksOpen: (open: boolean) => void
+  toggleScheduledTasksOpen: () => void
   setSidebarOpen: (open: boolean) => void
   setSidebarWidth: (width: number) => void
   toggleSidebar: () => void
@@ -463,7 +461,6 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   activeMainViewId: null,
   scheduledTasksOpen: false,
-  scheduledTasksTab: 'workspace',
   sidebarOpen: true,
   sidebarWidth: loadSharedSidebarWidth(),
   rightDrawerOpen: true,
@@ -1126,9 +1123,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!enabled && state.activeMainViewId?.startsWith(`${pluginId}:`)) {
       set({ activeMainViewId: null })
     }
-    if (!enabled && pluginId === 'pi-bot' && state.scheduledTasksTab === 'bots') {
-      set({ scheduledTasksTab: 'workspace' })
-    }
     const api = getDesktopAPI()
     if (api) {
       void api.plugin.setEnabled(pluginId, enabled).catch(() => {})
@@ -1158,9 +1152,6 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
     if (state.activeMainViewId?.startsWith(`${pluginId}:`)) {
       set({ activeMainViewId: null })
-    }
-    if (pluginId === 'pi-bot' && state.scheduledTasksTab === 'bots') {
-      set({ scheduledTasksTab: 'workspace' })
     }
     const api = getDesktopAPI()
     if (api) {
@@ -1436,40 +1427,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       }
       return { activeMainViewId, scheduledTasksOpen: false }
     }),
-  setScheduledTasksOpen: (open, tab) =>
-    set((s) => {
-      const piBotEnabled =
-        !s.settings.deletedPlugins?.includes('pi-bot') &&
-        (s.settings.enabledPlugins['pi-bot'] ?? true)
-      const nextTab = tab ?? s.scheduledTasksTab
-      return {
-        scheduledTasksOpen: open,
-        scheduledTasksTab: piBotEnabled ? nextTab : 'workspace'
-      }
-    }),
-  toggleScheduledTasksOpen: (tab) =>
-    set((s) => {
-      const piBotEnabled =
-        !s.settings.deletedPlugins?.includes('pi-bot') &&
-        (s.settings.enabledPlugins['pi-bot'] ?? true)
-      const resolvedTab = piBotEnabled ? (tab ?? s.scheduledTasksTab) : 'workspace'
-      if (s.scheduledTasksOpen && (!tab || s.scheduledTasksTab === resolvedTab)) {
-        return { scheduledTasksOpen: false }
-      }
-      return {
-        scheduledTasksOpen: true,
-        scheduledTasksTab: resolvedTab
-      }
-    }),
-  setScheduledTasksTab: (scheduledTasksTab) =>
-    set((s) => {
-      const piBotEnabled =
-        !s.settings.deletedPlugins?.includes('pi-bot') &&
-        (s.settings.enabledPlugins['pi-bot'] ?? true)
-      return {
-        scheduledTasksTab: piBotEnabled ? scheduledTasksTab : 'workspace'
-      }
-    }),
+  setScheduledTasksOpen: (open) => set({ scheduledTasksOpen: open }),
+  toggleScheduledTasksOpen: () =>
+    set((s) => ({ scheduledTasksOpen: !s.scheduledTasksOpen })),
   setSidebarOpen: (sidebarOpen) => set({ sidebarOpen }),
   setSidebarWidth: (rawWidth) => {
     const clamped = Math.min(
@@ -1727,7 +1687,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         .filter((s) => !s.archived && s.workspaceId === nextActiveWs)
         .sort((a, b) => b.updatedAt - a.updatedAt)[0]
       const fallbackAny = Object.values(nextSessions)
-        .filter((s) => !s.archived && s.source !== 'pi-bot')
+        .filter((s) => !s.archived)
         .sort((a, b) => b.updatedAt - a.updatedAt)[0]
       const fallback = fallbackInWs ?? fallbackAny
       if (fallback) {
@@ -2073,11 +2033,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const targets = Object.values(state.sessions).filter((s) => {
       if (s.archived) return false
       if (explicitSet) return explicitSet.has(s.id)
-      return (
-        s.workspaceId === workspaceId &&
-        s.source !== 'feishu' &&
-        s.source !== 'pi-bot'
-      )
+      return s.workspaceId === workspaceId && s.source !== 'feishu'
     })
 
     if (targets.length === 0) {
@@ -2110,7 +2066,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
 
     const remainingAll = Object.values(nextSessions)
-      .filter((s) => !s.archived && s.source !== 'pi-bot')
+      .filter((s) => !s.archived)
       .sort((a, b) => b.updatedAt - a.updatedAt)
 
     const wsName =

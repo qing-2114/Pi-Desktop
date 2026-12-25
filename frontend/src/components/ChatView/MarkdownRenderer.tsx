@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { Check, Copy, PanelRight } from 'lucide-react'
@@ -7,7 +7,6 @@ import { useAppStore } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { getDesktopAPI } from '@/services/desktop-client'
 import { resolveTheme } from '@/utils/format'
-import { buildMentionRegex, splitTextByMentions } from '@/utils/mentions'
 import {
   isExternalWebHref,
   isLikelyLocalFilePath,
@@ -167,72 +166,6 @@ interface MarkdownRendererProps {
   content: string
   isStreaming?: boolean
   cwd?: string
-  mentionNames?: readonly string[]
-}
-
-interface HastNode {
-  type: string
-  tagName?: string
-  value?: string
-  properties?: Record<string, unknown>
-  children?: HastNode[]
-}
-
-const MENTION_SKIP_TAGS = new Set(['code', 'pre', 'a', 'script', 'style'])
-
-function hasClassName(node: HastNode, target: string): boolean {
-  const cls = node.properties?.className
-  if (Array.isArray(cls)) return cls.includes(target)
-  if (typeof cls === 'string') return cls.split(/\s+/).includes(target)
-  return false
-}
-
-function createMentionRehypePlugin(mentionRegex: RegExp) {
-  return () => {
-    const transform = (node: HastNode) => {
-      if (!node.children || node.children.length === 0) return
-      if (
-        node.type === 'element' &&
-        ((node.tagName && MENTION_SKIP_TAGS.has(node.tagName)) ||
-          hasClassName(node, 'pi-mention'))
-      ) {
-        return
-      }
-
-      let changed = false
-      const nextChildren: HastNode[] = []
-
-      for (const child of node.children) {
-        if (child.type === 'text' && typeof child.value === 'string' && child.value.includes('@')) {
-          const segments = splitTextByMentions(child.value, mentionRegex)
-          if (segments.some((seg) => seg.isMention)) {
-            changed = true
-            for (const seg of segments) {
-              if (seg.isMention) {
-                nextChildren.push({
-                  type: 'element',
-                  tagName: 'span',
-                  properties: { className: ['pi-mention'] },
-                  children: [{ type: 'text', value: seg.text }]
-                })
-              } else {
-                nextChildren.push({ type: 'text', value: seg.text })
-              }
-            }
-            continue
-          }
-        }
-        transform(child)
-        nextChildren.push(child)
-      }
-
-      if (changed) {
-        node.children = nextChildren
-      }
-    }
-
-    return transform
-  }
 }
 
 function safeMarkdownUrlTransform(url: string): string {
@@ -327,14 +260,8 @@ function MarkdownImage({
 export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   isStreaming = false,
-  cwd,
-  mentionNames
+  cwd
 }: MarkdownRendererProps) {
-  const rehypePlugins = useMemo(() => {
-    const regex = buildMentionRegex(mentionNames)
-    return regex ? [createMentionRehypePlugin(regex)] : undefined
-  }, [mentionNames])
-
   return (
     <div
       className={
@@ -345,7 +272,6 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
-        rehypePlugins={rehypePlugins}
         urlTransform={safeMarkdownUrlTransform}
         components={{
           pre({ children }) {

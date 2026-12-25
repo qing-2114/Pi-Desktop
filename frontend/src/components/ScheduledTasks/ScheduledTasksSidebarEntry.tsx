@@ -2,39 +2,25 @@ import { useEffect } from 'react'
 import { Clock, ChevronRight, Loader2 } from 'lucide-react'
 import { useAppStore } from '@/stores/app-store'
 import { useScheduledTaskStore } from '@/stores/scheduled-task-store'
-import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
-import { isPluginEnabled } from '@/plugins/registry'
 
 /**
- * Unified "定时任务" entry rendered in both the Workbench Sidebar and the Bots sidebar,
+ * Scheduled Tasks entry rendered in the Workbench Sidebar,
  * right above the `工作 | 摸鱼` segmented toggle. Works even when pi-im is disabled.
  */
-export function ScheduledTasksSidebarEntry({ tab }: { tab: 'workspace' | 'bots' }) {
+export function ScheduledTasksSidebarEntry() {
   const open = useAppStore((s) => s.scheduledTasksOpen)
   const toggleScheduledTasksOpen = useAppStore((s) => s.toggleScheduledTasksOpen)
-  const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
-  const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
-  const piBotEnabled = isPluginEnabled('pi-bot', enabledPlugins, deletedPlugins)
 
   const workspaceTasks = useScheduledTaskStore((s) => s.tasks)
   const tasksLoaded = useScheduledTaskStore((s) => s.loaded)
   const fetchTasks = useScheduledTaskStore((s) => s.fetchTasks)
   const runningTaskIds = useScheduledTaskStore((s) => s.runningTaskIds)
 
-  const piBotRoutines = usePiBotStore((s) => s.snapshot.routines)
-  const piBotLoaded = usePiBotStore((s) => s.loaded)
-  const fetchPiBotSnapshot = usePiBotStore((s) => s.fetchSnapshot)
-
   useEffect(() => {
     if (!tasksLoaded) void fetchTasks()
-    if (piBotEnabled && !piBotLoaded) void fetchPiBotSnapshot()
-  }, [tasksLoaded, fetchTasks, piBotEnabled, piBotLoaded, fetchPiBotSnapshot])
+  }, [tasksLoaded, fetchTasks])
 
-  const enabledWorkspaceCount = workspaceTasks.filter((t) => t.enabled).length
-  const enabledBotCount = piBotEnabled
-    ? piBotRoutines.filter((r) => r.enabled).length
-    : 0
-  const enabledCount = enabledWorkspaceCount + enabledBotCount
+  const enabledCount = workspaceTasks.filter((t) => t.enabled).length
   const runningCount = Object.values(runningTaskIds).filter(Boolean).length
 
   const isActive = open
@@ -43,13 +29,9 @@ export function ScheduledTasksSidebarEntry({ tab }: { tab: 'workspace' | 'bots' 
     <div className="shrink-0 px-3 pb-2">
       <button
         type="button"
-        onClick={() => toggleScheduledTasksOpen(piBotEnabled ? tab : 'workspace')}
+        onClick={() => toggleScheduledTasksOpen()}
         aria-pressed={isActive}
-        title={
-          piBotEnabled
-            ? `定时任务：${enabledWorkspaceCount} 个工作区任务、${enabledBotCount} 个 Bot 任务已启用`
-            : `定时任务：${enabledWorkspaceCount} 个工作区任务已启用`
-        }
+        title={`定时任务：${enabledCount} 个工作区任务已启用`}
         className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12.5px] font-medium transition-colors ${
           isActive
             ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--text-primary)]'

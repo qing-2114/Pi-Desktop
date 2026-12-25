@@ -2,7 +2,6 @@ import type { PiMemoryConfig } from '../../../shared/pi-memory-types'
 import {
   canReadMemory,
   estimateTokens,
-  isPiBotSource,
   resolveProjectKey,
   type MemoryAccessMeta
 } from './guard'
@@ -50,8 +49,7 @@ export class ContextInjector {
     meta: MemoryAccessMeta | undefined,
     config: PiMemoryConfig
   ): string | undefined {
-    // Hard defense #1: zero read for pi-bot
-    if (isPiBotSource(meta?.source) || !canReadMemory(meta)) {
+    if (!canReadMemory(meta)) {
       return undefined
     }
     if (!config.autoInject) {

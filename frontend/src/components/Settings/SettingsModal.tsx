@@ -413,7 +413,7 @@ export function SettingsModal() {
                       消息提示音
                     </div>
                     <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                      后台会话回复完成、等待确认或 Bot 推送提醒时播放柔和提示音（不与系统通知音叠加）
+                      后台会话回复完成或等待确认时播放柔和提示音（不与系统通知音叠加）
                     </div>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">

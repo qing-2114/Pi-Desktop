@@ -3,11 +3,6 @@ import {
   computeWorkbenchUnreadCount,
   useAppStore
 } from '@/stores/app-store'
-import {
-  usePiBotStore,
-  usePiBotTotalUnread
-} from '@/plugins/pi-bot/pi-bot-store'
-import { isPluginEnabled } from '@/plugins/registry'
 import { getDesktopAPI } from '@/services/desktop-client'
 import {
   createTaskbarBadgeDataUrl,
@@ -31,28 +26,18 @@ function applyBrowserPreviewTitle(count: number): void {
 }
 
 /**
- * Aggregates workspace + Bots unread counts and keeps the OS taskbar badge
+ * Tracks workspace unread counts and keeps the OS taskbar badge
  * (or browser preview tab title) in sync. Also clears the currently viewed
  * conversation's unread marker when the window regains focus or switches view.
  */
 export function useTaskbarBadgeSync(): void {
   const platform = useAppStore((s) => s.runtimeInfo.platform)
-  const enabledPlugins = useAppStore((s) => s.settings.enabledPlugins)
-  const deletedPlugins = useAppStore((s) => s.settings.deletedPlugins)
   const workbenchUnreadCount = useAppStore((s) =>
     computeWorkbenchUnreadCount(s.unreadSessions, s.sessions)
   )
   const activeMainViewId = useAppStore((s) => s.activeMainViewId)
   const scheduledTasksOpen = useAppStore((s) => s.scheduledTasksOpen)
-  const piBotUnread = usePiBotTotalUnread()
-  const piBotEnabled = isPluginEnabled(
-    'pi-bot',
-    enabledPlugins,
-    deletedPlugins
-  )
-  const totalUnread = normalizeBadgeCount(
-    workbenchUnreadCount + (piBotEnabled ? piBotUnread : 0)
-  )
+  const totalUnread = normalizeBadgeCount(workbenchUnreadCount)
   const requestSeqRef = useRef(0)
 
   // Clear unread for whatever the user is currently looking at once the
@@ -65,11 +50,6 @@ export function useTaskbarBadgeSync(): void {
       if (app.activeMainViewId === null) {
         if (app.activeSessionId) {
           app.clearSessionUnread(app.activeSessionId)
-        }
-      } else if (app.activeMainViewId === 'pi-bot:bots') {
-        const bot = usePiBotStore.getState()
-        if (bot.activeChatId) {
-          bot.clearChatUnread(bot.activeChatId)
         }
       }
     }
@@ -87,11 +67,6 @@ export function useTaskbarBadgeSync(): void {
     if (activeMainViewId === null) {
       if (app.activeSessionId) {
         app.clearSessionUnread(app.activeSessionId)
-      }
-    } else if (activeMainViewId === 'pi-bot:bots') {
-      const bot = usePiBotStore.getState()
-      if (bot.activeChatId) {
-        bot.clearChatUnread(bot.activeChatId)
       }
     }
   }, [activeMainViewId, scheduledTasksOpen])

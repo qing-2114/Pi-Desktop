@@ -17,12 +17,6 @@ import type {
   UIRequest,
   UIResponse
 } from '../../../shared/models'
-import {
-  dmChatId,
-  groupChatId,
-  type BotTimelineMessage,
-  type PiBotSnapshot
-} from '../../../shared/pi-bot-types'
 import type {
   PiImConfigPatch,
   PiImConnectionState,
@@ -1068,7 +1062,7 @@ function formatNotificationPreamble(
       return `${idx + 1}. [${timeStr}] 项目「${n.workspaceName}」(workspaceId: ${n.workspaceId || 'standalone'}, cwd: ${n.cwd}) · 会话「${n.sessionTitle}」(sessionId: ${n.sessionId}) · 状态: ${statusLabel}\n   摘要：${n.summary}`
     })
     sections.push(
-      `以下是自上次对话以来，本地各项目或 Pi-Bot 新增的动态通知（已同步推送至飞书；普通项目会话可调用 im_read_session_detail / im_dispatch_task；Pi-Bot 单聊或群聊（sessionId 为 dm_* 或 group_*）可调用 im_list_bots / im_read_bot_chat 读取完整记录，并用 im_send_bot_message 直接向目标 Bot 或群聊发消息）：\n${rows.join('\n')}`
+      `以下是自上次对话以来，本地各项目新增的动态通知（已同步推送至飞书；可调用 im_read_session_detail / im_dispatch_task 读取完整记录或继续派发任务）：\n${rows.join('\n')}`
     )
   }
 
@@ -1167,115 +1161,12 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
   const clearPendingFeishuTurns = (sessionId: string): void => {
     pendingFeishuTurns.delete(sessionId)
   }
-  const seenBotNotificationIds = new Set<string>()
-  const lastBotForwardAtByChat = new Map<string, number>()
-  const dispatchedBotChats = new Map<string, number>()
-  const DISPATCHED_BOT_CHAT_TTL_MS = 15 * 60_000
+  const seenSchedulerNotificationIds = new Set<string>()
   const pendingUiNoticeByMsgId = new Map<string, string>()
   const pendingUiMetaByReqId = new Map<
     string,
     { request: UIRequest; sessionTitle: string; workspaceName: string; feishuMessageId?: string }
   >()
-
-  const markBotChatDispatchedFromFeishu = (chatId: string): void => {
-    dispatchedBotChats.set(chatId, Date.now())
-  }
-
-  const isRecentlyDispatchedBotChat = (chatId?: string): boolean => {
-    if (!chatId) return false
-    const ts = dispatchedBotChats.get(chatId)
-    if (!ts) return false
-    if (Date.now() - ts > DISPATCHED_BOT_CHAT_TTL_MS) {
-      dispatchedBotChats.delete(chatId)
-      return false
-    }
-    return true
-  }
-
-  const formatBotChatTranscript = (
-    messages: BotTimelineMessage[],
-    maxCount: number
-  ): string => {
-    const recent = messages.slice(-Math.max(1, maxCount))
-    if (recent.length === 0) return '（该 Bot 会话暂无消息记录）'
-    const lines: string[] = []
-    let totalChars = 0
-    const MAX_CHARS = 24_000
-
-    for (const msg of recent) {
-      const ts = new Date(msg.createdAt).toLocaleString('zh-CN', {
-        month: '2-digit',
-        day: '2-digit',
-        hour: '2-digit',
-        minute: '2-digit'
-      })
-      let entry = ''
-      if (msg.kind === 'user') {
-        entry = `[${ts}][用户]\n${msg.content.trim()}`
-      } else if (msg.kind === 'bot') {
-        entry = `[${ts}][${msg.botName}]\n${msg.content.trim()}`
-      } else if (msg.kind === 'system') {
-        entry = `[${ts}][系统] ${msg.content.trim()}`
-      } else if (msg.kind === 'helper_card' && msg.helper.resultSummary) {
-        entry = `[${ts}][${msg.helper.botName} · ${msg.helper.title}]\n${msg.helper.resultSummary.trim()}`
-      }
-      if (!entry.trim()) continue
-      if (totalChars + entry.length > MAX_CHARS) {
-        const remain = MAX_CHARS - totalChars
-        if (remain > 200) {
-          lines.push(`${entry.slice(0, remain)}\n...(消息过长已截断)`)
-        }
-        break
-      }
-      totalChars += entry.length
-      lines.push(entry)
-    }
-    return lines.join('\n\n---\n\n')
-  }
-
-  const getPiBotSnapshotSafe = async (): Promise<PiBotSnapshot | null> => {
-    if (!pluginCtx) return null
-    try {
-      return await pluginCtx.host.invokePlugin<PiBotSnapshot>('pi-bot', 'getSnapshot')
-    } catch {
-      return null
-    }
-  }
-
-  const findBotByQuery = (
-    snap: PiBotSnapshot,
-    query?: string
-  ): PiBotSnapshot['bots'][number] | undefined => {
-    const q = String(query ?? '').trim().toLowerCase()
-    if (!q) return undefined
-    const clean = q.replace(/^@/, '')
-    return (
-      snap.bots.find((b) => b.id.toLowerCase() === clean) ??
-      snap.bots.find((b) => b.name.toLowerCase() === clean) ??
-      snap.bots.find(
-        (b) =>
-          b.name.toLowerCase().includes(clean) ||
-          clean.includes(b.name.toLowerCase()) ||
-          b.roleSummary.toLowerCase().includes(clean)
-      )
-    )
-  }
-
-  const findGroupByQuery = (
-    snap: PiBotSnapshot,
-    query?: string
-  ): PiBotSnapshot['groups'][number] | undefined => {
-    const q = String(query ?? '').trim().toLowerCase()
-    if (!q) return undefined
-    return (
-      snap.groups.find((g) => g.id.toLowerCase() === q) ??
-      snap.groups.find((g) => g.name.toLowerCase() === q) ??
-      snap.groups.find(
-        (g) =>
-          g.name.toLowerCase().includes(q) || q.includes(g.name.toLowerCase())
-      )
-    )
-  }
 
   const toPublicConfig = (): PiImPublicConfig => ({
     appId: config.appId,
@@ -2727,7 +2618,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     continuation?: 'steer' | 'follow_up',
     liveTurn?: LiveTurnBuffer
   ): Promise<void> => {
-    if (sessionId.startsWith('pibot-')) return
     // Workspace scheduled task sessions handle their own Feishu forwarding based on task config
     if (isScheduledTaskSession(sessionId)) return
 
@@ -2755,8 +2645,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     } catch {
       return
     }
-
-    if (detail.source === 'pi-bot') return
 
     const liveAssistantText = liveTurn
       ? liveTurn.blockOrder
@@ -2906,10 +2794,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       label: '查看本地项目与会话状态',
       description:
         '列出 Pi Desktop 中所有已添加的本地项目（workspace）及各项目最近的会话列表与运行状态，便于跟踪进度和定位要查询或派发的目标。',
-      scope: 'all',
-      matchSession(meta) {
-        return meta.source === 'feishu' || meta.source === 'pi-bot'
-      },
+      scope: 'feishu',
       parameters: {
         type: 'object',
         properties: {
@@ -2966,10 +2851,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       label: '查阅项目会话详情',
       description:
         '按需读取指定历史会话的近期对话记录、工具执行结果和错误信息。当用户追问某个已完成任务的具体细节（修改了什么文件、详细报错等）时调用。',
-      scope: 'all',
-      matchSession(meta) {
-        return meta.source === 'feishu' || meta.source === 'pi-bot'
-      },
+      scope: 'feishu',
       parameters: {
         type: 'object',
         properties: {
@@ -2994,27 +2876,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         }
         const maxTurns = Math.min(20, Math.max(1, Number(args.maxTurns ?? 6) || 6))
         try {
-          // Seamlessly support reading Pi-Bot chatIds (dm_* / group_*) too
-          if (sessionId.startsWith('dm_') || sessionId.startsWith('group_')) {
-            const msgs = await pluginCtx.host.invokePlugin<BotTimelineMessage[]>(
-              'pi-bot',
-              'getChatMessages',
-              { chatId: sessionId, limit: Math.min(50, maxTurns * 3) }
-            )
-            const snap = await getPiBotSnapshotSafe()
-            const chatTitle = sessionId.startsWith('group_')
-              ? (snap?.groups.find((g) => g.id === sessionId.slice(6))?.name ?? sessionId)
-              : (snap?.bots.find((b) => b.id === sessionId.slice(3))?.name ?? sessionId)
-            return {
-              content: [
-                `Pi-Bot ${sessionId.startsWith('group_') ? '群聊' : '单聊'}：${chatTitle} (chatId: ${sessionId})`,
-                '',
-                formatBotChatTranscript(msgs ?? [], maxTurns * 3)
-              ].join('\n'),
-              details: { chatId: sessionId, count: msgs?.length ?? 0 }
-            }
-          }
-
           const detail = await pluginCtx.host.getSession(sessionId)
           const ws = pluginCtx.host
             .listWorkspaces()
@@ -3043,10 +2904,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       label: '向项目会话派发任务',
       description:
         '将任务派发给指定项目的真实会话在后台执行。传 sessionId 时会在原会话中继续执行（保留原上下文）；不传 sessionId 而传 workspaceId 或 workspaceName 时，会在目标项目下新建一个独立会话执行。派发后立即返回，任务完成后会自动按配置的摘要风格向飞书推送卡片摘要并同步到本总控会话。',
-      scope: 'all',
-      matchSession(meta) {
-        return meta.source === 'feishu' || meta.source === 'pi-bot'
-      },
+      scope: 'feishu',
       parameters: {
         type: 'object',
         properties: {
@@ -3087,39 +2945,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
               return {
                 content: '不能将任务派发给当前飞书总控会话自身，请直接回答或指定具体的项目会话。',
                 isError: true
-              }
-            }
-            // Seamlessly support dispatching to Pi-Bot chatIds (dm_* / group_*)
-            if (targetSessionId.startsWith('dm_')) {
-              const botId = targetSessionId.slice(3)
-              markBotChatDispatchedFromFeishu(targetSessionId)
-              await pluginCtx.host.invokePlugin('pi-bot', 'sendDm', {
-                botId,
-                text: prompt
-              })
-              return {
-                content: JSON.stringify(
-                  { ok: true, mode: 'pi_bot_dm', chatId: targetSessionId, botId },
-                  null,
-                  2
-                ),
-                details: { chatId: targetSessionId, botId }
-              }
-            }
-            if (targetSessionId.startsWith('group_')) {
-              const groupId = targetSessionId.slice(6)
-              markBotChatDispatchedFromFeishu(targetSessionId)
-              await pluginCtx.host.invokePlugin('pi-bot', 'sendGroupMessage', {
-                groupId,
-                text: prompt
-              })
-              return {
-                content: JSON.stringify(
-                  { ok: true, mode: 'pi_bot_group', chatId: targetSessionId, groupId },
-                  null,
-                  2
-                ),
-                details: { chatId: targetSessionId, groupId }
               }
             }
             const existing = await pluginCtx.host.getSession(targetSessionId)
@@ -3220,316 +3045,13 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       }
     },
     {
-      name: 'im_list_bots',
-      label: '列出 Pi-Bot 团队与群聊',
-      description:
-        '列出 Pi-Bot 中所有已创建的 Bot 成员（ID、名称、职责、单聊 chatId、当前状态）与群聊（ID、群名、群聊 chatId、成员列表、最新消息预览）。当用户提到某个 Bot 或群聊时先调用本工具确认准确 ID 与名称。',
-      scope: 'feishu',
-      parameters: {
-        type: 'object',
-        properties: {}
-      },
-      async execute() {
-        const snap = await getPiBotSnapshotSafe()
-        if (!snap) {
-          return { content: '当前无法访问 Pi-Bot 插件（可能未启用）。', isError: true }
-        }
-        const botsMap = new Map(snap.bots.map((b) => [b.id, b]))
-        const bots = snap.bots.map((b) => {
-          const cid = dmChatId(b.id)
-          return {
-            botId: b.id,
-            name: b.name,
-            isChief: Boolean(b.isChief),
-            roleSummary: b.roleSummary,
-            chatId: cid,
-            state: snap.runtimeStates[b.id] ?? 'idle',
-            lastMessagePreview: snap.chatPreviews[cid]?.lastMessageText ?? ''
-          }
-        })
-        const groups = snap.groups.map((g) => {
-          const cid = groupChatId(g.id)
-          return {
-            groupId: g.id,
-            name: g.name,
-            description: g.description ?? '',
-            chatId: cid,
-            maxHops: g.maxHops,
-            members: g.memberBotIds
-              .map((id) => botsMap.get(id))
-              .filter(Boolean)
-              .map((m) => ({ botId: m!.id, name: m!.name, roleSummary: m!.roleSummary })),
-            lastMessagePreview: snap.chatPreviews[cid]?.lastMessageText ?? ''
-          }
-        })
-        return {
-          content: JSON.stringify({ bots, groups }, null, 2),
-          details: { botCount: bots.length, groupCount: groups.length }
-        }
-      }
-    },
-    {
-      name: 'im_read_bot_chat',
-      label: '读取 Pi-Bot 完整聊天记录',
-      description:
-        '读取指定 Pi-Bot 单聊或群聊的完整近期聊天记录（包含完整文章、原稿、Bot 之间的 @ 讨论与反馈，不会被截断成简短摘要）。支持传 chatId（dm_* 或 group_*）、groupId/groupName 或 botId/botName。',
-      scope: 'feishu',
-      parameters: {
-        type: 'object',
-        properties: {
-          chatId: {
-            type: 'string',
-            description: '可选：目标聊天 ID（如 group_grp-xxx 或 dm_chief）'
-          },
-          groupId: {
-            type: 'string',
-            description: '可选：目标群聊 ID'
-          },
-          groupName: {
-            type: 'string',
-            description: '可选：目标群聊名称（如「公众号」）'
-          },
-          botId: {
-            type: 'string',
-            description: '可选：目标 Bot ID'
-          },
-          botName: {
-            type: 'string',
-            description: '可选：目标 Bot 名称（如「总管Bot」「公众号写作助手」）'
-          },
-          limit: {
-            type: 'integer',
-            description: '最多读取最近多少条消息，默认 20（范围 1-50）'
-          }
-        }
-      },
-      async execute(args) {
-        if (!pluginCtx) return { content: 'pi-im 插件尚未初始化', isError: true }
-        const snap = await getPiBotSnapshotSafe()
-        if (!snap) return { content: '无法访问 Pi-Bot 插件', isError: true }
-
-        let targetChatId = String(args.chatId ?? '').trim()
-        let title = targetChatId
-        if (!targetChatId) {
-          const group =
-            findGroupByQuery(snap, args.groupId ? String(args.groupId) : undefined) ??
-            findGroupByQuery(snap, args.groupName ? String(args.groupName) : undefined)
-          if (group) {
-            targetChatId = groupChatId(group.id)
-            title = `群聊「${group.name}」`
-          } else {
-            const bot =
-              findBotByQuery(snap, args.botId ? String(args.botId) : undefined) ??
-              findBotByQuery(snap, args.botName ? String(args.botName) : undefined)
-            if (bot) {
-              targetChatId = dmChatId(bot.id)
-              title = `单聊「${bot.name}」`
-            }
-          }
-        } else if (targetChatId.startsWith('group_')) {
-          const g = snap.groups.find((x) => x.id === targetChatId.slice(6))
-          title = g ? `群聊「${g.name}」` : targetChatId
-        } else if (targetChatId.startsWith('dm_')) {
-          const b = snap.bots.find((x) => x.id === targetChatId.slice(3))
-          title = b ? `单聊「${b.name}」` : targetChatId
-        }
-
-        if (!targetChatId) {
-          return {
-            content: '未匹配到目标 Bot 或群聊，请先调用 im_list_bots 确认准确 ID 或名称。',
-            isError: true
-          }
-        }
-
-        const limit = Math.min(50, Math.max(1, Number(args.limit ?? 20) || 20))
-        try {
-          const msgs = await pluginCtx.host.invokePlugin<BotTimelineMessage[]>(
-            'pi-bot',
-            'getChatMessages',
-            { chatId: targetChatId, limit }
-          )
-          return {
-            content: [
-              `${title} (chatId: ${targetChatId}，共读取 ${msgs?.length ?? 0} 条近期消息)`,
-              '',
-              formatBotChatTranscript(msgs ?? [], limit)
-            ].join('\n'),
-            details: { chatId: targetChatId, count: msgs?.length ?? 0 }
-          }
-        } catch (err) {
-          return {
-            content: `读取 Pi-Bot 聊天记录失败：${err instanceof Error ? err.message : String(err)}`,
-            isError: true
-          }
-        }
-      }
-    },
-    {
-      name: 'im_send_bot_message',
-      label: '向 Pi-Bot 单聊或群聊发消息',
-      description:
-        '直接以用户身份向指定的 Pi-Bot 单聊或群聊发送消息并触发对应 Bot 执行（群聊中支持通过 @成员名 或 mentionedBotIds/botName 定向点名某位 Bot）。发送后立即返回，目标 Bot 回复完成后会自动把结果回传到飞书。',
-      scope: 'feishu',
-      parameters: {
-        type: 'object',
-        properties: {
-          text: {
-            type: 'string',
-            description: '要发送给 Bot 或群聊的完整指令消息'
-          },
-          chatId: {
-            type: 'string',
-            description: '可选：目标 chatId（group_* 发到群聊，dm_* 发到单聊）'
-          },
-          groupId: {
-            type: 'string',
-            description: '可选：目标群聊 ID'
-          },
-          groupName: {
-            type: 'string',
-            description: '可选：目标群聊名称（如「公众号」）'
-          },
-          botId: {
-            type: 'string',
-            description: '可选：目标 Bot ID（若同时指定了群聊，则会在群里 @ 该 Bot；否则发私聊给该 Bot）'
-          },
-          botName: {
-            type: 'string',
-            description: '可选：目标 Bot 名称（支持简称匹配，如「写作助手」「总管Bot」；若同时指定群聊则在群里 @ 该 Bot）'
-          },
-          mentionedBotIds: {
-            type: 'array',
-            description: '可选：群聊中要显式 @ 的 Bot ID 或名称列表',
-            items: { type: 'string' }
-          }
-        },
-        required: ['text']
-      },
-      async execute(args) {
-        if (!pluginCtx) return { content: 'pi-im 插件尚未初始化', isError: true }
-        const rawText = String(args.text ?? '').trim()
-        if (!rawText) return { content: '缺少要发送的 text 内容', isError: true }
-
-        const snap = await getPiBotSnapshotSafe()
-        if (!snap) return { content: '无法访问 Pi-Bot 插件', isError: true }
-
-        const chatIdArg = String(args.chatId ?? '').trim()
-        let targetGroup =
-          (chatIdArg.startsWith('group_')
-            ? snap.groups.find((g) => g.id === chatIdArg.slice(6))
-            : undefined) ??
-          findGroupByQuery(snap, args.groupId ? String(args.groupId) : undefined) ??
-          findGroupByQuery(snap, args.groupName ? String(args.groupName) : undefined)
-
-        const targetBot =
-          (chatIdArg.startsWith('dm_')
-            ? snap.bots.find((b) => b.id === chatIdArg.slice(3))
-            : undefined) ??
-          findBotByQuery(snap, args.botId ? String(args.botId) : undefined) ??
-          findBotByQuery(snap, args.botName ? String(args.botName) : undefined)
-
-        try {
-          if (targetGroup) {
-            const chatId = groupChatId(targetGroup.id)
-            const mentionIds = new Set<string>()
-            if (Array.isArray(args.mentionedBotIds)) {
-              for (const token of args.mentionedBotIds) {
-                const matched = findBotByQuery(snap, String(token))
-                if (matched && targetGroup.memberBotIds.includes(matched.id)) {
-                  mentionIds.add(matched.id)
-                }
-              }
-            }
-            if (targetBot && targetGroup.memberBotIds.includes(targetBot.id)) {
-              mentionIds.add(targetBot.id)
-            }
-
-            // Ensure explicit @BotName appears in the group message so users can clearly see who was mentioned
-            let finalText = rawText
-            const missingMentions: string[] = []
-            for (const id of mentionIds) {
-              const member = snap.bots.find((b) => b.id === id)
-              if (
-                member &&
-                !finalText.toLowerCase().includes(`@${member.name.toLowerCase()}`)
-              ) {
-                missingMentions.push(`@${member.name}`)
-              }
-            }
-            if (missingMentions.length > 0) {
-              finalText = `${missingMentions.join(' ')} ${finalText}`
-            }
-
-            markBotChatDispatchedFromFeishu(chatId)
-            await pluginCtx.host.invokePlugin('pi-bot', 'sendGroupMessage', {
-              groupId: targetGroup.id,
-              text: finalText,
-              mentionedBotIds: mentionIds.size > 0 ? Array.from(mentionIds) : undefined
-            })
-
-            return {
-              content: JSON.stringify(
-                {
-                  ok: true,
-                  mode: 'group',
-                  groupId: targetGroup.id,
-                  groupName: targetGroup.name,
-                  chatId,
-                  mentionedBotIds: Array.from(mentionIds),
-                  sentText: finalText
-                },
-                null,
-                2
-              ),
-              details: { chatId, groupId: targetGroup.id }
-            }
-          }
-
-          if (targetBot) {
-            const chatId = dmChatId(targetBot.id)
-            markBotChatDispatchedFromFeishu(chatId)
-            await pluginCtx.host.invokePlugin('pi-bot', 'sendDm', {
-              botId: targetBot.id,
-              text: rawText
-            })
-            return {
-              content: JSON.stringify(
-                {
-                  ok: true,
-                  mode: 'dm',
-                  botId: targetBot.id,
-                  botName: targetBot.name,
-                  chatId,
-                  sentText: rawText
-                },
-                null,
-                2
-              ),
-              details: { chatId, botId: targetBot.id }
-            }
-          }
-
-          return {
-            content:
-              '未能定位目标 Bot 或群聊，请先调用 im_list_bots 确认准确名称或 ID 后重试。',
-            isError: true
-          }
-        } catch (err) {
-          return {
-            content: `发送 Pi-Bot 消息失败：${err instanceof Error ? err.message : String(err)}`,
-            isError: true
-          }
-        }
-      }
-    },
-    {
       name: 'im_send_message',
       label: '发送消息到手机飞书',
       description:
         '直接向用户绑定的手机飞书对话发送一条文本或标题卡片消息（适合汇报结果、主动推送汇总或发送长文本）。',
       scope: 'all',
       matchSession(meta) {
-        if (meta.source === 'feishu' || meta.source === 'pi-bot') return true
+        if (meta.source === 'feishu') return true
         return Boolean(
           config.appId &&
             config.appSecret &&
@@ -3617,7 +3139,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         '将本地磁盘上的图片（JPG/PNG/WEBP/GIF/BMP 等）直接上传并推送到用户绑定的手机飞书对话中，供用户即时预览保存。若图片超过 10 MB 或为 SVG 等非原生图片格式，会自动降级为飞书文件消息发送（上限 30 MB）。',
       scope: 'all',
       matchSession(meta) {
-        if (meta.source === 'feishu' || meta.source === 'pi-bot') return true
+        if (meta.source === 'feishu') return true
         return Boolean(
           config.appId &&
             config.appSecret &&
@@ -3696,7 +3218,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         '将本地磁盘上的任意文件（PDF、Word/Excel/PPT、Markdown、代码、压缩包、音视频等，单文件最大 30 MB）上传并推送到用户绑定的手机飞书对话中，方便用户在手机端查看或下载。不支持直接发文件夹（需先打包成 zip）。',
       scope: 'all',
       matchSession(meta) {
-        if (meta.source === 'feishu' || meta.source === 'pi-bot') return true
+        if (meta.source === 'feishu') return true
         return Boolean(
           config.appId &&
             config.appSecret &&
@@ -4616,7 +4138,7 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
           },
           pluginId: {
             type: 'string',
-            description: 'enable / disable 时必填：目标插件 ID（如 pi-memory、pi-web-search、pi-browser-control、pi-image-gen、pi-subagent、pi-bot 等）'
+            description: 'enable / disable 时必填：目标插件 ID（如 pi-memory、pi-web-search、pi-browser-control、pi-image-gen、pi-subagent 等）'
           },
           confirmSelfDisable: {
             type: 'boolean',
@@ -4826,22 +4348,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
     tools: feishuTools,
 
     systemPromptSection(_cwd, meta) {
-      if (meta?.source === 'pi-bot') {
-        const bound = Boolean(
-          config.appId &&
-            config.appSecret &&
-            (config.boundChatId || config.boundOpenId)
-        )
-        return [
-          '## 飞书 IM 助手能力 (pi-im)',
-          bound
-            ? '当前已绑定用户手机飞书，你可以直接调用以下工具向用户手机推送消息/图片/文件，或查看与派发本地代码项目任务：'
-            : '飞书 IM 插件已启用（如用户尚未扫码绑定，工具会返回提示）：',
-          '- `im_send_message`：向用户手机飞书发送文本或标题卡片消息。',
-          '- `im_send_image` / `im_send_file`：将本地图片、截图、生成图或文档文件直接推送到用户手机飞书。',
-          '- `im_list_projects_and_sessions` / `im_read_session_detail` / `im_dispatch_task`：查看本地代码项目会话进度或向项目会话派发后台任务。'
-        ].join('\n')
-      }
       if (meta?.source !== 'feishu') return undefined
       const workspaces = pluginCtx?.host.listWorkspaces() ?? []
       const wsLines =
@@ -4853,28 +4359,25 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
 
       return [
         '## 飞书总控助手模式（Pi-IM Command Center）',
-        '你正在用户的统一飞书总控会话中工作。用户与你的所有日常交流、以及各本地项目与 Pi-Bot 团队（单聊/群聊）的动态通知，均汇总在当前会话中，直到用户主动发送 /new 开启新会话。',
+        '你正在用户的统一飞书总控会话中工作。用户与你的所有日常交流、以及各本地项目的动态通知，均汇总在当前会话中，直到用户主动发送 /new 开启新会话。',
         '当前 Pi Desktop 已管理的本地项目：',
         wsLines,
         '工作原则：',
         '1. 追踪与追问（本地代码项目）：如果用户问及某个已完成任务的具体改动、日志或报错，先调用 `im_read_session_detail` 读取对应会话记录后再精准作答；如果不确定 sessionId，可先调用 `im_list_projects_and_sessions`。',
         '2. 跨项目派发任务（本地代码项目）：如果用户要求对某个项目执行编码、测试、排查等操作，优先调用 `im_dispatch_task` 派发给对应项目会话在后台运行，并简洁告知用户已派发到哪个项目/会话。',
-        '3. Pi-Bot 智能体团队与群聊读写、直接派发（你拥有完整权限）：当用户提到某个 Bot（如总管Bot、写作助手、选题助手）或 Bot 群聊（如「公众号」群），或者要求“让 XX Bot 根据刚才的反馈重写/继续处理”时：',
-        '   - 先调用 `im_list_bots` 确认准确的 Bot ID / 群聊 ID，再调用 `im_read_bot_chat` 读取完整的聊天记录、原稿与反馈（通知里的摘要是被截断的，务必用 `im_read_bot_chat` 读全文，不要说“读不到原稿”或让用户自己去群里发）；',
-        '   - 接着调用 `im_send_bot_message` 直接向对应群聊或 Bot 单聊发出指令（如果是在群聊中指派给某位 Bot，传入 `groupId`/`groupName` 并传 `botName` 或在正文里 `@成员名` 即可直接触发该 Bot 公开接手）；派发成功后简短告知用户已发送给哪个群/Bot，等待对方完成后自动把结果回传到飞书。',
-        '4. 工作区与会话全生命周期控制（最高权限）：',
+        '3. 工作区与会话全生命周期控制（最高权限）：',
         '   - 可调用 `im_manage_workspace` 列出、新增或移除本地项目工作区；',
         '   - 可调用 `im_manage_session` 对任意会话执行停止（stop）、归档/取消归档（archive/unarchive）、删除（delete）、重命名（rename）、切换模型（set_model）、切换思考强度（set_thinking）或压缩上下文（compact）；切换模型前可先调用 `im_list_models` 获取准确模型 ID。',
-        '5. 工作区定时任务管理：可调用 `im_manage_scheduled_tasks` 查看、创建、修改、删除、启停或立即执行工作区定时任务。',
-        '6. 应用级设置、全局指令与插件管理：',
+        '4. 工作区定时任务管理：可调用 `im_manage_scheduled_tasks` 查看、创建、修改、删除、启停或立即执行工作区定时任务。',
+        '5. 应用级设置、全局指令与插件管理：',
         '   - 可调用 `im_manage_app_settings` 查看与修改 Pi Desktop 全局设置（主题、字号、默认模型/思考强度、忙碌发送模式、提示音等）；',
         '   - 可调用 `im_manage_global_instructions` 读取与更新全局指令（AGENTS.md，修改前先读取全文以免误删原有内容）；',
         '   - 可调用 `im_manage_plugins` 查看插件状态并开启/停用插件。',
-        '7. 远程交互弹窗确认（ui.request）：当本地会话弹出需要确认的交互窗口时，你可以调用 `im_list_pending_ui_requests` 查看详情，并按用户意图调用 `im_respond_ui_request` 直接在飞书端远程确认/选择/输入或取消（无需用户回到电脑前操作）。',
-        '8. 双向图片与文件传输（已原生支持）：',
+        '6. 远程交互弹窗确认（ui.request）：当本地会话弹出需要确认的交互窗口时，你可以调用 `im_list_pending_ui_requests` 查看详情，并按用户意图调用 `im_respond_ui_request` 直接在飞书端远程确认/选择/输入或取消（无需用户回到电脑前操作）。',
+        '7. 双向图片与文件传输（已原生支持）：',
         '   - 发给用户手机：当用户要求发送本地图片、截图、生成的图表或任意文档/代码/压缩包到飞书时，直接调用 `im_send_image`（图片消息，≤10MB，超限或 SVG 自动改文件）或 `im_send_file`（文件消息，≤30MB），发送成功后简洁确认即可。',
-        '   - 接收用户手机发来的附件：用户从飞书发来的图片、富文本配图与文件会自动下载到本地收件箱并在上下文中附带本地路径（图片同时以多模态视觉附件传入），你可以直接查看内容或用工具读写处理，也可把路径转交给项目会话或 Bot 继续加工。',
-        '9. 手机端阅读友好：回复尽量简洁、有条理，避免无意义的冗长铺垫；对删除工作区/删除会话/改写全局指令等不可逆操作，在意图明确时直接执行并清晰汇报结果，意图模糊时先向用户简短确认。'
+        '   - 接收用户手机发来的附件：用户从飞书发来的图片、富文本配图与文件会自动下载到本地收件箱并在上下文中附带本地路径（图片同时以多模态视觉附件传入），你可以直接查看内容或用工具读写处理，也可把路径转交给项目会话继续加工。',
+        '8. 手机端阅读友好：回复尽量简洁、有条理，避免无意义的冗长铺垫；对删除工作区/删除会话/改写全局指令等不可逆操作，在意图明确时直接执行并清晰汇报结果，意图模糊时先向用户简短确认。'
       ].join('\n')
     },
 
@@ -4905,154 +4408,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
 
       if (
         event.type === 'plugin.event' &&
-        event.pluginId === 'pi-bot' &&
-        event.event === 'bot.notification'
-      ) {
-        const p = (event.payload ?? {}) as {
-          notificationId?: string
-          botId?: string
-          botName?: string
-          chatId?: string
-          chatType?: 'dm' | 'group'
-          chatTitle?: string
-          kind?: 'reply' | 'proactive' | 'routine' | 'delegation' | 'group_update' | 'error' | 'report' | 'event'
-          urgency?: 'low' | 'normal' | 'high'
-          title?: string
-          summary?: string
-          forwardToFeishu?: boolean
-          forceForward?: boolean
-          timestamp?: number
-        }
-        const isDispatchedFromFeishu = isRecentlyDispatchedBotChat(p.chatId)
-        if (!p.forwardToFeishu && !isDispatchedFromFeishu) return
-        const isSlacking = config.presence === 'slacking'
-        const allowHighBypass = Boolean(p.forceForward && p.urgency === 'high')
-        if (!isSlacking && !allowHighBypass && !isDispatchedFromFeishu) return
-        if (!larkClient || (!config.boundChatId && !config.boundOpenId)) return
-
-        const notifId = p.notificationId || `${p.chatId ?? ''}:${p.timestamp ?? Date.now()}`
-        if (seenBotNotificationIds.has(notifId)) return
-        seenBotNotificationIds.add(notifId)
-        if (seenBotNotificationIds.size > 300) {
-          const first = seenBotNotificationIds.values().next().value
-          if (first) seenBotNotificationIds.delete(first)
-        }
-
-        // Throttle bursts from same chat within 20s for automated alerts (never throttle direct replies, high urgency, or Feishu-dispatched replies)
-        const chatKey = p.chatId || p.botId || 'default'
-        const now = Date.now()
-        const prevAt = lastBotForwardAtByChat.get(chatKey) ?? 0
-        if (
-          p.urgency !== 'high' &&
-          p.kind !== 'reply' &&
-          !isDispatchedFromFeishu &&
-          now - prevAt < 20_000
-        ) {
-          return
-        }
-        lastBotForwardAtByChat.set(chatKey, now)
-
-        const botName = p.botName || 'Bot'
-        const chatTitle = p.chatTitle || botName
-        const summary = truncateChars(p.summary || p.title || '有新的 Bot 动态', 600)
-
-        let headerTitle = `🤖 Bot 通知 · ${botName}`
-        let headerTemplate = 'blue'
-        switch (p.kind) {
-          case 'reply':
-            headerTitle = `💬 Bot 回复 · ${botName}`
-            headerTemplate = 'blue'
-            break
-          case 'proactive':
-            headerTitle = `✨ 主动发现 · ${botName}`
-            headerTemplate = 'purple'
-            break
-          case 'routine':
-            headerTitle = `⏰ 定时完成 · ${botName}`
-            headerTemplate = 'blue'
-            break
-          case 'delegation':
-            headerTitle = `🤝 委派完成 · ${botName}`
-            headerTemplate = 'indigo'
-            break
-          case 'report':
-            headerTitle = `📣 主动汇报 · ${botName}`
-            headerTemplate = 'orange'
-            break
-          case 'event':
-            headerTitle = `⚡ 事件触发 · ${botName}`
-            headerTemplate = 'violet'
-            break
-          case 'group_update':
-            headerTitle = `💬 群聊通知 · ${chatTitle}`
-            headerTemplate = 'turquoise'
-            break
-          case 'error':
-            headerTitle = `⚠️ Bot 异常 · ${botName}`
-            headerTemplate = 'red'
-            break
-        }
-
-        const card = {
-          config: { wide_screen_mode: true },
-          header: {
-            title: { tag: 'plain_text', content: headerTitle },
-            template: headerTemplate
-          },
-          elements: [
-            ...(p.title && p.title !== summary
-              ? [
-                  {
-                    tag: 'div',
-                    text: {
-                      tag: 'lark_md',
-                      content: `**${p.title}**`
-                    }
-                  }
-                ]
-              : []),
-            {
-              tag: 'div',
-              text: {
-                tag: 'lark_md',
-                content: summary
-              }
-            },
-            {
-              tag: 'note',
-              elements: [
-                {
-                  tag: 'plain_text',
-                  content: `来源：Pi-Bot「${chatTitle}」· ${p.chatType === 'group' ? '群聊' : '单聊'} · ${isDispatchedFromFeishu ? '飞书指令回报' : '摸鱼模式自动转发'}`
-                }
-              ]
-            }
-          ]
-        }
-
-        const fallbackText = `${headerTitle}\n${p.title ? `${p.title}\n` : ''}${summary}`
-        await sendFeishuCard(
-          { chatId: config.boundChatId, openId: config.boundOpenId },
-          card,
-          fallbackText
-        )
-
-        // Append summary-only digest to Feishu command center (never reads plugins/pi-bot/ files)
-        await enqueueNotificationForFeishuSession(ctx, {
-          timestamp: p.timestamp ?? now,
-          workspaceId: '',
-          workspaceName: `Pi-Bot · ${chatTitle}`,
-          cwd: '',
-          sessionId: p.chatId || `bot-${p.botId ?? 'unknown'}`,
-          sessionTitle: p.title || headerTitle,
-          status: p.kind === 'error' ? 'error' : 'done',
-          summary: truncateChars(`[${botName}] ${summary}`, 120)
-        })
-        return
-      }
-
-      if (
-        event.type === 'plugin.event' &&
         event.pluginId === 'scheduler' &&
         event.event === 'workspace.notification'
       ) {
@@ -5076,11 +4431,11 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
         const now = Date.now()
         const notifId =
           p.notificationId || `ws-sched:${p.taskId ?? ''}:${p.timestamp ?? now}`
-        if (seenBotNotificationIds.has(notifId)) return
-        seenBotNotificationIds.add(notifId)
-        if (seenBotNotificationIds.size > 300) {
-          const first = seenBotNotificationIds.values().next().value
-          if (first) seenBotNotificationIds.delete(first)
+        if (seenSchedulerNotificationIds.has(notifId)) return
+        seenSchedulerNotificationIds.add(notifId)
+        if (seenSchedulerNotificationIds.size > 300) {
+          const first = seenSchedulerNotificationIds.values().next().value
+          if (first) seenSchedulerNotificationIds.delete(first)
         }
 
         const taskTitle = p.taskTitle || '工作区定时任务'
@@ -5219,7 +4574,6 @@ export function createPiImWorkerPlugin(): WorkerPlugin {
       }
 
       if (event.type === 'ui.request') {
-        if (event.sessionId.startsWith('pibot-')) return
         const shouldNotifyFeishu =
           hasPendingFeishuTurn(event.sessionId) ||
           dispatchedTaskSessions.has(event.sessionId) ||

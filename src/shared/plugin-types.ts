@@ -71,8 +71,8 @@ export interface AppToolDefinition {
   name: string
   label: string
   description: string
-  /** Optional session scope filter; defaults to 'all'. 'main_only' excludes child subagent sessions. 'non_bot' excludes pi-bot. 'main_only_non_bot' excludes pi-bot, subagent, and ephemeral side sessions. 'pi-bot' restricts strictly to pi-bot sessions. */
-  scope?: 'all' | 'feishu' | 'main_only' | 'non_bot' | 'main_only_non_bot' | 'pi-bot'
+  /** Optional session scope filter; defaults to 'all'. 'main_only' excludes subagent and ephemeral side sessions. */
+  scope?: 'all' | 'feishu' | 'main_only'
   /** Optional fine-grained per-session predicate checked when mounting tools */
   matchSession?: (meta: {
     sessionId: string

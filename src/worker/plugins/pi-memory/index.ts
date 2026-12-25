@@ -17,7 +17,6 @@ import { EventCollector } from './collector'
 import { CompressionQueue } from './compressor'
 import {
   isEphemeralSessionId,
-  isPiBotSource,
   normalizeProjectPath,
   resolveProjectKey,
   sanitizeMemoryText,
@@ -248,7 +247,7 @@ export function createPiMemoryWorkerPlugin(): WorkerPlugin {
       name: '工程记忆 (PI-Memory)',
       version: '0.1.0',
       description:
-        '内置零依赖跨会话工程记忆引擎（node:sqlite FTS5 双轨检索 + 异步结构化提炼 + 3 层渐进披露 + 会话启动受控注入），与 pi-bot 严格双向硬隔离。',
+        '内置零依赖跨会话工程记忆引擎（node:sqlite FTS5 双轨检索 + 异步结构化提炼 + 3 层渐进披露 + 会话启动受控注入）。',
       author: 'Pi-App',
       defaultEnabled: true
     },
@@ -302,22 +301,10 @@ export function createPiMemoryWorkerPlugin(): WorkerPlugin {
     },
 
     onEvent(event, ctx) {
-      // Hard defense #1: reject pi-bot events immediately if ever tagged
-      if (
-        'session' in event &&
-        event.session &&
-        isPiBotSource(event.session.source)
-      ) {
-        return
-      }
       collector?.handleEvent(event, ctx)
     },
 
     systemPromptSection(cwd, meta) {
-      // Hard defense #1: zero read for pi-bot
-      if (isPiBotSource(meta?.source)) {
-        return undefined
-      }
       if (!injector) return undefined
       return injector.buildSystemPromptSection(cwd, meta, config)
     },

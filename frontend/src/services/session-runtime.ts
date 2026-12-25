@@ -17,8 +17,6 @@ import { useAppStore, type PendingDeltaItem } from '@/stores/app-store'
 import { useRightPanelStore } from '@/stores/right-panel-store'
 import { useChecklistStore } from '@/plugins/_demo-checklist/checklist-store'
 import { emitPluginEvent } from '@/plugins/event-bus'
-import { isPluginEnabled } from '@/plugins/registry'
-import { usePiBotStore } from '@/plugins/pi-bot/pi-bot-store'
 import { usePiImStore } from '@/plugins/pi-im/pi-im-store'
 import { usePiMemoryStore } from '@/plugins/pi-memory/pi-memory-store'
 import { useSubagentStore } from '@/plugins/pi-subagent/subagent-store'
@@ -102,10 +100,6 @@ export function bootstrapDesktopRuntime(): () => void {
     if (event.type === 'worker.lifecycle') {
       if (event.state === 'ready') {
         lastSeq = 0
-        const { enabledPlugins, deletedPlugins } = useAppStore.getState().settings
-        if (isPluginEnabled('pi-bot', enabledPlugins, deletedPlugins)) {
-          void usePiBotStore.getState().fetchSnapshot()
-        }
         void useScheduledTaskStore.getState().fetchTasks()
       }
     } else if (event.seq > 0) {
@@ -121,9 +115,6 @@ export function bootstrapDesktopRuntime(): () => void {
     }
 
     if (event.type === 'assistant.delta') {
-      if (event.sessionId.startsWith('pibot-')) {
-        return
-      }
       enqueueDelta({
         sessionId: event.sessionId,
         messageId: event.messageId,
@@ -235,10 +226,6 @@ export function bootstrapDesktopRuntime(): () => void {
       return
     }
 
-    if ('sessionId' in event && event.sessionId?.startsWith('pibot-')) {
-      return
-    }
-
     if (
       'sessionId' in event &&
       event.sessionId &&
@@ -315,9 +302,6 @@ export function bootstrapDesktopRuntime(): () => void {
         sessionSummaries,
         activeSession
       })
-      if (isPluginEnabled('pi-bot', settings.enabledPlugins, settings.deletedPlugins)) {
-        void usePiBotStore.getState().fetchSnapshot()
-      }
       void usePiImStore.getState().fetchStatus()
       void useScheduledTaskStore.getState().fetchTasks()
       void usePiMemoryStore.getState().fetchSnapshot({

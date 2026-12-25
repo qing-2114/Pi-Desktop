@@ -11,7 +11,7 @@ export const piMemoryPlugin: RendererPlugin = {
     name: '工程记忆 (PI-Memory)',
     version: '0.1.0',
     description:
-      '内置零依赖跨会话工程记忆引擎（node:sqlite FTS5 双轨检索 + 异步结构化提炼 + 3 层渐进披露 + 会话启动受控注入），与 pi-bot 严格双向硬隔离。',
+      '内置零依赖跨会话工程记忆引擎（node:sqlite FTS5 双轨检索 + 异步结构化提炼 + 3 层渐进披露 + 会话启动受控注入）。',
     author: 'Pi-App',
     defaultEnabled: true
   },

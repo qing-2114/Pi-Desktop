@@ -24,7 +24,6 @@ export interface IsolatedAppPaths {
   sessionsDir: string
   skillsDir: string
   skillsCodeAgentDir: string
-  skillsBotsDir: string
   skillsGeneralDir: string
   agentDir: string
   appStatePath: string
@@ -114,7 +113,6 @@ function migrateLegacyDataIfNeeded(legacyRoot: string, dataRoot: string): void {
     isDirNonEmpty(join(resolvedTarget, 'plugins')) ||
     isDirNonEmpty(join(resolvedTarget, 'sessions')) ||
     isDirNonEmpty(join(resolvedTarget, 'skills', 'code-agent')) ||
-    isDirNonEmpty(join(resolvedTarget, 'skills', 'bots')) ||
     isDirNonEmpty(join(resolvedTarget, 'skills', 'general')) ||
     existsSync(join(resolvedTarget, 'AGENTS.md'))
   if (targetHasData) {
@@ -189,7 +187,7 @@ function seedDefaultSkillsIfNeeded(skillsDir: string): void {
   }
 
   let markerChanged = false
-  for (const scope of ['code-agent', 'bots', 'general'] as const) {
+  for (const scope of ['code-agent', 'general'] as const) {
     const srcScopeDir = join(resourcesRoot, scope)
     if (!existsSync(srcScopeDir)) continue
 
@@ -254,7 +252,6 @@ export function resolveAppPaths(): IsolatedAppPaths {
   const sessionsDir = join(dataRoot, 'sessions')
   const skillsDir = join(dataRoot, 'skills')
   const skillsCodeAgentDir = join(skillsDir, 'code-agent')
-  const skillsBotsDir = join(skillsDir, 'bots')
   const skillsGeneralDir = join(skillsDir, 'general')
   const agentDir = join(pluginsDir, '_pi-agent')
 
@@ -264,7 +261,6 @@ export function resolveAppPaths(): IsolatedAppPaths {
     sessionsDir,
     skillsDir,
     skillsCodeAgentDir,
-    skillsBotsDir,
     skillsGeneralDir,
     agentDir
   ]) {
@@ -302,7 +298,6 @@ export function resolveAppPaths(): IsolatedAppPaths {
     sessionsDir,
     skillsDir,
     skillsCodeAgentDir,
-    skillsBotsDir,
     skillsGeneralDir,
     agentDir,
     appStatePath: join(sessionsDir, 'app-state.json'),
@@ -354,7 +349,7 @@ function collectProjectAgentsSkillDirs(
 
 export function resolveSessionSkillPaths(
   paths: IsolatedAppPaths,
-  options: { isBotSession: boolean; cwd?: string }
+  options: { cwd?: string }
 ): string[] {
   const result: string[] = []
   const seen = new Set<string>()
@@ -374,12 +369,6 @@ export function resolveSessionSkillPaths(
     }
     seen.add(key)
     result.push(resolved)
-  }
-
-  if (options.isBotSession) {
-    addDir(paths.skillsBotsDir, true)
-    addDir(paths.skillsGeneralDir, true)
-    return result
   }
 
   const globalAgentsSkillsDir = join(homedir(), '.agents', 'skills')

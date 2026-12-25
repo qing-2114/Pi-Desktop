@@ -11,7 +11,6 @@ import {
   canWriteOrCaptureMemory,
   isEphemeralSessionId,
   isMemoryToolName,
-  isPiBotSource,
   matchesIgnoreGlob,
   normalizeProjectPath,
   resolveProjectKey,
@@ -138,9 +137,6 @@ export class EventCollector {
     const summary = this.resolvePersistedSession(sessionId, ctx)
     // Ephemeral side-chat / subagent sessions are NOT in persisted listSessions()
     if (!summary) return { allowed: false }
-
-    // Hard defense #1: zero capture for pi-bot
-    if (isPiBotSource(summary.source)) return { allowed: false }
 
     const ok = canWriteOrCaptureMemory(
       {

@@ -1,7 +1,6 @@
 /**
- * Shared pure schedule utilities used by both the pi-bot scheduler and the
- * unified workspace scheduled task scheduler, as well as the renderer UI.
- * Must stay free of Node.js / DOM APIs.
+ * Shared pure schedule utilities used by the workspace scheduled task scheduler
+ * and the renderer UI. Must stay free of Node.js / DOM APIs.
  */
 
 export interface ScheduleSpec {
